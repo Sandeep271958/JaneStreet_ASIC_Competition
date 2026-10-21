@@ -1,0 +1,37 @@
+# EDA / CAD Tools
+*.vcd
+*.fst
+*.gtkw
+*.log
+*.jou
+*.pb
+*.drc
+*.lvs
+*.gds
+*.o
+*.so
+*.a
+
+# OpenLane / LibreLane / Magic / KLayout outputs
+runs/
+results/
+reports/
+tmp/
+
+# Verilator / Cocotb
+obj_dir/
+sim_build/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# OS specific
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
