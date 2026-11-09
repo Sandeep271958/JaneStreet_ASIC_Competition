@@ -1,0 +1,53 @@
+# Tiny Tapeout project information
+project:
+  title:        "Dual-Core Cycle-Accurate Protocol Emulator ASIC"
+  author:       "Mourya Sai Sandeep"
+  discord:      ""
+  description:  "General-purpose, reprogrammable protocol emulator ASIC with inline hardware line shapers for UART, SPI, I2C, USB 1.5M, and 10M Ethernet"
+  language:     "Verilog"
+  clock_hz:     48000000
+
+  # Confirmed final tile size for March 2027 CMOS5L shuttle
+  tiles: "8x4"
+
+  # Top-level module name matching Tiny Tapeout harness
+  top_module:  "tt_um_top"
+
+  # Synthesizable RTL source files
+  source_files:
+    - "tt_um_top.v"
+
+# Pinout configuration for Tiny Tapeout 24-pin digital harness
+pinout:
+  # Dedicated inputs
+  ui[0]: "HOST_CS_N"
+  ui[1]: "HOST_SCLK"
+  ui[2]: "HOST_MOSI"
+  ui[3]: "TRIGGER_IN"
+  ui[4]: "EXT_IN0"
+  ui[5]: "EXT_IN1"
+  ui[6]: "EXT_IN2"
+  ui[7]: "EXT_IN3"
+
+  # Dedicated outputs
+  uo[0]: "HOST_MISO"
+  uo[1]: "STATUS_IRQ"
+  uo[2]: "UART_TX"
+  uo[3]: "SPI_MOSI"
+  uo[4]: "AUX_OUT0"
+  uo[5]: "AUX_OUT1"
+  uo[6]: "AUX_OUT2"
+  uo[7]: "AUX_OUT3"
+
+  # Bidirectional I/O pins
+  uio[0]: "I2C_SDA"
+  uio[1]: "I2C_SCL"
+  uio[2]: "USB_DP"
+  uio[3]: "USB_DM"
+  uio[4]: "ETH_TXP"
+  uio[5]: "ETH_TXN"
+  uio[6]: "SWD_DIO"
+  uio[7]: "GPIO_GENERIC"
+
+# Do not change!
+yaml_version: 6

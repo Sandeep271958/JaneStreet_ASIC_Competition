@@ -1,9 +1,9 @@
 # Project Journal & Progress Log
 
 **Project:** Custom Protocol Emulator ASIC (Jane Street ASIC Competition)  
-**Target:** IHP 130nm CMOS5L (`sg13g2`) via Tiny Tapeout (6×4 tiles)  
+**Target:** IHP 130nm CMOS5L (`sg13g2`) via Tiny Tapeout (8×4 tiles confirmed final)  
 **Submission Deadline:** January 18, 2027  
-**Target Shuttle:** March 2027 Tiny Tapeout Shuttle  
+**Target Shuttle:** March 2027 Tiny Tapeout CMOS5L Shuttle  
 **Author:** Mourya Sai Sandeep (Silicon Engineer - Physical Design)  
 
 ---
@@ -38,3 +38,20 @@
 - **Next Steps:**
   - Complete the ISA formal definition in `docs/ARCHITECTURE.md`.
   - Implement the two-pass Python assembler (`assembler/pasm.py`).
+
+### [2026-11-09] - Official Conductor Announcement & Repository Alignment
+- **Conductor Update Analysis (Email from Ben Devlin & Anish Singhani):**
+  1. *Tile Size Confirmation:* 8×4 tiles are now officially confirmed and final for the March 2027 CMOS5L shuttle by Tiny Tapeout (up from the tentative 6×4 baseline).
+  2. *Template Main Branch:* The `main` branch of `TinyTapeout/ttihp-verilog-template` now natively targets CMOS5L; the dedicated `cmos5l` branch is retired/deprecated.
+  3. *info.yaml Configuration:* Set `tiles: "8x4"` directly in `info.yaml`.
+  4. *Official FAQ Released:* Jane Street published a detailed FAQ on `https://blog.janestreet.com/protocol-emulator-asic-competition/#faq` addressing questions about entering, design flexibility, and judging criteria.
+- **Physical Design & Microarchitecture Implications:**
+  - *Area Budget:* Canvas expands from 24 tiles to 32 tiles (+33.3% area increase), expanding gross silicon area from ~0.72 mm² to ~0.96 mm² (~1718 µm × 710 µm).
+  - *Standard Cell Budget:* Gate budget increases from ~24k to ~32k cells (~16k usable cells at safe 50% density).
+  - *Routing & Timing Slack:* Substantially decreases routing congestion on Metal2/Metal3 and provides generous whitespace for clock-tree buffer insertion and hold-fixing across `slow_1p20v_125c` and `fast_1p32v_m40c` corners.
+  - *Memory Expansion Option:* With the confirmed 32-tile envelope, instruction storage can safely expand to 64 words or provide deeper FIFOs without endangering physical closure.
+- **Tasks Completed:**
+  - Authored standard `info.yaml` with `tiles: "8x4"`, module `tt_um_top`, and 24-pin harness signal mapping.
+  - Updated `tt_um_top.v` header to 8×4 tiles.
+  - Updated README.md badges, milestones, and FAQ links.
+  - Aligned project documentation and architectural specs to the 8×4 final canvas.

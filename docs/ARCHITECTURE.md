@@ -2,7 +2,7 @@
 
 ## 1. System Overview
 
-The **Protocol Emulator ASIC** is a domain-specific, dual-core programmable I/O processor implemented in the **IHP 130nm CMOS5L (`sg13g2`)** open-source PDK. It targets the Tiny Tapeout 6×4 tile canvas (~24 standard tiles, ~24k logic gates, ~0.7–0.9 mm²).
+The **Protocol Emulator ASIC** is a domain-specific, dual-core programmable I/O processor implemented in the **IHP 130nm CMOS5L (`sg13g2`)** open-source PDK. It targets the Tiny Tapeout 8×4 tile canvas (32 standard tiles, ~32k logic gates, ~0.96 mm²), confirmed as final for the March 2027 CMOS5L shuttle.
 
 ### High-Level Block Diagram
 
@@ -83,7 +83,7 @@ Field: SIDESET | DELAY (0-15) |  OPCODE   | CONDITION |       OPERAND
 
 ## 4. Physical Design Targets (IHP 130nm CMOS5L)
 
-- **Tile Area:** 6×4 tiles (~24k standard cells).
+- **Tile Area:** 8×4 tiles (32 tiles total, ~32k standard cells, ~0.96 mm² gross area). Confirmed final by Tiny Tapeout.
 - **Target Core Frequency:** 48 MHz (optimized for integer division to 1.5 Mbps USB and standard UART bauds).
 - **Hold Margin:** $+0.25\text{ ns}$ minimum to protect fast-corner shift register paths.
 - **Max Slew:** $< 1.2\text{ ns}$ on high-fanout instruction decode networks.

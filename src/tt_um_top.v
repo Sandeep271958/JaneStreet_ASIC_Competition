@@ -3,7 +3,7 @@
 /**
  * Top-Level Tiny Tapeout Module for Jane Street Protocol Emulator ASIC
  * Process: IHP 130nm CMOS5L (sg13g2)
- * Canvas:  6x4 Tiles
+ * Canvas:  8x4 Tiles (Confirmed Final for March 2027 CMOS5L Shuttle)
  */
 module tt_um_top (
     input  wire [7:0] ui_in,    // Dedicated inputs

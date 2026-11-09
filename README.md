@@ -1,13 +1,13 @@
 # Jane Street Protocol Emulator ASIC Competition
 
 [![Process](https://img.shields.io/badge/Process-IHP%20130nm%20CMOS5L%20(sg13g2)-blue.svg)](https://github.com/IHP-GmbH/IHP-Open-PDK)
-[![Tiny Tapeout](https://img.shields.io/badge/Platform-Tiny%20Tapeout%20(6x4%20Tiles)-orange.svg)](https://tinytapeout.com)
+[![Tiny Tapeout](https://img.shields.io/badge/Platform-Tiny%20Tapeout%20(8x4%20Tiles%20Final)-orange.svg)](https://tinytapeout.com)
 [![Target Frequency](https://img.shields.io/badge/Target%20Clock-48%20MHz-green.svg)](#)
 [![License](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](LICENSE)
 
-An open-source, cycle-accurate, general-purpose **Protocol Emulator ASIC** designed for the [Jane Street ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/).
+An open-source, cycle-accurate, general-purpose **Protocol Emulator ASIC** designed for the [Jane Street ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) ([Official FAQ](https://blog.janestreet.com/protocol-emulator-asic-competition/#faq)).
 
-Implemented in **IHP's 130nm CMOS5L (`sg13g2`)** process on the Tiny Tapeout shuttle platform (6×4 tiles).
+Implemented in **IHP's 130nm CMOS5L (`sg13g2`)** process on the Tiny Tapeout shuttle platform (**8×4 tiles confirmed final** for March 2027). Built using the official [TinyTapeout/ttihp-verilog-template](https://github.com/TinyTapeout/ttihp-verilog-template) (`main` branch).
 
 ---
 
@@ -62,7 +62,8 @@ Implemented in **IHP's 130nm CMOS5L (`sg13g2`)** process on the Tiny Tapeout shu
 - **Announcement:** September 10, 2026
 - **Submission Deadline:** **January 18, 2027**
 - **Target Tapeout Shuttle:** **March 2027** (IHP CMOS5L shuttle)
-- **Max Canvas Area:** 6×4 tiles (~24 tiles, ~24,000 standard cells)
+- **Confirmed Canvas Area:** **8×4 tiles** (32 tiles total, ~32,000 standard cells, ~0.96 mm²) — *confirmed final by Tiny Tapeout & Jane Street (Nov 2026)*
+- **Official FAQ:** [https://blog.janestreet.com/protocol-emulator-asic-competition/#faq](https://blog.janestreet.com/protocol-emulator-asic-competition/#faq)
 
 ---
 
