@@ -92,13 +92,14 @@ This document defines the **close-ended, milestone-gated execution roadmap** for
 1. `src/pe_core.sv`: Micro-engine execution core:
    - 32-word × 18-bit synchronous DFF instruction register file.
    - Single-cycle instruction fetch, decode, and execute unit.
-   - 4-bit inline delay counter and 3-bit side-set output drivers.
+   - 16.8 fixed-point fractional clock divider for jitter-free arbitrary baud rates.
+   - 4-bit inline delay counter and 3-bit side-set output drivers (Pin A, Pin B, Dynamic OE).
    - Inter-core IRQ synchronization flags (set, clr, wait).
    - `plse_hold` input stall port (freezes PC and delay counter during bit-stuffing).
 2. `src/pe_shifter.sv`: 16-bit ISR and OSR with bidirectional shifting and configurable autopush/autopull thresholds.
 3. `src/pe_fifo.sv`: Parameterized synchronous FIFO (4 words × 16 bits) with full, empty, almost-full flags.
-4. `src/pe_crossbar.sv`: Registered 24-pin pad crossbar with dynamic output-enable modulation.
-5. `src/pe_host_spi.sv`: External Host SPI slave interface (CS_N, SCLK, MOSI, MISO) for loading instruction memory, configuring registers, and reading status.
+4. `src/pe_crossbar.sv`: Registered 24-pin pad crossbar with dynamic output-enable modulation and autonomous internal self-test loopback (Core 0 TX $\to$ Core 1 RX).
+5. `src/pe_host_spi.sv`: External Host SPI slave interface (CS_N, SCLK, MOSI, MISO) with memory-mapped register file for loading instruction memory, configuring U-PLSE, and streaming FIFO data.
 6. `test/test_core.py`: Cocotb differential testbench running RTL against `sim_golden.py` over 10,000+ randomized instructions.
 7. `test/Makefile`: Automated test runner supporting `SIM=icarus` and `SIM=verilator`.
 
@@ -150,6 +151,10 @@ This document defines the **close-ended, milestone-gated execution roadmap** for
    - `test_i2c.py`: Controller and target interaction with clock stretching.
    - `test_usb.py`: USB Low-Speed enumeration handshake (GET_DESCRIPTOR).
    - `test_protocols.py`: Runtime protocol switching (UART session $\to$ SPI reconfig $\to$ I2C session in single run).
+3. Raspberry Pi Pico (RP2040) Host Interfacing & Bring-up Suite (`pico/`):
+   - `pico/pico_host.c`: Ultra-low-latency C host driver using Pico SDK to load microcode, write registers, and stream FIFO data over SPI.
+   - `pico/pico_harness.py`: MicroPython script for interactive testing via Tiny Tapeout Commander WebSerial.
+   - `pico/pin_mapping.md`: Pinout and wiring guide for connecting a Raspberry Pi Pico to the ASIC / Tiny Tapeout demo board.
 
 #### Exit Gate:
 - 100% pass rate across all Cocotb test suites.

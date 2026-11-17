@@ -282,14 +282,140 @@ When the U-PLSE inserts a stuffed bit into the output stream, it asserts a `plse
 
 | Block | Estimated Gates | % of Usable Budget (~16k) |
 | :--- | :---: | :---: |
-| Core 0 (decoder + ALU + regs) | ~2,500 | 15.6% |
-| Core 1 (decoder + ALU + regs) | ~2,500 | 15.6% |
+| Core 0 (decoder + ALU + regs + clkdiv) | ~2,600 | 16.3% |
+| Core 1 (decoder + ALU + regs + clkdiv) | ~2,600 | 16.3% |
 | Program Store (2 × 32×18 DFF) | ~1,200 | 7.5% |
 | FIFOs (4 × 4×16 DFF) | ~600 | 3.8% |
 | U-PLSE 0 (line coder + stuffer + CRC) | ~800 | 5.0% |
 | U-PLSE 1 (line coder + stuffer + CRC) | ~800 | 5.0% |
-| Host SPI + Register File | ~1,000 | 6.3% |
-| Pad Crossbar + Deglitch + OE Drivers | ~600 | 3.8% |
+| Host SPI + Control Register File | ~1,100 | 6.9% |
+| Pad Crossbar + Deglitch + Loopback | ~700 | 4.4% |
 | CTS Buffers + Hold Fixes | ~2,500 | 15.6% |
-| **Total** | **~12,500** | **78.1%** |
-| **Remaining Margin** | **~3,500** | **21.9%** |
+| **Total** | **~12,900** | **80.6%** |
+| **Remaining Margin** | **~3,100** | **19.4%** |
+
+---
+
+## 6. Fractional Clock Divider (16.8 Fixed-Point)
+
+In real-world protocol emulation, baud rates often do not divide cleanly into the primary system clock (48 MHz). For example, 115200 baud requires $48,000,000 / 115,200 = 416.667$ cycles per bit. An integer divider of 416 incurs a $+0.16\%$ timing error, which accumulates over long frames.
+
+To eliminate timing jitter and cumulative error, each micro-engine core incorporates an independent **16.8 fixed-point fractional clock divider**:
+
+$$\text{Effective Divisor} = \text{DIV\_INT} + \frac{\text{DIV\_FRAC}}{256}$$
+
+### 6.1 Hardware Implementation
+The divider uses an 8-bit first-order delta-sigma fractional accumulator:
+- On each rising clock edge: `accum[8:0] <= accum[7:0] + DIV_FRAC`.
+- When `accum` overflows (`accum[8] == 1`), the integer counter reload value is incremented by 1 for that cycle:
+  $$\text{Reload Count} = \text{DIV\_INT} + \text{accum}[8]$$
+- The core execution clock enable strobe (`core_clk_en`) asserts when the integer counter reaches zero.
+
+This enables exact sub-cycle baud rate generation for **any** communication standard:
+- **115200 Baud:** $\text{DIV} = 416 + \frac{171}{256} = 416.668$ cycles ($\text{Error} = 0.0002\%$).
+- **MIDI (31250 Baud):** $\text{DIV} = 1536 + \frac{0}{256} = 1536$ cycles ($\text{Error} = 0.00\%$).
+- **DMX512 (250 kBaud):** $\text{DIV} = 192 + \frac{0}{256} = 192$ cycles ($\text{Error} = 0.00\%$).
+
+---
+
+## 7. Crossbar Loopback & Autonomous Self-Test Mode
+
+To facilitate rapid silicon bring-up and enable Jane Street judges to verify the chip on the Tiny Tapeout demo board with zero external patch wiring, the pad crossbar includes an **Internal Self-Test Loopback Engine**:
+
+```
++---------------------------------------------------------------------------------+
+|                         CROSSBAR INTERNAL LOOPBACK PATHS                        |
++---------------------------------------------------------------------------------+
+| Core 0 Output Path ────[ Mux ]───► Physical Pad Pin (Normal Mode)               |
+|                           │                                                     |
+|                           └──[ Loopback Enable ]──► Core 1 Input Path (Self-Test)|
+|                                                                                 |
+| Core 1 Output Path ────[ Mux ]───► Physical Pad Pin (Normal Mode)               |
+|                           │                                                     |
+|                           └──[ Loopback Enable ]──► Core 0 Input Path (Self-Test)|
++---------------------------------------------------------------------------------+
+```
+
+### Self-Test Control Register (`XBAR_CTRL`, Register `0x08`)
+- Bit 0: `LOOPBACK_01` — Routes Core 0 TX directly to Core 1 RX internally.
+- Bit 1: `LOOPBACK_10` — Routes Core 1 TX directly to Core 0 RX internally.
+- Bit 2: `IRQ_LOOPBACK` — Connects Core 0 IRQ flags directly to Core 1 trigger inputs.
+- Bit 3: `BYPASS_PADS` — Suppresses external pad toggling during self-test to prevent bus contention.
+
+With `LOOPBACK_01` enabled, the host can load a UART or SPI transmitter into Core 0 and a receiver into Core 1. The two engines execute in full hardware loopback with zero external wires, verifying instruction decoding, U-PLSE shaping, FIFO transfers, and inter-engine synchronization autonomously.
+
+---
+
+## 8. Host SPI Slave Protocol & Register Map
+
+The ASIC provides a standard SPI slave interface operating on dedicated inputs `ui_in[0]` (`CS_N`), `ui_in[1]` (`SCLK`), `ui_in[2]` (`MOSI`), and output `uo_out[0]` (`MISO`). The interface operates synchronously at SPI speeds up to 24 MHz ($f_{clk}/2$).
+
+### 8.1 SPI Packet Format
+Every SPI transaction consists of an 8-bit Command/Address byte followed by payload bytes:
+
+```
+MOSI: [ CMD[7:6] | ADDR[5:0] ] [ DATA_BYTE_0 ] [ DATA_BYTE_1 ] ...
+MISO: [      STATUS_BYTE     ] [ READ_BYTE_0 ] [ READ_BYTE_1 ] ...
+```
+
+- **Command Field (`CMD[7:6]`):**
+  - `00`: Read Register
+  - `01`: Write Register
+  - `10`: Write Program Memory (Burst write into 32×18 DFF array)
+  - `11`: Read/Write FIFO Data Stream (Streaming push/pop)
+
+### 8.2 Memory-Mapped Register Map
+
+| Address | Register Name | Width | Access | Functional Description |
+| :---: | :--- | :---: | :---: | :--- |
+| `0x00` | `SYS_CTRL` | 8-bit | R/W | Core enable, soft reset, and clock gating controls. |
+| `0x01` | `SYS_STATUS` | 8-bit | RO | Core run/stall states, FIFO empty/full flags. |
+| `0x02` | `CORE0_DIV_INT` | 16-bit | R/W | Core 0 integer clock divider reload value. |
+| `0x03` | `CORE0_DIV_FRAC`| 8-bit | R/W | Core 0 fractional clock divider reload value. |
+| `0x04` | `CORE1_DIV_INT` | 16-bit | R/W | Core 1 integer clock divider reload value. |
+| `0x05` | `CORE1_DIV_FRAC`| 8-bit | R/W | Core 1 fractional clock divider reload value. |
+| `0x06` | `CORE0_PLSE_LINE`| 8-bit | R/W | Core 0 U-PLSE line mode, stuff threshold, polarity. |
+| `0x07` | `CORE0_PLSE_POLY`| 16-bit | R/W | Core 0 U-PLSE CRC generator polynomial. |
+| `0x08` | `CORE0_PLSE_INIT`| 16-bit | R/W | Core 0 U-PLSE CRC initial seed value. |
+| `0x09` | `CORE0_PLSE_CTRL`| 8-bit | R/W | Core 0 U-PLSE CRC width, enable, reflection, reset. |
+| `0x0A` | `CORE0_PLSE_FILT`| 8-bit | R/W | Core 0 U-PLSE input deglitch filter configuration. |
+| `0x0B` | `CORE1_PLSE_LINE`| 8-bit | R/W | Core 1 U-PLSE line mode, stuff threshold, polarity. |
+| `0x0C` | `CORE1_PLSE_POLY`| 16-bit | R/W | Core 1 U-PLSE CRC generator polynomial. |
+| `0x0D` | `CORE1_PLSE_INIT`| 16-bit | R/W | Core 1 U-PLSE CRC initial seed value. |
+| `0x0E` | `CORE1_PLSE_CTRL`| 8-bit | R/W | Core 1 U-PLSE CRC width, enable, reflection, reset. |
+| `0x0F` | `CORE1_PLSE_FILT`| 8-bit | R/W | Core 1 U-PLSE input deglitch filter configuration. |
+| `0x10` | `XBAR_PIN_MAP` | 16-bit | R/W | Dynamic mapping of core pin indices to physical pads. |
+| `0x11` | `XBAR_CTRL` | 8-bit | R/W | Loopback self-test enables and open-drain overrides. |
+| `0x12` | `CORE0_TX_FIFO` | 16-bit | WO | Push word to Core 0 TX FIFO. |
+| `0x13` | `CORE0_RX_FIFO` | 16-bit | RO | Pop word from Core 0 RX FIFO. |
+| `0x14` | `CORE1_TX_FIFO` | 16-bit | WO | Push word to Core 1 TX FIFO. |
+| `0x15` | `CORE1_RX_FIFO` | 16-bit | RO | Pop word from Core 1 RX FIFO. |
+
+---
+
+## 9. Native Raspberry Pi Pico (RP2040) Test Harness Architecture
+
+The **Raspberry Pi Pico (RP2040)** serves as our official physical host interface and bring-up harness.
+
+### 9.1 Strategic Alignment with Tiny Tapeout Demo Board
+The official Tiny Tapeout Demo / Carrier Board (TT04 through TT08+) **incorporates an onboard RP2040 microcontroller** as its native motherboard controller. The RP2040 generates the clock, toggles resets, configures tile multiplexers, and bridges SPI/UART communication over USB-C.
+
+By developing a dedicated RP2040 Host Harness:
+1. **Zero-Friction Silicon Bring-Up:** When Jane Street judges test winning chips on the Tiny Tapeout demo board, our C / MicroPython driver runs **natively on the demo board's RP2040** without requiring any external hardware!
+2. **Pre-Silicon Hardware-in-the-Loop (HIL) Testing:** The standalone Raspberry Pi Pico can be wired directly to an FPGA or logic analyzer running our synthesizable RTL, providing real physical packet generation, CRC verification, and latency profiling prior to tapeout.
+
+### 9.2 Host Driver Architecture (`pico/`)
+```
++---------------------------------------------------------------------------------+
+|                       RP2040 HOST INTERFACE ARCHITECTURE                        |
++---------------------------------------------------------------------------------+
+| Host PC (USB-C) ◄───► [RP2040 / Pico] ◄───(Host SPI)───► [Protocol Emulator ASIC]|
+|                       - Pico SDK C Driver                 - Program Memory       |
+|                       - WebSerial / MicroPython           - Control Registers    |
+|                       - Interactive Test CLI              - Dual-Core FIFOs      |
++---------------------------------------------------------------------------------+
+```
+The repository includes:
+- `pico/pico_host.c`: Ultra-low-latency C host driver using the official Raspberry Pi Pico SDK.
+- `pico/pico_harness.py`: MicroPython script compatible with the Tiny Tapeout WebSerial Commander.
+- `pico/cli.py`: Host command-line utility for assembling microcode, flashing the ASIC, and running live protocol benchmarking over USB.
