@@ -3,7 +3,7 @@ project:
   title:        "Dual-Core Cycle-Accurate Protocol Emulator ASIC"
   author:       "Mourya Sai Sandeep"
   discord:      ""
-  description:  "General-purpose, reprogrammable protocol emulator ASIC with inline hardware line shapers for UART, SPI, I2C, USB 1.5M, and 10M Ethernet"
+  description:  "Dual-core reprogrammable protocol emulator ASIC with Universal Physical-Layer Shaper Engines (U-PLSE) for arbitrary wire protocols (UART, SPI, I2C, USB 1.5M, Ethernet 10M, CAN 2.0B, SWD)"
   language:     "Verilog"
   clock_hz:     48000000
 
@@ -51,3 +51,4 @@ pinout:
 
 # Do not change!
 yaml_version: 6
+

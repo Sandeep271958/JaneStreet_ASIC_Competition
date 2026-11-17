@@ -7,25 +7,47 @@
 
 An open-source, cycle-accurate, general-purpose **Protocol Emulator ASIC** designed for the [Jane Street ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) ([Official FAQ](https://blog.janestreet.com/protocol-emulator-asic-competition/#faq)).
 
-Implemented in **IHP's 130nm CMOS5L (`sg13g2`)** process on the Tiny Tapeout shuttle platform (**8×4 tiles confirmed final** for March 2027). Built using the official [TinyTapeout/ttihp-verilog-template](https://github.com/TinyTapeout/ttihp-verilog-template) (`main` branch).
+Implemented in **IHP's 130nm CMOS5L (`sg13g2`)** process on the Tiny Tapeout platform (**8×4 tiles confirmed final** for March 2027). Built using the official [TinyTapeout/ttihp-verilog-template](https://github.com/TinyTapeout/ttihp-verilog-template) (`main` branch).
 
 ---
 
-## 🚀 Key Highlights
+## 🚀 Key Highlights & Architectural Novelty
 
-1. **Dual Synchronous Micro-Engines:**
-   - 18-bit single-cycle instruction execution with inline cycle delay (0–15 cycles).
-   - Dedicated 16-bit Input Shift Register (ISR) and Output Shift Register (OSR) with autopush/autopull.
-   - 2-bit concurrent Side-Set pin manipulation for zero-overhead clock/enable toggling.
-2. **Inline Hardware Micro-Accelerators:**
-   - **USB 1.5 Mbps:** Hardware NRZI line-encoding with automatic 6-ones bit-stuffing and SE0 generation.
-   - **10BASE-T Ethernet:** Hardware Manchester encoder/decoder.
-   - **Hardware CRC:** Configurable LFSR for CRC-5 / CRC-16 computation on the fly.
-   - **Open-Drain / Glitch Filter:** Majority-voting digital deglitcher and automatic tri-state driver for I2C and 1-Wire.
-3. **Rigorous Verification & Silicon Closure:**
-   - Cocotb differential testing against a cycle-accurate Python golden reference model.
-   - SymbiYosys formal verification proving safety invariants (FIFO underflow/overflow prevention and bounded wait states).
-   - Multi-corner static timing closure (`slow_1p20v_125c`, `fast_1p32v_m40c`) on LibreLane / OpenLane 2.
+### 1. Dual Synchronous Micro-Engines (18-Bit ISA v2.0)
+- **Deterministic Single-Cycle Execution:** Every instruction executes in 1 clock cycle plus an optional inline delay ($0–15$ cycles), eliminating jitter and branch bubbles.
+- **Dedicated 3-Bit Side-Set with Dynamic Output Enable (OE):**
+  `[17:15]` drives `Pin_A`, `Pin_B`, and dynamic `OE` concurrently with every opcode. Open-drain transitions (I2C SDA, 1-Wire DQ, SWD SWDIO) toggle between actively driving low and floating high-Z in the exact same cycle as clock generation without extra instructions.
+- **16-Bit Datapath with Synchronous DFF Register Files:**
+  Each core integrates a 32-word × 18-bit synchronous DFF instruction register file, 16-bit ISR/OSR with configurable autopush/autopull thresholds, scratch registers X and Y, and 4-word TX/RX FIFOs.
+
+### 2. Universal Physical-Layer Shaper Engine (U-PLSE)
+The central innovation of this architecture is the **U-PLSE** — a runtime-reconfigurable hardware engine between the core and pad crossbar that offloads wire-shaping tasks that break software PIOs:
+- **Multi-Mode Line Coding:** Runtime selectable between Direct NRZ, NRZI, Inverted NRZI, Manchester (IEEE 802.3), Manchester (Thomas), Differential Manchester, and Return-to-Zero (RZ).
+- **Programmable Bit-Stuffer / Destuffer:** Configurable run-length threshold $N \in [1, 7]$ with ones-only stuffing (USB: $N=6$, HDLC: $N=5$) or identical-polarity stuffing (CAN 2.0B: $N=5$).
+- **Autonomous Core-Hold:** Freezes the micro-engine program counter during stuffed bit insertion/removal to preserve cycle-accurate stream alignment with zero software latency.
+- **Programmable 16-Bit CRC/LFSR:** Runtime configurable polynomial, initial value, and bit-width ($5, 8, 15, 16$), covering USB CRC-5/16, CAN CRC-15, and CCITT CRC-16.
+- **2-Stage Digital Deglitch Filter:** Majority-voting filter suppressing glitches on input pins.
+
+### 3. Hardcaml-Grade Verification & Silicon Timing Closure
+- **Differential Co-Simulation:** Synthesizable RTL tested cycle-by-cycle against a bit-exact Python golden reference model (`test/sim_golden.py`).
+- **Terminal ASCII Waveforms:** Self-documenting timing expect-tests printed directly in CI logs adhering to Jane Street's published testing methodology.
+- **Mathematical Formal Proofs:** SymbiYosys (`pe_formal.sby`) proving FIFO overflow/underflow immunity, U-PLSE bit-stuffing safety invariants, and PC reachability.
+- **Multi-Corner STA Sign-off:** Timing closed on LibreLane/OpenLane 2 across `slow_1p20v_125c` ($\ge +1.50\text{ ns}$ setup slack) and `fast_1p32v_m40c` ($\ge +0.25\text{ ns}$ hold slack).
+
+---
+
+## 📊 Protocol Coverage & U-PLSE Configurations
+
+| Protocol | U-PLSE Line Mode | Stuffing ($N$, Polarity) | CRC Engine | Target Timing / Baud | Demonstrated Feature |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **UART** | Direct NRZ | Disabled ($0$) | None | 9600 to 3 Mbaud | Full-duplex, fractional divider |
+| **SPI** | Direct NRZ | Disabled ($0$) | None | Up to 12 Mbps | Modes 0, 1, 2, 3 via Side-Set |
+| **I2C** | Direct NRZ | Disabled ($0$) | None | 100k / 400k / 1M | Dynamic OE, clock stretching, deglitch |
+| **USB 1.5M** | NRZI | $N=6$, Ones-only | CRC-5 / CRC-16 | 1.5 Mbps (32 clk/bit) | Auto-stuffing, SE0 generation |
+| **10BASE-T** | Manchester IEEE | Disabled ($0$) | CRC-32 (SW) | 10 Mbps (4 clk/bit @ 40M) | Mid-bit transition, differential drive |
+| **CAN 2.0B** | Direct NRZ | $N=5$, Identical | CRC-15 (`0x4599`) | 500k / 1 Mbps | Multi-master arbitration, stuff hold |
+| **ARM SWD** | Direct NRZ | Disabled ($0$) | Parity | Up to 12 Mbps | Single-cycle OE turnaround |
+| **Custom** | Reconfigurable | Reconfigurable | Reconfigurable | Any within bandwidth | Reprogrammable post-fabrication |
 
 ---
 
@@ -33,40 +55,54 @@ Implemented in **IHP's 130nm CMOS5L (`sg13g2`)** process on the Tiny Tapeout shu
 
 ```
 .
-├── README.md               # Project overview, specifications, and instructions
-├── docs/                   # Detailed documentation and progress tracking
-│   ├── ARCHITECTURE.md     # Microarchitecture, datapath, and 18-bit ISA specification
-│   ├── JOURNAL.md          # Daily/weekly engineering journal and milestone tracking
-│   └── TIMING_CLOSURE.md   # STA reports, corner analysis, and floorplanning notes
+├── README.md               # Project overview, architecture highlights, and quickstart
+├── info.yaml               # Tiny Tapeout project configuration (8x4 tiles, pinout)
+├── docs/                   # Authoritative technical documentation
+│   ├── ARCHITECTURE.md     # Microarchitecture specification (18-bit ISA v2.0, U-PLSE)
+│   ├── IMPLEMENTATION_PLAN.md # Milestone-gated 6-phase execution roadmap
+│   ├── JOURNAL.md          # Engineering progress log and design decision tracking
+│   └── TIMING_CLOSURE.md   # Multi-corner STA signoff reports and floorplanning notes
 ├── src/                    # Synthesizable SystemVerilog / Verilog RTL
-│   ├── tt_um_top.v         # Tiny Tapeout top-level wrapper
-│   ├── pe_core.sv          # Micro-engine execution core & datapath
-│   ├── pe_shifter.sv       # OSR / ISR shift registers
+│   ├── tt_um_top.v         # Tiny Tapeout top-level harness wrapper
+│   ├── pe_core.sv          # Micro-engine execution core (PC, decode, ALU, delay, side-set)
+│   ├── pe_shifter.sv       # OSR / ISR shift registers with autopull/autopush
 │   ├── pe_fifo.sv          # Synchronous 4-word FIFOs
-│   ├── pe_accelerator.sv   # NRZI, Manchester, and CRC micro-accelerator
-│   └── pe_host_spi.sv      # External SPI host interface & microcode loader
-├── test/                   # Verification suite (cocotb + pytest + Verilator)
-│   ├── test_uart.py        # Microcode testbench for UART TX/RX
-│   ├── test_spi.py         # Microcode testbench for SPI Master/Slave
-│   ├── test_i2c.py         # Microcode testbench for I2C Controller/Target
-│   └── test_usb.py         # Microcode testbench for USB 1.5M line shaper
+│   ├── pe_plse.sv          # Universal Physical-Layer Shaper Engine (line/stuff/CRC)
+│   ├── pe_crossbar.sv      # Registered 24-pin pad crossbar and dynamic OE drivers
+│   └── pe_host_spi.sv      # External Host SPI slave interface & microcode loader
 ├── assembler/              # Custom microcode toolchain
-│   └── pasm.py             # Python assembler for the 18-bit microcode ISA
-└── info.yaml               # Tiny Tapeout project configuration
+│   ├── pasm.py             # Two-pass Python assembler for 18-bit ISA v2.0
+│   └── programs/           # Microcode source programs (.pasm)
+│       ├── uart_tx.pasm    # UART 8N1 transmitter
+│       ├── spi_master.pasm # SPI Mode 0 master
+│       ├── i2c_ctrl.pasm   # I2C controller with dynamic OE
+│       ├── usb_ls_tx.pasm  # USB Low-Speed transmitter
+│       ├── can_tx.pasm     # CAN 2.0B frame transmitter
+│       └── eth_tx.pasm     # 10BASE-T Manchester transmitter
+├── test/                   # Verification suite (Cocotb + pytest + Verilator)
+│   ├── Makefile            # Simulation test runner (SIM=icarus / verilator, GATES=yes)
+│   ├── sim_golden.py       # Bit-exact cycle-accurate Python golden reference model
+│   ├── test_golden.py      # Golden simulator unit test suite
+│   ├── test_core.py        # Micro-engine RTL execution tests
+│   ├── test_plse.py        # U-PLSE line coding, bit-stuffing, and CRC tests
+│   └── test_protocols.py   # Multi-protocol regression and runtime switching tests
+└── formal/                 # Formal verification suite (SymbiYosys)
+    ├── pe_formal.sby       # SBY formal model checking configuration
+    └── assertions.sv       # SystemVerilog assertions for safety/liveness invariants
 ```
 
 ---
 
 ## 📅 Milestones & Deadlines
 
-- **Announcement:** September 10, 2026
+- **Competition Announcement:** September 10, 2026
 - **Submission Deadline:** **January 18, 2027**
-- **Target Tapeout Shuttle:** **March 2027** (IHP CMOS5L shuttle)
-- **Confirmed Canvas Area:** **8×4 tiles** (32 tiles total, ~32,000 standard cells, ~0.96 mm²) — *confirmed final by Tiny Tapeout & Jane Street (Nov 2026)*
+- **Fabrication Shuttle:** **March 2027** (IHP CMOS5L shuttle)
+- **Confirmed Canvas Area:** **8×4 tiles** (32 tiles total, ~32,000 standard cells raw ceiling, ~0.96 mm²) — *confirmed final by Tiny Tapeout & Jane Street*
 - **Official FAQ:** [https://blog.janestreet.com/protocol-emulator-asic-competition/#faq](https://blog.janestreet.com/protocol-emulator-asic-competition/#faq)
 
 ---
 
 ## 📖 Progress Tracking
 
-All daily work, simulation traces, and physical design metrics are logged in [docs/JOURNAL.md](docs/JOURNAL.md).
+All architectural decisions, simulation traces, and physical design metrics are logged in [docs/JOURNAL.md](docs/JOURNAL.md). Detailed execution milestones are defined in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).

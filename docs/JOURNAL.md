@@ -4,7 +4,7 @@
 **Target:** IHP 130nm CMOS5L (`sg13g2`) via Tiny Tapeout (8×4 tiles confirmed final)  
 **Submission Deadline:** January 18, 2027  
 **Target Shuttle:** March 2027 Tiny Tapeout CMOS5L Shuttle  
-**Author:** Mourya Sai Sandeep (Silicon Engineer - Physical Design)  
+**Author:** Mourya Sai Sandeep (Silicon Engineer — Physical Design)  
 
 ---
 
@@ -12,14 +12,16 @@
 
 | Phase | Milestone | Target Date | Status | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **0** | Competition Analysis & Architecture Conception | 2026-10-21 | **Completed** | Evaluated RP2040 trade-offs; conceived inline Line Shaper |
-| **1** | Repository Scaffolding & ISA Specification | 2026-10-25 | **In Progress** | Set up private git repo, tracking journal, and 18-bit ISA spec |
-| **2** | Python Cycle-Accurate Golden Simulator & Assembler | 2026-11-05 | Pending | `pasm.py` and Python reference simulator |
-| **3** | Core Micro-Engine RTL & Basic Cocotb Testbenches | 2026-11-20 | Pending | Shifter datapath, delay counter, FIFOs, UART/SPI |
-| **4** | Inline Line Shaper Micro-Accelerator (USB/Manchester) | 2026-12-05 | Pending | NRZI + bit-stuffing, Manchester, I2C deglitch |
-| **5** | Formal Verification (SymbiYosys) & SVA | 2026-12-20 | Pending | Safety/liveness proofs on FIFOs and USB encoder |
-| **6** | LibreLane / OpenLane 2 Physical Design Flow & Closure | 2027-01-05 | Pending | Synthesis, CTS, multi-corner STA on `sg13g2`, DRC/LVS |
-| **7** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-18 | Pending | Final tapeout readiness check & public release |
+| **0** | Competition Analysis & Initial Concept | 2026-10-21 | **Completed** | Evaluated RP2040 trade-offs; conceived inline Line Shaper |
+| **1** | Conductor Update & 8×4 Alignment | 2026-11-09 | **Completed** | Upgraded to confirmed 8×4 tiles, aligned with template main branch |
+| **2** | Comprehensive Audit & U-PLSE Architectural Pivot | 2026-11-17 | **Completed** | Eliminated fatal traps; established 18-bit ISA v2.0 & U-PLSE spec |
+| **M0** | Assembler Toolchain & Cycle-Accurate Golden Sim | 2026-11-24 | In Progress | `pasm.py`, `sim_golden.py`, initial `.pasm` proof programs |
+| **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | Pending | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv` |
+| **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | Pending | `pe_plse.sv` with autonomous core-hold stall logic |
+| **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | Pending | UART, SPI, I2C, USB, CAN, Ethernet microcode & dual-core self-test |
+| **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | Pending | Mathematical SVA proofs (Z3), LibreLane physical design on `sg13g2` |
+| **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | Pending | SDF-annotated GLS, annotated die render, public GitHub release |
+| **FREEZE** | Final Submission Deadline | 2027-01-18 | Pending | Hard freeze. Zero commits after this date. |
 
 ---
 
@@ -35,9 +37,8 @@
 - **Key Architectural Decisions:**
   1. *Datapath width:* Selected a 16-bit datapath with 18-bit instruction words to fit within the 24-tile budget (~24k gates) on IHP 130nm standard cells.
   2. *Inline Micro-Accelerator:* Added a dedicated hardware Line Shaper between OSR and I/O pads to offload NRZI + bit-stuffing (USB) and Manchester encoding (10M Ethernet), solving the instruction-budget bottleneck.
-- **Next Steps:**
-  - Complete the ISA formal definition in `docs/ARCHITECTURE.md`.
-  - Implement the two-pass Python assembler (`assembler/pasm.py`).
+
+---
 
 ### [2026-11-09] - Official Conductor Announcement & Repository Alignment
 - **Conductor Update Analysis (Email from Ben Devlin & Anish Singhani):**
@@ -49,9 +50,31 @@
   - *Area Budget:* Canvas expands from 24 tiles to 32 tiles (+33.3% area increase), expanding gross silicon area from ~0.72 mm² to ~0.96 mm² (~1718 µm × 710 µm).
   - *Standard Cell Budget:* Gate budget increases from ~24k to ~32k cells (~16k usable cells at safe 50% density).
   - *Routing & Timing Slack:* Substantially decreases routing congestion on Metal2/Metal3 and provides generous whitespace for clock-tree buffer insertion and hold-fixing across `slow_1p20v_125c` and `fast_1p32v_m40c` corners.
-  - *Memory Expansion Option:* With the confirmed 32-tile envelope, instruction storage can safely expand to 64 words or provide deeper FIFOs without endangering physical closure.
 - **Tasks Completed:**
   - Authored standard `info.yaml` with `tiles: "8x4"`, module `tt_um_top`, and 24-pin harness signal mapping.
   - Updated `tt_um_top.v` header to 8×4 tiles.
   - Updated README.md badges, milestones, and FAQ links.
   - Aligned project documentation and architectural specs to the 8×4 final canvas.
+
+---
+
+### [2026-11-17] - Deep Project Audit & Architectural Pivot to U-PLSE v2.0
+- **Motivation:** Conducted an exhaustive engineering audit of all prior project documentation and competitor approaches (Hardcaml MarcosAsh, Verilog pouyahatami) against the official competition FAQ.
+- **Identification of 6 Fatal Traps in Initial Proposals:**
+  1. *The PIO Clone Novelty Trap:* The initial 8-opcode ISA was an exact clone of the RP2040 PIO. Jane Street judges heavily weight architectural novelty and unique capabilities.
+  2. *The Fixed Accelerator Flexibility Trap:* Hardwiring fixed "USB" and "Ethernet" blocks contradicts the core FAQ judging criterion: *"Flexibility is the main thing: can the chip be reprogrammed to support protocols it wasn't designed for?"* A fixed USB block cannot handle CAN bus 5-identical-bit stuffing or HDLC 5-ones stuffing.
+  3. *The Transparent D-Latch Timing Trap:* Using transparent D-latches for instruction memory saves area but introduces severe two-phase clocking, race-through risks, and time-borrowing hazards during multi-corner STA in OpenROAD. With the confirmed 8×4 canvas (~16,000 usable cells), synchronous DFF arrays consume only ~1,200 gates (7.5% of budget), leaving >20% margin. Latches are an unnecessary liability.
+  4. *The Microcontroller Testbed Distraction:* Relying on external Raspberry Pi Pico 2 / Waveshare RP2040 LCD hardware testbeds introduces irrelevant hardware debugging. Jane Street evaluates the submitted ASIC GDSII, synthesizable RTL, testbenches, formal proofs, and write-up.
+  5. *10BASE-T 48 MHz Clock Division:* A 48 MHz clock does not divide cleanly into 100ns (4.8 cycles). Tiny Tapeout's carrier PLL supports 40 MHz (4 cycles/bit integer) and 50 MHz (5 cycles/bit) modes.
+  6. *Documentation-to-RTL Gap:* 21 markdown files existed but zero lines of synthesizable RTL, assembler, or testbench.
+- **Key Architectural Decisions & Resolutions (Spec v2.0):**
+  1. **Universal Physical-Layer Shaper Engine (U-PLSE):** Replaced fixed accelerators with a runtime-reconfigurable hardware block per core that supports multi-mode line coding (Direct, NRZI, Inverted NRZI, Manchester IEEE, Manchester Thomas, Differential Manchester, RZ), programmable bit-stuffing ($N=1..7$, ones-only or identical-polarity), autonomous core-hold stalling, and a programmable 16-bit CRC/LFSR engine.
+  2. **18-Bit ISA v2.0 with Dynamic OE Side-Set:** Expanded Side-Set to 3 bits `[17:15]` = `[Pin_A, Pin_B, Dynamic_OE]`. Bit 15 dynamically controls pad output enable on the same clock edge as data/clock manipulation, solving open-drain switching (I2C, 1-Wire, SWD turnaround) without extra instructions.
+  3. **Synchronous DFF Register Files:** Instruction stores are standardized as 32-word × 18-bit synchronous DFF arrays, guaranteeing race-free operation and clean OpenROAD timing closure.
+  4. **Pure Digital Hardcaml-Grade Verification:** Dropped external MCU boards. Focused 100% on Cocotb differential co-simulation vs `sim_golden.py`, terminal ASCII expect-test waveforms, SymbiYosys formal proofs with Z3, and post-layout GLS.
+  5. **Close-Ended 6-Milestone Plan:** Established strict, milestone-gated roadmap from M0 (Toolchain & Golden Sim) through M5 (Submission) with zero optional scope.
+- **Tasks Completed:**
+  - Overhauled `docs/ARCHITECTURE.md` with full 18-bit ISA v2.0 bitfields, opcode table, U-PLSE register map, and physical design budget.
+  - Authored `docs/IMPLEMENTATION_PLAN.md` with close-ended deliverables, exit criteria, and dependency graph.
+  - Updated all Artifacts reference manuals (Master Plan, PDK, protocols, EDA guides, comparative analysis) to align 100% with U-PLSE v2.0.
+  - Overhauled repository `README.md` with U-PLSE highlights, protocol configuration table, and updated directory tree.
