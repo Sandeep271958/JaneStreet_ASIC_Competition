@@ -20,7 +20,7 @@
 | **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | **Completed** | `pe_plse.sv`, `usb_ls_tx`/`can_tx`/`eth_tx.pasm`, `test_plse.py` (10/10 Verilator diff pass) |
 | **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | **Completed** | Full RX/TX protocol library, runtime switching, `pico/` harness (`20/20` diff tests pass) |
 | **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | **Configured (CI Ready)** | `formal/pe_formal.sby`, `formal/assertions.sv`, `src/config.json` (`48%` util), `gds.yaml` (awaiting CI EDA runner) |
-| **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | In Progress | SDF GLS wiring, `docs/info.md`, Apache 2.0 `LICENSE` |
+| **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | **Docs Done (GLS Pending CI)** | `LICENSE` (Apache 2.0), `docs/info.md`, `test/Makefile` (`GATES=yes`), `20/20` Verilator diff + `13/13` golden pass |
 | **FREEZE** | Final Submission Deadline | 2027-01-18 | Pending | Hard freeze. Zero commits after this date. |
 
 ---
@@ -161,3 +161,19 @@
   - `verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module tt_um_top ... formal/assertions.sv`: **0 errors, 0 warnings** across all 14 elaborated RTL & formal modules.
   - `src/config.json`: verified valid JSON (`DESIGN_NAME=tt_um_top`, `CLOCK_PERIOD=20.833`, `FP_CORE_UTIL=48`, 7 RTL sources).
   - **Pending CI Runner Execution:** `sby -f formal/pe_formal.sby`, `make -C test SIM=icarus`, and Tiny Tapeout LibreLane `gds.yaml` (`sg13g2` GDS, DRC/LVS, multi-corner STA) require OSS CAD Suite / LibreLane PDK containers not installed locally.
+
+---
+
+### [2026-12-08] - Milestone 5: Submission Documentation, Apache 2.0 License & Final Local Signoff
+- **Tasks Completed:**
+  - Created `LICENSE` (Apache License 2.0).
+  - Authored Tiny Tapeout project datasheet and competition write-up in `docs/info.md` covering `tt_um_top` 8×4 tile novelty, 18-bit ISA v2.0 + U-PLSE architecture diagram, verified Verilator/golden ASCII waveforms (USB LS, CAN 2.0B, 10BASE-T Ethernet, UART Fractionally-Divided 8N1, I2C Open-Drain w/ Clock Stretch, SPI Mode 0), full protocol suite table, RP2040 external carrier pinout, and verification scope.
+- **Final Local Verification Results (Executed After All Code & Doc Edits):**
+  - `verilator --lint-only -Wall -Wno-DECLFILENAME -Isrc --top-module tt_um_top ...`: **0 errors, 0 warnings**.
+  - `verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert ... formal/assertions.sv`: **0 errors, 0 warnings** (verified in M4 with identical RTL/SVA).
+  - `python3 test/verilator_harness.py --no-build --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **20/20 PASS, FAIL=0** (including 40,350 cumulative randomized differential cycles with 0 mismatches).
+  - `python3 test/test_golden.py`: **13/13 OK**.
+  - `python3 assembler/pasm.py assembler/programs/uart_tx.pasm --disasm`: exits 0, clean disassembly verified.
+- **Remaining CI / Remote EDA Gates:**
+  - SymbiYosys formal (`sby -f formal/pe_formal.sby`), Cocotb (`make -C test SIM=icarus`), LibreLane `sg13g2` P&R (`src/config.json` via `.github/workflows/gds.yaml`), and post-layout SDF GLS (`make -C test GATES=yes SIM=icarus`) remain queued for CI/PDK container execution because those tools are not installed on the local host.
+  - `docs/IMPLEMENTATION_PLAN.md` remained unmodified throughout in accordance with the Plan Invariance Rule.
