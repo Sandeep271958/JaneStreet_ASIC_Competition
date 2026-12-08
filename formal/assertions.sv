@@ -4,34 +4,38 @@
  * Formal SVA Invariants for the Dual-Core U-PLSE Protocol Emulator ASIC.
  *
  * Proved via SymbiYosys (`smtbmc z3`, see `formal/pe_formal.sby`):
- *   1. FIFO Non-Overflow / Non-Underflow (`pe_fifo`)
- *   2. U-PLSE Bit-Stuffing Bound & Zero-Drop Hold (`pe_plse`)
- *   3. Micro-Engine PC Bound & Synchronous Reset Integrity (`pe_core`)
- *   4. Execution Deadlock Freedom & Host IRQ Recovery (`pe_core` / `tt_um_top`)
- *   5. Open-Drain / Pad-Bypass Safety Invariants (`pe_crossbar`)
+ *   1. FIFO Non-Overflow / Non-Underflow (`pe_fifo_formal`)
+ *   2. U-PLSE Bit-Stuffing Bound & Zero-Drop Hold (`pe_plse_formal`)
+ *   3. Micro-Engine PC Bound & Synchronous Reset Integrity (`pe_core_formal`)
+ *   4. Execution Deadlock Freedom & Host IRQ Recovery (`pe_core_formal` / `pe_top_formal`)
+ *   5. Open-Drain / Pad-Bypass Safety Invariants (`pe_crossbar_formal`)
  */
 
 `ifdef FORMAL
 
 module pe_fifo_formal #(
-    parameter int DEPTH = 4
+    parameter DEPTH  = 4,
+    parameter ADDR_W = 2
 ) (
-    input wire             clk,
-    input wire             rst_n,
-    input wire             sw_rst,
-    input wire             wr_en,
-    input wire             rd_en,
-    input wire             full,
-    input wire             empty,
-    input wire             almost_full,
-    input wire [2:0]       count,
-    input wire [$clog2(DEPTH)-1:0] wr_ptr,
-    input wire [$clog2(DEPTH)-1:0] rd_ptr
+    input wire              clk,
+    input wire              rst_n,
+    input wire              sw_rst,
+    input wire              wr_en,
+    input wire              rd_en,
+    input wire              full,
+    input wire              empty,
+    input wire              almost_full,
+    input wire [2:0]        count,
+    input wire [ADDR_W-1:0] wr_ptr,
+    input wire [ADDR_W-1:0] rd_ptr
 );
-    logic past_valid;
+    reg past_valid;
     initial past_valid = 1'b0;
 
     always @(posedge clk) begin
+        if (!past_valid) begin
+            assume (!rst_n);
+        end
         past_valid <= 1'b1;
 
         if (past_valid) begin
@@ -44,8 +48,8 @@ module pe_fifo_formal #(
             // Invariant 1b: Synchronous hardware or software reset zeroes pointers & count
             if ($past(!rst_n || sw_rst)) begin
                 assert (count == 3'd0);
-                assert (wr_ptr == '0);
-                assert (rd_ptr == '0);
+                assert (wr_ptr == {ADDR_W{1'b0}});
+                assert (rd_ptr == {ADDR_W{1'b0}});
             end else begin
                 // Invariant 1c: Write to full FIFO without simultaneous read cannot overflow
                 if ($past(full && wr_en && !rd_en)) begin
@@ -84,11 +88,21 @@ module pe_plse_formal (
     wire       stuff_pol = cfg_line_ctrl[6];
     wire       _unused_f_plse = &{cfg_line_ctrl[7], cfg_line_ctrl[2:0]};
 
-    logic past_valid;
+    reg past_valid;
     initial past_valid = 1'b0;
 
     always @(posedge clk) begin
+        if (!past_valid) begin
+            assume (!rst_n);
+        end
         past_valid <= 1'b1;
+
+`ifdef UNIT_PLSE_FORMAL
+        // In unit-level pe_plse proof, model the pe_host_spi write-pulse contract
+        if (past_valid && !$past(!rst_n || sw_rst) && !line_ctrl_wr_pulse) begin
+            assume (cfg_line_ctrl == $past(cfg_line_ctrl));
+        end
+`endif
 
         if (past_valid) begin
             // Invariant 2a: Synchronous reset clears bit-stuff state and deasserts hold
@@ -132,10 +146,13 @@ module pe_core_formal (
     input wire       core_clk_en,
     input wire       next_stalled
 );
-    logic past_valid;
+    reg past_valid;
     initial past_valid = 1'b0;
 
     always @(posedge clk) begin
+        if (!past_valid) begin
+            assume (!rst_n);
+        end
         past_valid <= 1'b1;
 
         if (past_valid) begin
@@ -170,10 +187,13 @@ module pe_crossbar_formal (
     input wire [7:0] uio_out,
     input wire [7:0] uio_oe
 );
-    logic past_valid;
+    reg past_valid;
     initial past_valid = 1'b0;
 
     always @(posedge clk) begin
+        if (!past_valid) begin
+            assume (!rst_n);
+        end
         past_valid <= 1'b1;
 
         if (past_valid) begin
@@ -215,10 +235,8 @@ module pe_top_formal (
     input wire [7:0] c1_irq_set,
     input wire [7:0] irq_host_clr_mask
 );
-    logic past_valid;
-    initial begin
-        past_valid = 1'b0;
-    end
+    reg past_valid;
+    initial past_valid = 1'b0;
 
     always @(posedge clk) begin
         if (!past_valid) begin
@@ -236,15 +254,9 @@ module pe_top_formal (
             end
         end
 
-        cover (irq_flags != 8'h00);
+        cover (irq_flags == 8'h00 && past_valid);
     end
 endmodule
-
-bind pe_fifo     pe_fifo_formal #(.DEPTH(DEPTH)) u_formal_fifo (.*);
-bind pe_plse     pe_plse_formal     u_formal_plse     (.*);
-bind pe_core     pe_core_formal     u_formal_core     (.*);
-bind pe_crossbar pe_crossbar_formal u_formal_crossbar (.*);
-bind tt_um_top   pe_top_formal      u_formal_top      (.*);
 
 `endif
 

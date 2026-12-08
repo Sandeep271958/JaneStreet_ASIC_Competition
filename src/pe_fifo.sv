@@ -61,6 +61,25 @@ module pe_fifo #(
         end
     end
 
+`ifdef FORMAL
+    pe_fifo_formal #(
+        .DEPTH  (DEPTH),
+        .ADDR_W (ADDR_W)
+    ) u_formal_fifo (
+        .clk         (clk),
+        .rst_n       (rst_n),
+        .sw_rst      (sw_rst),
+        .wr_en       (wr_en),
+        .rd_en       (rd_en),
+        .full        (full),
+        .empty       (empty),
+        .almost_full (almost_full),
+        .count       (count),
+        .wr_ptr      (wr_ptr),
+        .rd_ptr      (rd_ptr)
+    );
+`endif
+
 endmodule
 
 `default_nettype wire

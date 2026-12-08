@@ -751,6 +751,23 @@ module pe_core #(
         rx_almost_full_unused, rx_count_unused
     };
 
+`ifdef FORMAL
+    pe_core_formal u_formal_core (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .ena          (ena),
+        .core_en      (core_en),
+        .sw_rst       (sw_rst),
+        .pc_out       (pc_out),
+        .delay_cnt    (delay_cnt),
+        .exec_pending (exec_pending),
+        .stalled_out  (stalled_out),
+        .plse_hold    (plse_hold),
+        .core_clk_en  (core_clk_en),
+        .next_stalled (next_stalled)
+    );
+`endif
+
 endmodule
 
 `default_nettype wire

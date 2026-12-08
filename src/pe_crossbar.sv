@@ -109,6 +109,18 @@ module pe_crossbar (
         end
     end
 
+`ifdef FORMAL
+    pe_crossbar_formal u_formal_crossbar (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .ena       (ena),
+        .xbar_ctrl (xbar_ctrl),
+        .uo_out    (uo_out),
+        .uio_out   (uio_out),
+        .uio_oe    (uio_oe)
+    );
+`endif
+
 endmodule
 
 `default_nettype wire

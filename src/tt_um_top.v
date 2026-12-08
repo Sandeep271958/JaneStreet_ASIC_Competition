@@ -411,6 +411,18 @@ module tt_um_top (
         c0_rx_full, c1_rx_full, c0_pc_unused, c1_pc_unused, xbar_pin_map
     };
 
+`ifdef FORMAL
+    pe_top_formal u_formal_top (
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .ena               (ena),
+        .irq_flags         (irq_flags),
+        .c0_irq_set        (c0_irq_set),
+        .c1_irq_set        (c1_irq_set),
+        .irq_host_clr_mask (irq_host_clr_mask)
+    );
+`endif
+
 endmodule
 
 `default_nettype wire

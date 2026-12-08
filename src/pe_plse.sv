@@ -618,6 +618,24 @@ module pe_plse (
 
     wire _unused_plse = &{cfg_crc_ctrl[6], cfg_filt_ctrl[7:4], inline_ctrl_val[4:3], core_oe_mask, core_oe_val};
 
+`ifdef FORMAL
+    pe_plse_formal u_formal_plse (
+        .clk                (clk),
+        .rst_n              (rst_n),
+        .ena                (ena),
+        .core_en            (core_en),
+        .sw_rst             (sw_rst),
+        .cfg_line_ctrl      (cfg_line_ctrl),
+        .line_ctrl_wr_pulse (line_ctrl_wr_pulse),
+        .core_clk_en        (core_clk_en),
+        .active_out_rem     (active_out_rem),
+        .hold_rem_ticks     (hold_rem_ticks),
+        .stuffed_pending    (stuffed_pending),
+        .stuff_cnt          (stuff_cnt),
+        .plse_hold          (plse_hold)
+    );
+`endif
+
 endmodule
 
 `default_nettype wire
