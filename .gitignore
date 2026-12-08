@@ -18,9 +18,11 @@ results/
 reports/
 tmp/
 
-# Verilator / Cocotb
+# Verilator / Cocotb / SymbiYosys
 obj_dir/
 sim_build/
+results.xml
+formal/pe_formal_*/
 __pycache__/
 *.py[cod]
 *$py.class

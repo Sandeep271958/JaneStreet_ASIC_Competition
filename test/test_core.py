@@ -31,7 +31,7 @@ from sim_golden import PIN_UNMAPPED, ProtocolEmulatorGolden, RegAddr, render_asc
 try:
     import cocotb
     from cocotb.clock import Clock
-    from cocotb.triggers import ReadOnly, RisingEdge
+    from cocotb.triggers import FallingEdge, RisingEdge
 
     HAS_COCOTB = True
 except ImportError:
@@ -69,7 +69,7 @@ if HAS_COCOTB:
             self._dut.ui_in.value = self.ui_in & 0xFF
             self._dut.uio_in.value = self.uio_in & 0xFF
             await RisingEdge(self._dut.clk)
-            await ReadOnly()
+            await FallingEdge(self._dut.clk)
 
         def read_outputs(self) -> tuple[int, int, int]:
             return (
@@ -456,6 +456,7 @@ if HAS_COCOTB:
         except TypeError:
             clock = Clock(dut.clk, 20.834, units="ns")  # cocotb 1.x fallback
         cocotb.start_soon(clock.start())
+        await FallingEdge(dut.clk)
         return CocotbDutAdapter(dut)
 
     @cocotb.test()

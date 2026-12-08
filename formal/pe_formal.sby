@@ -23,11 +23,11 @@ read -formal -DFORMAL assertions.sv
 prep -top tt_um_top
 
 [files]
-../src/tt_um_top.v
-../src/pe_fifo.sv
-../src/pe_shifter.sv
-../src/pe_core.sv
-../src/pe_plse.sv
-../src/pe_crossbar.sv
-../src/pe_host_spi.sv
-assertions.sv
+src/tt_um_top.v
+src/pe_fifo.sv
+src/pe_shifter.sv
+src/pe_core.sv
+src/pe_plse.sv
+src/pe_crossbar.sv
+src/pe_host_spi.sv
+formal/assertions.sv
