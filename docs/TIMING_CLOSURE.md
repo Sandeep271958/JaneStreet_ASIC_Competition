@@ -24,13 +24,19 @@
 | Parameter | Configured Value | Purpose |
 | :--- | :--- | :--- |
 | `FP_SIZING` | `absolute` | Uses exact `8×4` Tiny Tapeout `DIE_AREA` and `FP_DEF_TEMPLATE` pin geometry injected via `tt_tool.py --create-user-config` |
-| `PL_TARGET_DENSITY_PCT` | `48` | Spreads the ~36.7k standard cells (~37% core utilization) evenly across the `8×4` die to prevent Metal3 routing congestion and clock NDR drops |
-| `PL_RESIZER_HOLD_SLACK_MARGIN` | `0.1` (ns) | Matches Tiny Tapeout IHP template target, avoiding Post-CTS hold-buffer over-insertion while preserving `>= +0.25 ns` hold at fast corner |
-| `GRT_RESIZER_HOLD_SLACK_MARGIN` | `0.05` (ns) | Post-GRT fine hold closure without routing bloat |
-| `PL/GRT_RESIZER_SETUP_SLACK_MARGIN` | `1.8` (ns) | Actively drives OpenROAD gate sizing (`SizeUpMove`, `CloneMove`, `BufferMove`) across `nom_slow_1p08V_125C` before RCX so post-route setup clears `>= +1.50 ns` |
-| `PL/GRT_RESIZER_MAX_SLEW/CAP_MARGIN` | `20` (%) | Reserves 20% transition/capacitance margin across placement and post-GRT repair |
-| `GRT_REPAIR_ANTENNAS` | `true` | Automatic diode insertion during global/detailed routing |
+| `SYNTH_STRATEGY` | `AREA 2` | Replaces default `DELAY 4` (which emitted 9,393 ABC buffers / 36,698 cells despite >8 ns Pre-PNR slack), shrinking netlist area and cutting `DetailedRouting` / `Magic.DRC` runtime |
+| `MAX_FANOUT_CONSTRAINT` | `8` | Matches `sg13cmos5l_stdcell` fanout limit `8` so `Resizer` eliminates residual post-CTS fanout violations |
+| `PL_TARGET_DENSITY_PCT` | `45` | Spreads standard cells evenly across the `8×4` die to prevent Metal2/Metal3 routing congestion and clock NDR drops |
+| `GRT_ADJUSTMENT` | `0.25` | Follows OpenROAD `[GRT-0704]` guidance (`0.30 -> 0.25`), relieving Metal3 overflow and keeping clock NDR intact |
+| `PL_RESIZER_HOLD_SLACK_MARGIN` | `0.20` (ns) | Closes internal mux hold loops post-CTS while avoiding the 5,122 hold-buffer overshoot observed at `0.25` |
+| `GRT_RESIZER_HOLD_SLACK_MARGIN` | `0.30` (ns) | Tops up worst clock-skew paths post-GRT so fast-corner (`nom_fast_1p32V_m40C`) clears `>= +0.25 ns` after RCX |
+| `PL/GRT_RESIZER_SETUP_SLACK_MARGIN` | `3.5` (ns) | Forces OpenROAD gate sizing (`SizeUpMove`, `CloneMove`, `BufferMove`) across `nom_slow_1p08V_125C` before RCX so post-route setup clears `>= +1.50 ns` |
+| `DESIGN_REPAIR_MAX_SLEW/CAP_PCT` | `25` (%) | LibreLane `3.1.0.dev8` placement repair slew/cap margin (replaces deprecated `PL_RESIZER_MAX_*_MARGIN`) |
+| `GRT_DESIGN_REPAIR_MAX_SLEW/CAP_PCT` | `30` (%) | Post-GRT slew/cap repair margin (replaces ignored `GRT_RESIZER_MAX_*_MARGIN`), keeping high-coupling nets strictly below `0.300 pF` max-cap before RCX |
+| `RUN_ANTENNA_REPAIR` / `GRT,DRT_ANTENNA_REPAIR_MARGIN` | `true` / `20` | Enables automatic antenna repair with 20% safety margin before/during DRT to prevent multi-pass `DetailedRouting` loops |
 | `RUN_POST_GRT_RESIZER_TIMING` | `true` | Post-route setup/hold fixing using PDK-native `ihp-sg13cmos5l` delay/buffer cells |
+
+*(Watchdog protection: `.github/workflows/gds.yaml` enforces `timeout-minutes: 150` on `gds` and `30` on `precheck`/`gl_test`/`viewer`; `.github/workflows/test.yaml` enforces `timeout-minutes: 20` on all jobs.)*
 
 ---
 

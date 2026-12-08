@@ -203,3 +203,16 @@
   - `python3 test/verilator_harness.py --rebuild --coverage --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **20/20 PASS, FAIL=0**.
   - `verilator_coverage` merged report: **Line 90.7% (342/377)**, **Branch 93.8% (364/388)**.
   - `verilator --lint-only -Wall` & `-DFORMAL --assert`: **0 errors, 0 warnings**.
+
+---
+
+### [2026-12-08] - LibreLane `3.1.0.dev8` Log Forensics, Post-RCX Timing Closure & CI Watchdogs
+- **Root Causes Diagnosed from `gds` Runs `48051874406` & `48004739093` (and `GDS_logs` Artifact):**
+  1. **No Yosys/ABC Hang (`48051874406`):** At log line `57810` (`11:43:38Z`), only the GitHub Actions browser UI tailer froze; `Yosys.Synthesis` finished in `120.0s` (`11:44:53Z`) and the runner progressed to `OpenROAD.DetailedRouting` iter 0 (`50%`, `5,838` violations) before cancellation at `12:43:11Z`.
+  2. **Deprecated/Unknown Keys in `src/config.json` (`48051874406`):** LibreLane `3.1.0.dev8` flagged `GRT_REPAIR_ANTENNAS`, `PL_RESIZER_MAX_SLEW_MARGIN`, and `PL_RESIZER_MAX_CAP_MARGIN` as deprecated, and ignored `GRT_RESIZER_MAX_CAP_MARGIN` / `GRT_RESIZER_MAX_SLEW_MARGIN` as unknown keys (`RepairDesignPostGRT` fell back to `GRT_DESIGN_REPAIR_MAX_CAP/SLEW_PCT = 10`).
+  3. **Post-RCX Setup/Cap Crash (`48004739093` `metrics.json` & `checks.rpt`):** Despite Pre-PNR `nom_slow_1p08V_125C` Setup WNS `+8.429 ns` and `45-openroad-stamidpnr-3` typ Setup WNS `+8.312 ns`, post-RCX `STAPostPNR` hit **`-5.945 ns` Setup WNS** (`220` violations on `c1_pc_unused[0] -> imem` paths), `61–65` `MaxCap`, `181` `MaxSlew`, `36` `MaxFanout`, and `+0.157 ns` fast-corner Hold WNS. Weak 1× gates (`nor4_1` at `0.329 pF` / `8.374 ns` slew / `6.373 ns` delay) and chained `buf_1` fanout trees crossed the `0.300 pF` max-cap threshold under dense `Metal2`/`Metal3` coupling (`Metal3` `84%` congestion, `1,041` GRT overflow, disabled clock NDR `[GRT-0273]`).
+  4. **2–4h Build Time:** Default `SYNTH_STRATEGY: "DELAY 4"` injected `9,393` ABC buffers (`7,039 buf_1`) into a 36,698-cell netlist (`+2,190` fanout buffers + `2,439–5,122` hold buffers), exploding `DetailedRouting` (incl. 2 extra antenna diode passes) to `1h53m` and `Magic.DRC` to `1h12m`.
+- **Changes Applied:**
+  - Updated `src/config.json` to clean LibreLane `3.1.0.dev8` keys: `SYNTH_STRATEGY: "AREA 2"`, `MAX_FANOUT_CONSTRAINT: 8`, `PL_TARGET_DENSITY_PCT: 45`, `GRT_ADJUSTMENT: 0.25`, `PL_RESIZER_HOLD_SLACK_MARGIN: 0.20`, `GRT_RESIZER_HOLD_SLACK_MARGIN: 0.30`, `PL/GRT_RESIZER_SETUP_SLACK_MARGIN: 3.5`, `DESIGN_REPAIR_MAX_SLEW/CAP_PCT: 25`, `GRT_DESIGN_REPAIR_MAX_SLEW/CAP_PCT: 30`, `RUN_ANTENNA_REPAIR: true`, `GRT_ANTENNA_REPAIR_MARGIN: 20`, and `DRT_ANTENNA_REPAIR_MARGIN: 20`.
+  - Added CI watchdog timers: `timeout-minutes: 150` (`gds`), `30` (`precheck`, `gl_test`, `viewer`) in `.github/workflows/gds.yaml`, and `timeout-minutes: 20` on `golden-and-verilator` / `cocotb-rtl` in `.github/workflows/test.yaml`.
+  - Updated `docs/TIMING_CLOSURE.md`.
