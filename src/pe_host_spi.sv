@@ -65,15 +65,19 @@ module pe_host_spi (
     output logic [15:0] c1_div_int,
     output logic [7:0]  c1_div_frac,
     output logic [7:0]  c0_plse_line,
+    output logic        c0_plse_line_wr_pulse,
     output logic [15:0] c0_plse_poly,
     output logic [15:0] c0_plse_init,
     output logic [7:0]  c0_plse_ctrl,
+    output logic        c0_plse_ctrl_wr_pulse,
     output logic        c0_plse_crc_reset_pulse,
     output logic [7:0]  c0_plse_filt,
     output logic [7:0]  c1_plse_line,
+    output logic        c1_plse_line_wr_pulse,
     output logic [15:0] c1_plse_poly,
     output logic [15:0] c1_plse_init,
     output logic [7:0]  c1_plse_ctrl,
+    output logic        c1_plse_ctrl_wr_pulse,
     output logic        c1_plse_crc_reset_pulse,
     output logic [7:0]  c1_plse_filt,
     output logic [15:0] xbar_pin_map,
@@ -251,8 +255,6 @@ module pe_host_spi (
 
         core0_sw_rst            = 1'b0;
         core1_sw_rst            = 1'b0;
-        c0_plse_crc_reset_pulse = 1'b0;
-        c1_plse_crc_reset_pulse = 1'b0;
         irq_host_clr_mask       = 8'h00;
 
         mosi_next_byte = {mosi_shift[6:0], spi_mosi};
@@ -330,14 +332,6 @@ module pe_host_spi (
             end else if (reg_wr_addr == REG_SYS_CTRL) begin
                 core0_sw_rst = reg_wr_data[2];
                 core1_sw_rst = reg_wr_data[3];
-            end else if (reg_wr_addr == REG_CORE0_PLSE_INIT) begin
-                c0_plse_crc_reset_pulse = 1'b1;
-            end else if (reg_wr_addr == REG_CORE0_PLSE_CTRL) begin
-                c0_plse_crc_reset_pulse = reg_wr_data[6];
-            end else if (reg_wr_addr == REG_CORE1_PLSE_INIT) begin
-                c1_plse_crc_reset_pulse = 1'b1;
-            end else if (reg_wr_addr == REG_CORE1_PLSE_CTRL) begin
-                c1_plse_crc_reset_pulse = reg_wr_data[6];
             end else if (reg_wr_addr == REG_IRQ_FLAGS) begin
                 irq_host_clr_mask = reg_wr_data[7:0];
             end
@@ -370,14 +364,20 @@ module pe_host_spi (
             c1_div_int    <= 16'd1;
             c1_div_frac   <= 8'd0;
             c0_plse_line  <= 8'd0;
+            c0_plse_line_wr_pulse   <= 1'b0;
             c0_plse_poly  <= 16'h8005;
             c0_plse_init  <= 16'hFFFF;
             c0_plse_ctrl  <= 8'h00;
+            c0_plse_ctrl_wr_pulse   <= 1'b0;
+            c0_plse_crc_reset_pulse <= 1'b0;
             c0_plse_filt  <= 8'h00;
             c1_plse_line  <= 8'd0;
+            c1_plse_line_wr_pulse   <= 1'b0;
             c1_plse_poly  <= 16'h8005;
             c1_plse_init  <= 16'hFFFF;
             c1_plse_ctrl  <= 8'h00;
+            c1_plse_ctrl_wr_pulse   <= 1'b0;
+            c1_plse_crc_reset_pulse <= 1'b0;
             c1_plse_filt  <= 8'h00;
             xbar_pin_map  <= 16'h0000;
             xbar_ctrl     <= 8'h00;
@@ -396,6 +396,12 @@ module pe_host_spi (
             prev_sclk               <= spi_sclk;
             miso_bit_reg            <= next_miso_bit;
             miso_shift              <= next_miso_shift;
+            c0_plse_line_wr_pulse   <= 1'b0;
+            c1_plse_line_wr_pulse   <= 1'b0;
+            c0_plse_ctrl_wr_pulse   <= 1'b0;
+            c1_plse_ctrl_wr_pulse   <= 1'b0;
+            c0_plse_crc_reset_pulse <= 1'b0;
+            c1_plse_crc_reset_pulse <= 1'b0;
 
             if (spi_cs_n) begin
                 bit_cnt     <= 3'd0;
@@ -462,15 +468,35 @@ module pe_host_spi (
                     REG_CORE0_DIV_FRAC:  c0_div_frac  <= reg_wr_data[7:0];
                     REG_CORE1_DIV_INT:   c1_div_int   <= (reg_wr_data == 16'd0) ? 16'd1 : reg_wr_data;
                     REG_CORE1_DIV_FRAC:  c1_div_frac  <= reg_wr_data[7:0];
-                    REG_CORE0_PLSE_LINE: c0_plse_line <= reg_wr_data[7:0];
+                    REG_CORE0_PLSE_LINE: begin
+                        c0_plse_line          <= reg_wr_data[7:0];
+                        c0_plse_line_wr_pulse <= 1'b1;
+                    end
                     REG_CORE0_PLSE_POLY: c0_plse_poly <= reg_wr_data;
-                    REG_CORE0_PLSE_INIT: c0_plse_init <= reg_wr_data;
-                    REG_CORE0_PLSE_CTRL: c0_plse_ctrl <= reg_wr_data[7:0] & 8'hBF;
+                    REG_CORE0_PLSE_INIT: begin
+                        c0_plse_init            <= reg_wr_data;
+                        c0_plse_crc_reset_pulse <= 1'b1;
+                    end
+                    REG_CORE0_PLSE_CTRL: begin
+                        c0_plse_ctrl            <= reg_wr_data[7:0] & 8'hBF;
+                        c0_plse_ctrl_wr_pulse   <= 1'b1;
+                        c0_plse_crc_reset_pulse <= reg_wr_data[6];
+                    end
                     REG_CORE0_PLSE_FILT: c0_plse_filt <= reg_wr_data[7:0];
-                    REG_CORE1_PLSE_LINE: c1_plse_line <= reg_wr_data[7:0];
+                    REG_CORE1_PLSE_LINE: begin
+                        c1_plse_line          <= reg_wr_data[7:0];
+                        c1_plse_line_wr_pulse <= 1'b1;
+                    end
                     REG_CORE1_PLSE_POLY: c1_plse_poly <= reg_wr_data;
-                    REG_CORE1_PLSE_INIT: c1_plse_init <= reg_wr_data;
-                    REG_CORE1_PLSE_CTRL: c1_plse_ctrl <= reg_wr_data[7:0] & 8'hBF;
+                    REG_CORE1_PLSE_INIT: begin
+                        c1_plse_init            <= reg_wr_data;
+                        c1_plse_crc_reset_pulse <= 1'b1;
+                    end
+                    REG_CORE1_PLSE_CTRL: begin
+                        c1_plse_ctrl            <= reg_wr_data[7:0] & 8'hBF;
+                        c1_plse_ctrl_wr_pulse   <= 1'b1;
+                        c1_plse_crc_reset_pulse <= reg_wr_data[6];
+                    end
                     REG_CORE1_PLSE_FILT: c1_plse_filt  <= reg_wr_data[7:0];
                     REG_XBAR_PIN_MAP:    xbar_pin_map  <= reg_wr_data;
                     REG_XBAR_CTRL:       xbar_ctrl     <= reg_wr_data[7:0];

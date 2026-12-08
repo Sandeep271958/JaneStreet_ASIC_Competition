@@ -26,6 +26,7 @@ RTL_SOURCES = [
     SRC_DIR / "pe_fifo.sv",
     SRC_DIR / "pe_shifter.sv",
     SRC_DIR / "pe_core.sv",
+    SRC_DIR / "pe_plse.sv",
     SRC_DIR / "pe_crossbar.sv",
     SRC_DIR / "pe_host_spi.sv",
     SRC_DIR / "tt_um_top.v",
@@ -54,8 +55,16 @@ def build_verilator_shared_lib(rtl_sources: List[Path] = RTL_SOURCES, force: boo
     if lib_path.exists() and not force and lib_path.stat().st_mtime >= latest_src_mtime:
         return lib_path
 
+    # Remove stale precompiled headers or objects to keep disk footprint minimal
+    for old in BUILD_DIR.glob("*.gch"):
+        old.unlink()
+    for old in BUILD_DIR.glob("*.o"):
+        old.unlink()
+    for old in BUILD_DIR.glob("*.a"):
+        old.unlink()
+
     verilator_bin = find_verilator()
-    # 1. Generate C++ model & Verilator Makefiles
+    # 1. Generate C++ model directly (single-pass clang++ compile avoids huge .gch PCH files)
     cmd_verilate = [
         verilator_bin,
         "--cc",
@@ -68,44 +77,38 @@ def build_verilator_shared_lib(rtl_sources: List[Path] = RTL_SOURCES, force: boo
         "tt_um_top",
         "--Mdir",
         str(BUILD_DIR),
-        "-CFLAGS",
-        "-fPIC -O2 -std=c++17",
         *[str(p) for p in rtl_sources],
     ]
     subprocess.run(cmd_verilate, check=True)
 
-    # 2. Build Verilator object archive
-    subprocess.run(
-        ["make", "-j4", "-C", str(BUILD_DIR), "-f", "Vtt_um_top.mk", "Vtt_um_top__ALL.a", "verilated.o", "verilated_threads.o"],
-        check=True,
-    )
+    # 2. Query VERILATOR_ROOT headers
+    vroot = subprocess.check_output([verilator_bin, "--getenv", "VERILATOR_ROOT"], text=True).strip()
+    verilator_inc = Path(vroot) / "include"
 
-    # 3. Compile bridge + link shared library
-    verilator_inc = Path(verilator_bin).resolve().parent.parent / "share" / "verilator" / "include"
-    if not verilator_inc.exists():
-        # Fallback: query verilator --getenv VERILATOR_ROOT
-        vroot = subprocess.check_output([verilator_bin, "--getenv", "VERILATOR_ROOT"], text=True).strip()
-        verilator_inc = Path(vroot) / "include"
-
-    objs = [
-        str(BUILD_DIR / "Vtt_um_top__ALL.a"),
-        str(BUILD_DIR / "verilated.o"),
-    ]
-    threads_obj = BUILD_DIR / "verilated_threads.o"
-    if threads_obj.exists():
-        objs.append(str(threads_obj))
-
+    # 3. Compile directly to shared library with zero intermediate .o/.gch bloat
+    model_cpps = sorted(str(p) for p in BUILD_DIR.glob("Vtt_um_top*.cpp"))
     link_cmd = [
         "clang++",
         "-shared",
         "-fPIC",
         "-O2",
         "-std=c++17",
+        "-DVERILATOR=1",
+        "-DVM_COVERAGE=0",
+        "-DVM_SC=0",
+        "-DVM_TIMING=0",
+        "-DVM_TRACE=0",
+        "-DVM_TRACE_FST=0",
+        "-DVM_TRACE_VCD=0",
+        "-DVM_TRACE_SAIF=0",
+        "-DVM_VPI=0",
         f"-I{BUILD_DIR}",
         f"-I{verilator_inc}",
         f"-I{verilator_inc / 'vltstd'}",
         str(bridge_src),
-        *objs,
+        str(verilator_inc / "verilated.cpp"),
+        str(verilator_inc / "verilated_threads.cpp"),
+        *model_cpps,
         "-o",
         str(lib_path),
     ]
@@ -197,11 +200,18 @@ def run_suite(tests: List[tuple[str, Callable[[VerilatorDut], Awaitable[None]]]]
 
 if __name__ == "__main__":
     import argparse
+    import importlib
 
     parser = argparse.ArgumentParser(description="Native Verilator differential co-simulation runner")
     parser.add_argument("--build-only", action="store_true", help="Compile Verilator shared library only")
     parser.add_argument("--no-build", action="store_true", help="Run tests using prebuilt shared library")
     parser.add_argument("--rebuild", action="store_true", help="Force rebuild of Verilator shared library")
+    parser.add_argument(
+        "--module",
+        nargs="+",
+        default=["test_core"],
+        help="Test module name(s) under test/ (default: test_core)",
+    )
     args = parser.parse_args()
 
     lib_path = BUILD_DIR / "libtt_um_top.so"
@@ -214,6 +224,9 @@ if __name__ == "__main__":
 
     sys.path.insert(0, str(TEST_DIR))
     sys.path.insert(0, str(ROOT / "assembler"))
-    import test_core
+    all_tests = []
+    for mod_name in args.module:
+        mod = importlib.import_module(mod_name)
+        all_tests.extend(mod.NATIVE_VERILATOR_TESTS)
 
-    raise SystemExit(run_suite(test_core.NATIVE_VERILATOR_TESTS, lib_path))
+    raise SystemExit(run_suite(all_tests, lib_path))

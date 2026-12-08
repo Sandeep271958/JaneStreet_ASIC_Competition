@@ -195,6 +195,10 @@ class PlseModel:
     stuffed_bit_val: int = 0
     plse_hold: bool = False
     hold_rem_ticks: int = 0
+    last_bit_ticks: int = 1
+    ticks_since_tx: int = 0
+    seen_first_bit: bool = False
+    just_stuffed: bool = False
 
     # Deglitch history per input bit (for up to 24 pins)
     filt_hist: List[List[int]] = field(default_factory=lambda: [[0] * 5 for _ in range(24)])
@@ -205,6 +209,10 @@ class PlseModel:
         self.dm_state = 0
         self.stuff_cnt = 0
         self.last_bit = 0
+        self.last_bit_ticks = 1
+        self.ticks_since_tx = 0
+        self.seen_first_bit = False
+        self.just_stuffed = False
         self.crc_reg = self.crc_init & self._crc_mask()
         self.active_tx = False
         self.force_raw = False
@@ -218,6 +226,10 @@ class PlseModel:
         self.stuffed_bit_val = 0
         self.plse_hold = False
         self.hold_rem_ticks = 0
+        self.last_bit_ticks = 1
+        self.ticks_since_tx = 0
+        self.seen_first_bit = False
+        self.just_stuffed = False
         self.filt_hist = [[0] * 5 for _ in range(24)]
         self.filt_out = [0] * 24
 
@@ -263,6 +275,10 @@ class PlseModel:
         self.dm_state = 0
         self.stuff_cnt = 0
         self.last_bit = 0
+        self.last_bit_ticks = 1
+        self.ticks_since_tx = 0
+        self.seen_first_bit = False
+        self.just_stuffed = False
 
     def get_crc_ctrl(self) -> int:
         return (
@@ -355,6 +371,10 @@ class PlseModel:
         self.stuffed_pending = False
         self.plse_hold = False
         self.hold_rem_ticks = 0
+        self.last_bit_ticks = 1
+        self.ticks_since_tx = 0
+        self.seen_first_bit = False
+        self.just_stuffed = False
         if self.diff_out and n_val is not None and p_val == 0 and n_val == 0:
             self._apply_tx_outputs(0, se0=True)
             self.nrzi_state = 0
@@ -433,6 +453,7 @@ class PlseModel:
         if self.stuffed_pending:
             self.stuffed_pending = False
             self.plse_hold = True
+            self.just_stuffed = True
             self.hold_rem_ticks = max(0, core_bit_ticks - 1)
             self.accept_tx_bit(self.stuffed_bit_val, bit_total_clks, is_stuffed=True)
             return True
@@ -441,19 +462,18 @@ class PlseModel:
         return False
 
     def filter_inputs(self, raw_bus: int) -> int:
-        """Apply optional 2..5 stage digital deglitch filter to 24-bit input vector."""
+        """Apply optional 2..5 stage digital deglitch filter to external protocol pins (0..7, 19..23)."""
         if not self.deglitch_en:
             return raw_bus & 0xFFFFFF
         depth = self.filter_depth + 2  # 2, 3, 4, 5
-        out_bus = 0
-        for pin in range(24):
+        out_bus = raw_bus & 0x07FF00  # Pass pins 8..18 directly
+        for pin in (*range(0, 8), *range(19, 24)):
             sample = (raw_bus >> pin) & 1
             hist = self.filt_hist[pin]
             hist.pop()
             hist.insert(0, sample)
             window = hist[:depth]
             if depth == 2:
-                # 2-stage consensus: update only when both samples agree
                 if window[0] == window[1]:
                     self.filt_out[pin] = window[0]
             else:
@@ -760,6 +780,8 @@ class CoreModel:
             ):
                 self.stalled = True
                 return 0, 0
+        if self.plse.seen_first_bit and not self.plse.just_stuffed:
+            self.plse.ticks_since_tx = min(16, self.plse.ticks_since_tx + 1)
 
         # Inline delay counter phase
         if self.delay_cnt > 0:
@@ -899,7 +921,14 @@ class CoreModel:
                 if dst == 0b000:  # PINS
                     self._write_pin_range(self.out_base, self.out_count, val)
                     if self.plse.is_shaping_active():
-                        bit_ticks = 1 + delay
+                        if self.plse.seen_first_bit and not self.plse.just_stuffed and self.plse.ticks_since_tx > 0:
+                            self.plse.last_bit_ticks = self.plse.ticks_since_tx
+                        else:
+                            self.plse.last_bit_ticks = max(self.plse.last_bit_ticks, 1 + delay) if self.plse.just_stuffed else (1 + delay)
+                        self.plse.seen_first_bit = True
+                        self.plse.just_stuffed = False
+                        self.plse.ticks_since_tx = 0
+                        bit_ticks = max(1 + delay, self.plse.last_bit_ticks)
                         self.active_out_ticks = bit_ticks
                         self.active_out_rem = bit_ticks
                         self.plse.accept_tx_bit(

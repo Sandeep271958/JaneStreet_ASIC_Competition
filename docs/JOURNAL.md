@@ -17,8 +17,8 @@
 | **2** | Comprehensive Audit & U-PLSE Architectural Pivot | 2026-11-17 | **Completed** | Eliminated fatal traps; established 18-bit ISA v2.0 & U-PLSE spec |
 | **M0** | Assembler Toolchain & Cycle-Accurate Golden Sim | 2026-11-24 | **Completed** | `pasm.py`, `sim_golden.py`, `uart_tx`/`spi_master`/`i2c_ctrl.pasm`, `test_golden.py` (13/13 pass) |
 | **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | **Completed** | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv`, `pe_host_spi.sv`, `tt_um_top.v` (40k+ Verilator diff cycles pass) |
-| **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | In Progress | `pe_plse.sv` with autonomous core-hold stall logic |
-| **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | Pending | UART, SPI, I2C, USB, CAN, Ethernet microcode & dual-core self-test |
+| **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | **Completed** | `pe_plse.sv`, `usb_ls_tx`/`can_tx`/`eth_tx.pasm`, `test_plse.py` (10/10 Verilator diff pass) |
+| **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | In Progress | Full RX/TX protocol library, runtime protocol switching, `pico/` harness |
 | **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | Pending | Mathematical SVA proofs (Z3), LibreLane physical design on `sg13g2` |
 | **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | Pending | SDF-annotated GLS, annotated die render, public GitHub release |
 | **FREEZE** | Final Submission Deadline | 2027-01-18 | Pending | Hard freeze. Zero commits after this date. |
@@ -110,4 +110,20 @@
 - **Verification Results:**
   - `verilator --lint-only -Wall --top-module tt_um_top ...`: 0 errors, 0 warnings.
   - `python3 test/verilator_harness.py` (compiled with `-Wall --x-initial unique --x-assign unique`): 5/5 suites passed — Host SPI R/W + burst imem, UART TX fractional divider, SPI Mode 0 + I2C open-drain with clock stretching, Dual-core IRQ + loopback, and **40,350 cumulative randomized differential cycles with 0 pin mismatches**.
+  - `python3 test/test_golden.py`: 13/13 passed.
+
+---
+
+### [2026-12-08] - Milestone 2 Complete: U-PLSE Hardware Engine RTL & Stretch Protocol Proof
+- **Tasks Completed:**
+  - Implemented `src/pe_plse.sv`: Universal Physical-Layer Shaper Engine supporting 7 line coding modes (Direct, NRZI, NRZI_INV, Manchester IEEE 802.3, Manchester Thomas, Diff Manchester, RZ) + complementary `DIFF_OUT`, programmable bit-stuffer (`N=1..7`, ones-only & identical-polarity) with automatic bit-rate tracking & zero-drift `plse_hold` core stall, 16-bit configurable CRC/LFSR engine (widths 5/8/15/16, reflect support), and 2–5 stage digital majority/consensus deglitch filter.
+  - Integrated dual U-PLSE instances into `src/tt_um_top.v`, synchronized Host SPI write pulses in `src/pe_host_spi.sv`, and aligned combinational `last_eff_div_out` in `src/pe_core.sv`.
+  - Authored zero-jitter stretch protocol microcode in `assembler/programs/`:
+    - `usb_ls_tx.pasm`: USB 1.5 Mbps Low-Speed packet TX (`SYNC` + `PID` + payload + `MOV OSR, ~CRC` CRC-16 + `SE0` EOP).
+    - `can_tx.pasm`: CAN 2.0B frame TX (5-identical-bit stuffing + hardware CRC-15 `0x4599` + unstuffed EOF).
+    - `eth_tx.pasm`: 10BASE-T Ethernet Manchester TX (`DIFF_OUT` + IEEE 802.3 mid-bit transitions).
+  - Built `test/test_plse.py` and updated `info.yaml`, `test/Makefile`, and `test/verilator_harness.py`.
+- **Verification Results:**
+  - `verilator --lint-only -Wall`: 0 errors, 0 warnings across all 8 RTL modules.
+  - `python3 test/verilator_harness.py --no-build --module test_core test_plse`: **10/10 passed** (including all 7 line modes, exhaustive `0x00..0xFF` bit-stuffing, 1,000 random CRC payloads across CRC-5/15/16 + RTL SPI readback, and end-to-end differential USB/CAN/10BASE-T frames with ASCII waveforms).
   - `python3 test/test_golden.py`: 13/13 passed.

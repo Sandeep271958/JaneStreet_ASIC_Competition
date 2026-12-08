@@ -59,9 +59,11 @@ module tt_um_top (
     wire [15:0] c0_div_int, c1_div_int;
     wire [7:0]  c0_div_frac, c1_div_frac;
     wire [7:0]  c0_plse_line, c1_plse_line;
+    wire        c0_plse_line_wr, c1_plse_line_wr;
     wire [15:0] c0_plse_poly, c1_plse_poly;
     wire [15:0] c0_plse_init, c1_plse_init;
     wire [7:0]  c0_plse_ctrl, c1_plse_ctrl;
+    wire        c0_plse_ctrl_wr, c1_plse_ctrl_wr;
     wire        c0_plse_crc_rst, c1_plse_crc_rst;
     wire [7:0]  c0_plse_filt, c1_plse_filt;
     wire [15:0] xbar_pin_map;
@@ -114,15 +116,19 @@ module tt_um_top (
         .c1_div_int              (c1_div_int),
         .c1_div_frac             (c1_div_frac),
         .c0_plse_line            (c0_plse_line),
+        .c0_plse_line_wr_pulse   (c0_plse_line_wr),
         .c0_plse_poly            (c0_plse_poly),
         .c0_plse_init            (c0_plse_init),
         .c0_plse_ctrl            (c0_plse_ctrl),
+        .c0_plse_ctrl_wr_pulse   (c0_plse_ctrl_wr),
         .c0_plse_crc_reset_pulse (c0_plse_crc_rst),
         .c0_plse_filt            (c0_plse_filt),
         .c1_plse_line            (c1_plse_line),
+        .c1_plse_line_wr_pulse   (c1_plse_line_wr),
         .c1_plse_poly            (c1_plse_poly),
         .c1_plse_init            (c1_plse_init),
         .c1_plse_ctrl            (c1_plse_ctrl),
+        .c1_plse_ctrl_wr_pulse   (c1_plse_ctrl_wr),
         .c1_plse_crc_reset_pulse (c1_plse_crc_rst),
         .c1_plse_filt            (c1_plse_filt),
         .xbar_pin_map            (xbar_pin_map),
@@ -140,16 +146,24 @@ module tt_um_top (
     );
 
     // -----------------------------------------------------------------------
-    // Dual Micro-Engine Cores (M1 baseline: U-PLSE signals tied to pass-through)
+    // Dual Micro-Engine Cores & Dual U-PLSE Engines
     // -----------------------------------------------------------------------
     wire [23:0] c0_pin_in_raw, c1_pin_in_raw;
+    wire [23:0] c0_pin_in_filt, c1_pin_in_filt;
     wire [23:0] c0_out_mask, c0_out_val, c0_oe_mask, c0_oe_val;
     wire [23:0] c0_next_out_mask, c0_next_out_val, c0_next_oe_mask, c0_next_oe_val;
     wire [23:0] c1_out_mask, c1_out_val, c1_oe_mask, c1_oe_val;
     wire [23:0] c1_next_out_mask, c1_next_out_val, c1_next_oe_mask, c1_next_oe_val;
 
+    wire [23:0] c0_eff_reg_mask, c0_eff_reg_val;
+    wire [23:0] c0_eff_next_mask, c0_eff_next_val, c0_eff_next_oe_mask, c0_eff_next_oe_val;
+    wire [23:0] c1_eff_reg_mask, c1_eff_reg_val;
+    wire [23:0] c1_eff_next_mask, c1_eff_next_val, c1_eff_next_oe_mask, c1_eff_next_oe_val;
+
     wire        c0_clk_en, c1_clk_en;
     wire [15:0] c0_eff_div, c1_eff_div;
+    wire        c0_plse_hold, c1_plse_hold;
+    wire        c0_se0_status, c1_se0_status;
     wire        c0_tx_bit_valid, c0_tx_bit_val, c0_set_bypass_valid, c0_inline_ctrl_valid;
     wire [3:0]  c0_tx_delay;
     wire [1:0]  c0_set_bypass_val;
@@ -158,9 +172,6 @@ module tt_um_top (
     wire [3:0]  c1_tx_delay;
     wire [1:0]  c1_set_bypass_val;
     wire [4:0]  c1_inline_ctrl_val;
-
-    assign c0_crc_val = 16'd0;
-    assign c1_crc_val = 16'd0;
 
     pe_core #(
         .DEFAULT_OUT_BASE (5'd10),
@@ -189,13 +200,13 @@ module tt_um_top (
         .tx_fifo_empty          (c0_tx_empty),
         .rx_fifo_full           (c0_rx_full),
         .rx_fifo_empty          (c0_rx_empty),
-        .pin_in_filt            (c0_pin_in_raw),
+        .pin_in_filt            (c0_pin_in_filt),
         .irq_flags_in           (irq_flags),
         .irq_set_mask           (c0_irq_set),
         .irq_clr_mask           (c0_irq_clr),
-        .plse_hold              (1'b0),
+        .plse_hold              (c0_plse_hold),
         .plse_crc_val           (c0_crc_val),
-        .plse_se0_status        (1'b0),
+        .plse_se0_status        (c0_se0_status),
         .core_clk_en_out        (c0_clk_en),
         .last_eff_div_out       (c0_eff_div),
         .plse_tx_bit_valid      (c0_tx_bit_valid),
@@ -215,6 +226,52 @@ module tt_um_top (
         .next_pin_oe_val        (c0_next_oe_val),
         .stalled_out            (c0_stalled),
         .pc_out                 (c0_pc_unused)
+    );
+
+    pe_plse u_plse0 (
+        .clk                (clk),
+        .rst_n              (rst_n),
+        .ena                (ena),
+        .core_en            (core0_en),
+        .sw_rst             (core0_sw_rst),
+        .cfg_line_ctrl      (c0_plse_line),
+        .line_ctrl_wr_pulse (c0_plse_line_wr),
+        .cfg_crc_poly       (c0_plse_poly),
+        .cfg_crc_init       (c0_plse_init),
+        .cfg_crc_ctrl       (c0_plse_ctrl),
+        .crc_ctrl_wr_pulse  (c0_plse_ctrl_wr),
+        .crc_reset_pulse    (c0_plse_crc_rst),
+        .cfg_filt_ctrl      (c0_plse_filt),
+        .core_clk_en        (c0_clk_en),
+        .last_eff_div       (c0_eff_div),
+        .tx_bit_valid       (c0_tx_bit_valid),
+        .tx_bit_val         (c0_tx_bit_val),
+        .tx_delay           (c0_tx_delay),
+        .set_bypass_valid   (c0_set_bypass_valid),
+        .set_bypass_val     (c0_set_bypass_val),
+        .inline_ctrl_valid  (c0_inline_ctrl_valid),
+        .inline_ctrl_val    (c0_inline_ctrl_val),
+        .out_base           (c0_pin_base[4:0]),
+        .set_count          ((c0_pin_width[7:4] == 4'd0) ? 4'd1 : c0_pin_width[7:4]),
+        .core_out_mask      (c0_out_mask),
+        .core_out_val       (c0_out_val),
+        .core_oe_mask       (c0_oe_mask),
+        .core_oe_val        (c0_oe_val),
+        .core_next_out_mask (c0_next_out_mask),
+        .core_next_out_val  (c0_next_out_val),
+        .core_next_oe_mask  (c0_next_oe_mask),
+        .core_next_oe_val   (c0_next_oe_val),
+        .pin_in_raw         (c0_pin_in_raw),
+        .plse_hold          (c0_plse_hold),
+        .crc_val_out        (c0_crc_val),
+        .se0_status_out     (c0_se0_status),
+        .pin_in_filt        (c0_pin_in_filt),
+        .eff_reg_out_mask   (c0_eff_reg_mask),
+        .eff_reg_out_val    (c0_eff_reg_val),
+        .eff_next_out_mask  (c0_eff_next_mask),
+        .eff_next_out_val   (c0_eff_next_val),
+        .eff_next_oe_mask   (c0_eff_next_oe_mask),
+        .eff_next_oe_val    (c0_eff_next_oe_val)
     );
 
     pe_core #(
@@ -244,13 +301,13 @@ module tt_um_top (
         .tx_fifo_empty          (c1_tx_empty),
         .rx_fifo_full           (c1_rx_full),
         .rx_fifo_empty          (c1_rx_empty),
-        .pin_in_filt            (c1_pin_in_raw),
+        .pin_in_filt            (c1_pin_in_filt),
         .irq_flags_in           (irq_flags),
         .irq_set_mask           (c1_irq_set),
         .irq_clr_mask           (c1_irq_clr),
-        .plse_hold              (1'b0),
+        .plse_hold              (c1_plse_hold),
         .plse_crc_val           (c1_crc_val),
-        .plse_se0_status        (1'b0),
+        .plse_se0_status        (c1_se0_status),
         .core_clk_en_out        (c1_clk_en),
         .last_eff_div_out       (c1_eff_div),
         .plse_tx_bit_valid      (c1_tx_bit_valid),
@@ -272,6 +329,52 @@ module tt_um_top (
         .pc_out                 (c1_pc_unused)
     );
 
+    pe_plse u_plse1 (
+        .clk                (clk),
+        .rst_n              (rst_n),
+        .ena                (ena),
+        .core_en            (core1_en),
+        .sw_rst             (core1_sw_rst),
+        .cfg_line_ctrl      (c1_plse_line),
+        .line_ctrl_wr_pulse (c1_plse_line_wr),
+        .cfg_crc_poly       (c1_plse_poly),
+        .cfg_crc_init       (c1_plse_init),
+        .cfg_crc_ctrl       (c1_plse_ctrl),
+        .crc_ctrl_wr_pulse  (c1_plse_ctrl_wr),
+        .crc_reset_pulse    (c1_plse_crc_rst),
+        .cfg_filt_ctrl      (c1_plse_filt),
+        .core_clk_en        (c1_clk_en),
+        .last_eff_div       (c1_eff_div),
+        .tx_bit_valid       (c1_tx_bit_valid),
+        .tx_bit_val         (c1_tx_bit_val),
+        .tx_delay           (c1_tx_delay),
+        .set_bypass_valid   (c1_set_bypass_valid),
+        .set_bypass_val     (c1_set_bypass_val),
+        .inline_ctrl_valid  (c1_inline_ctrl_valid),
+        .inline_ctrl_val    (c1_inline_ctrl_val),
+        .out_base           (c1_pin_base[4:0]),
+        .set_count          ((c1_pin_width[7:4] == 4'd0) ? 4'd1 : c1_pin_width[7:4]),
+        .core_out_mask      (c1_out_mask),
+        .core_out_val       (c1_out_val),
+        .core_oe_mask       (c1_oe_mask),
+        .core_oe_val        (c1_oe_val),
+        .core_next_out_mask (c1_next_out_mask),
+        .core_next_out_val  (c1_next_out_val),
+        .core_next_oe_mask  (c1_next_oe_mask),
+        .core_next_oe_val   (c1_next_oe_val),
+        .pin_in_raw         (c1_pin_in_raw),
+        .plse_hold          (c1_plse_hold),
+        .crc_val_out        (c1_crc_val),
+        .se0_status_out     (c1_se0_status),
+        .pin_in_filt        (c1_pin_in_filt),
+        .eff_reg_out_mask   (c1_eff_reg_mask),
+        .eff_reg_out_val    (c1_eff_reg_val),
+        .eff_next_out_mask  (c1_eff_next_mask),
+        .eff_next_out_val   (c1_eff_next_val),
+        .eff_next_oe_mask   (c1_eff_next_oe_mask),
+        .eff_next_oe_val    (c1_eff_next_oe_val)
+    );
+
     // -----------------------------------------------------------------------
     // Registered 24-Pin Crossbar
     // -----------------------------------------------------------------------
@@ -284,18 +387,18 @@ module tt_um_top (
         .spi_miso_next    (spi_miso_next),
         .ui_in            (ui_in),
         .uio_in           (uio_in),
-        .c0_eff_mask      (c0_out_mask),
-        .c0_eff_val       (c0_out_val),
-        .c1_eff_mask      (c1_out_mask),
-        .c1_eff_val       (c1_out_val),
-        .c0_next_out_mask (c0_next_out_mask),
-        .c0_next_out_val  (c0_next_out_val),
-        .c0_next_oe_mask  (c0_next_oe_mask),
-        .c0_next_oe_val   (c0_next_oe_val),
-        .c1_next_out_mask (c1_next_out_mask),
-        .c1_next_out_val  (c1_next_out_val),
-        .c1_next_oe_mask  (c1_next_oe_mask),
-        .c1_next_oe_val   (c1_next_oe_val),
+        .c0_eff_mask      (c0_eff_reg_mask),
+        .c0_eff_val       (c0_eff_reg_val),
+        .c1_eff_mask      (c1_eff_reg_mask),
+        .c1_eff_val       (c1_eff_reg_val),
+        .c0_next_out_mask (c0_eff_next_mask),
+        .c0_next_out_val  (c0_eff_next_val),
+        .c0_next_oe_mask  (c0_eff_next_oe_mask),
+        .c0_next_oe_val   (c0_eff_next_oe_val),
+        .c1_next_out_mask (c1_eff_next_mask),
+        .c1_next_out_val  (c1_eff_next_val),
+        .c1_next_oe_mask  (c1_eff_next_oe_mask),
+        .c1_next_oe_val   (c1_eff_next_oe_val),
         .c0_pin_in_raw    (c0_pin_in_raw),
         .c1_pin_in_raw    (c1_pin_in_raw),
         .uo_out           (uo_out),
@@ -303,16 +406,8 @@ module tt_um_top (
         .uio_oe           (uio_oe)
     );
 
-    wire _unused_m1 = &{
-        c0_rx_full, c1_rx_full, c0_pc_unused, c1_pc_unused,
-        c0_oe_mask, c0_oe_val, c1_oe_mask, c1_oe_val,
-        c0_plse_line, c0_plse_poly, c0_plse_init, c0_plse_ctrl, c0_plse_crc_rst, c0_plse_filt,
-        c1_plse_line, c1_plse_poly, c1_plse_init, c1_plse_ctrl, c1_plse_crc_rst, c1_plse_filt,
-        xbar_pin_map,
-        c0_clk_en, c0_eff_div, c0_tx_bit_valid, c0_tx_bit_val, c0_tx_delay,
-        c0_set_bypass_valid, c0_set_bypass_val, c0_inline_ctrl_valid, c0_inline_ctrl_val,
-        c1_clk_en, c1_eff_div, c1_tx_bit_valid, c1_tx_bit_val, c1_tx_delay,
-        c1_set_bypass_valid, c1_set_bypass_val, c1_inline_ctrl_valid, c1_inline_ctrl_val
+    wire _unused_m2 = &{
+        c0_rx_full, c1_rx_full, c0_pc_unused, c1_pc_unused, xbar_pin_map
     };
 
 endmodule

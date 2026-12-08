@@ -159,9 +159,12 @@ module pe_core #(
     logic [7:0]  frac_accum;
     logic [15:0] last_eff_div;
 
-    wire core_clk_en = ena && core_en && (div_cnt == 16'd0);
+    wire [8:0]  div_accum_sum = {1'b0, frac_accum} + {1'b0, cfg_div_frac};
+    wire [15:0] cur_eff_div   = ((cfg_div_int == 16'd0) ? 16'd1 : cfg_div_int) + {15'd0, div_accum_sum[8]};
+    wire        core_clk_en   = ena && core_en && (div_cnt == 16'd0);
+
     assign core_clk_en_out  = core_clk_en;
-    assign last_eff_div_out = last_eff_div;
+    assign last_eff_div_out = (div_cnt == 16'd0) ? cur_eff_div : last_eff_div;
 
     always_ff @(posedge clk) begin
         if (!rst_n || sw_rst) begin
@@ -170,13 +173,9 @@ module pe_core #(
             last_eff_div <= 16'd1;
         end else if (ena && core_en) begin
             if (div_cnt == 16'd0) begin
-                logic [8:0]  accum_sum;
-                logic [15:0] eff_div;
-                accum_sum    = {1'b0, frac_accum} + {1'b0, cfg_div_frac};
-                frac_accum   <= accum_sum[7:0];
-                eff_div      = ((cfg_div_int == 16'd0) ? 16'd1 : cfg_div_int) + {15'd0, accum_sum[8]};
-                last_eff_div <= eff_div;
-                div_cnt      <= eff_div - 16'd1;
+                frac_accum   <= div_accum_sum[7:0];
+                last_eff_div <= cur_eff_div;
+                div_cnt      <= cur_eff_div - 16'd1;
             end else begin
                 div_cnt <= div_cnt - 16'd1;
             end

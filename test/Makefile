@@ -10,6 +10,7 @@ PROJECT_SOURCES := \
 	pe_fifo.sv \
 	pe_shifter.sv \
 	pe_core.sv \
+	pe_plse.sv \
 	pe_crossbar.sv \
 	pe_host_spi.sv
 
