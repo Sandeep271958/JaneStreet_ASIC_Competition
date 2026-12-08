@@ -186,3 +186,20 @@
   - Updated `.github/workflows/gds.yaml` and `.github/workflows/docs.yaml` to use the live Tiny Tapeout `ttihp27a` composite actions (`pdk: ihp-sg13cmos5l`, `precheck`, `gl_test`, `viewer`, `docs`).
   - Updated `src/config.json` to preserve Tiny Tapeout's mandatory `FP_SIZING: "absolute"`, pin margins, PDN grid, Magic/LEF rules, and native `ihp-sg13cmos5l` cell selection (`PL_RESIZER_HOLD_SLACK_MARGIN: 0.25`, `CTS_TARGET_SKEW: 200`, `PL_TARGET_DENSITY_PCT: 55`), removing the incompatible `sg13g2_buf_*` / `FP_SIZING: relative` overrides.
   - Added `test/requirements.txt` (`cocotb==2.1.0`, `pytest==8.4.2`), updated `test/Makefile` for Tiny Tapeout `gl_test` (`gate_level_netlist.v`, `_udp.v`, `SIM=verilator` for RTL SV2012, `SIM=icarus` for structural GLS), and centralized `start_cocotb_dut` across `test/test_*.py` supporting both Cocotb 1.x and 2.x.
+
+---
+
+### [2026-12-08] - CI Root-Cause Fixes, Formal Bitwuzla Tuning, Timing Closure & Coverage >90%
+- **Root Causes Diagnosed from Live CI Logs:**
+  1. `test / formal-symbiyosys` hung for >3.5h because `top_bmc` ran first at `depth 40` using `smtbmc z3` on the full ~2,600-FF `tt_um_top` netlist.
+  2. `gds` run `48004739093` failed `OpenROAD.STAPostPNR` (`nom_slow_1p08V_125C` setup + 61–65 `MaxCapViolations`) and spent 3h55m (`1h53m` DRT, `1h13m` Magic DRC) because `PL_RESIZER_HOLD_SLACK_MARGIN: 0.25` (combined with `base.sdc`'s `0.25 ns` uncertainty) forced OpenROAD to insert **5,122 hold buffers** (`+99.6k um^2`, jumping utilization to `46.4%`, causing Metal3 overflow `1,029` and disabling clock NDR), while `PL/GRT_RESIZER_SETUP_SLACK_MARGIN: 0.15` caused OpenROAD to skip critical-path gate sizing (`No setup violations found` pre-RCX).
+- **Changes Applied:**
+  - Updated `src/config.json`: `PL_TARGET_DENSITY_PCT: 48`, `PL_RESIZER_HOLD_SLACK_MARGIN: 0.1`, `GRT_RESIZER_HOLD_SLACK_MARGIN: 0.05`, `PL/GRT_RESIZER_SETUP_SLACK_MARGIN: 1.8`, `PL/GRT_RESIZER_MAX_SLEW/CAP_MARGIN: 20`.
+  - Updated `formal/pe_formal.sby` & `.github/workflows/test.yaml`: switched to `smtbmc bitwuzla`, ordered unit tasks before bounded `top_bmc` (`depth 5`), added `timeout-minutes: 20`, `PYTHONUNBUFFERED=1`, and workflow `concurrency` auto-cancellation (also added to `.github/workflows/gds.yaml`).
+  - Extended `test_register_map_and_coverage_closure` in `test/test_protocols.py` with `isa_cov` (covering `JMP !X`, `JMP !Y`, `JMP Y--`, `JMP X!=Y`, `JMP !OSRE`, `MOV ~src`, `MOV ::src`, `IN X/Y/ISR/OSR/STATUS`, and `PUSH`/`PULL NOBLOCK` full/empty edges).
+  - Updated `docs/info.md` and `docs/TIMING_CLOSURE.md` with explicit verification write-up covering Formal (`SymbiYosys`), Constrained-Random Differential Co-Simulation (`Verilator` + `Cocotb` + `sim_golden.py`), and AI-Assisted Co-Verification.
+- **Local Verification Results (Re-run After Final Edits):**
+  - `python3 test/test_golden.py`: **13/13 OK**.
+  - `python3 test/verilator_harness.py --rebuild --coverage --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **20/20 PASS, FAIL=0**.
+  - `verilator_coverage` merged report: **Line 90.7% (342/377)**, **Branch 93.8% (364/388)**.
+  - `verilator --lint-only -Wall` & `-DFORMAL --assert`: **0 errors, 0 warnings**.

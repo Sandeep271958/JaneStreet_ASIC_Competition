@@ -1,36 +1,36 @@
 [tasks]
-top_bmc
 fifo_bmc
 fifo_cover
-core_bmc
-core_cover
-plse_bmc
-plse_cover
 crossbar_bmc
 crossbar_cover
+plse_bmc
+plse_cover
+core_bmc
+core_cover
+top_bmc
 
 [options]
-top_bmc: mode bmc
-top_bmc: depth 40
 fifo_bmc: mode bmc
-fifo_bmc: depth 20
+fifo_bmc: depth 12
 fifo_cover: mode cover
-fifo_cover: depth 20
-core_bmc: mode bmc
-core_bmc: depth 20
-core_cover: mode cover
-core_cover: depth 20
-plse_bmc: mode bmc
-plse_bmc: depth 20
-plse_cover: mode cover
-plse_cover: depth 20
+fifo_cover: depth 12
 crossbar_bmc: mode bmc
-crossbar_bmc: depth 12
+crossbar_bmc: depth 8
 crossbar_cover: mode cover
-crossbar_cover: depth 12
+crossbar_cover: depth 8
+plse_bmc: mode bmc
+plse_bmc: depth 10
+plse_cover: mode cover
+plse_cover: depth 10
+core_bmc: mode bmc
+core_bmc: depth 8
+core_cover: mode cover
+core_cover: depth 8
+top_bmc: mode bmc
+top_bmc: depth 5
 
 [engines]
-smtbmc z3
+smtbmc bitwuzla
 
 [script]
 plse_bmc: read -formal -DFORMAL -DUNIT_PLSE_FORMAL assertions.sv

@@ -3,7 +3,7 @@
 /**
  * Formal SVA Invariants for the Dual-Core U-PLSE Protocol Emulator ASIC.
  *
- * Proved via SymbiYosys (`smtbmc z3`, see `formal/pe_formal.sby`):
+ * Proved via SymbiYosys (`smtbmc bitwuzla`, see `formal/pe_formal.sby`):
  *   1. FIFO Non-Overflow / Non-Underflow (`pe_fifo_formal`)
  *   2. U-PLSE Bit-Stuffing Bound & Zero-Drop Hold (`pe_plse_formal`)
  *   3. Micro-Engine PC Bound & Synchronous Reset Integrity (`pe_core_formal`)

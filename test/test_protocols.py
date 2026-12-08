@@ -382,6 +382,60 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
         await _step_both(adapter, golden, cyc)
         cyc += 1
 
+    # 5. Exercise remaining Core 0 ISA control-flow, ALU invert/reverse, MOV/IN/NOBLOCK branches
+    isa_cov = pasm.assemble(
+        """
+        .program isa_cov
+            SET X, 0
+            JMP !X, x_nonzero
+        x_nonzero:
+            SET X, 1
+            JMP !X, y_zero
+        y_zero:
+            SET Y, 0
+            JMP !Y, y_nonzero
+        y_nonzero:
+            SET Y, 1
+            JMP !Y, xy_cmp
+        xy_cmp:
+            JMP X!=Y, xy_diff
+        xy_diff:
+            SET Y, 2
+            JMP X!=Y, y_loop
+        y_loop:
+            JMP Y--, y_loop
+            MOV X, ~Y
+            MOV Y, ::X
+            MOV ISR, X
+            MOV OSR, Y
+            MOV PINS, X
+            JMP !OSRE, osre_skip
+        osre_skip:
+            MOV X, STATUS
+            MOV X, CRC
+            IN X, 8
+            IN Y, 8
+            IN ISR, 8
+            IN OSR, 8
+            IN STATUS, 8
+            PULL NOBLOCK
+            PUSH NOBLOCK
+            PUSH NOBLOCK
+            PUSH NOBLOCK
+            PUSH NOBLOCK
+            PUSH NOBLOCK
+        cov_done:
+            JMP cov_done
+        """
+    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, False, cyc)
+    cyc = await _spi_load_program(adapter, golden, isa_cov.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, 0x03E0, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
+    for _ in range(40):
+        await _step_both(adapter, golden, cyc)
+        cyc += 1
+
 
 NATIVE_VERILATOR_TESTS = [
     ("test_runtime_protocol_switching", run_test_runtime_protocol_switching),

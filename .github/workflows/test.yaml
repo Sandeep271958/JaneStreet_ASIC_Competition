@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   golden-and-verilator:
     runs-on: ubuntu-24.04
@@ -36,11 +40,12 @@ jobs:
 
   formal-symbiyosys:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install OSS CAD Suite (Yosys, SymbiYosys, Z3)
+      - name: Install OSS CAD Suite (Yosys, SymbiYosys, Bitwuzla, Yices, Z3)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -51,7 +56,10 @@ jobs:
           echo "$PWD/oss-cad-suite/bin" >> $GITHUB_PATH
 
       - name: Run formal bounded model checking and cover proofs
-        run: sby -f formal/pe_formal.sby
+        run: |
+          export PYTHONUNBUFFERED=1
+          which sby yosys bitwuzla yices-smt2 z3 || true
+          sby -f formal/pe_formal.sby
 
   cocotb-rtl:
     runs-on: ubuntu-24.04
