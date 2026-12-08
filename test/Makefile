@@ -1,8 +1,13 @@
 # Cocotb Simulation & Gate-Level Verification Makefile
-# Supports SIM=icarus, SIM=verilator, and GATES=yes (post-layout GLS with SDF)
+# Supports SIM=verilator (RTL SV2012), SIM=icarus, and GATES=yes (post-layout GLS)
 
-SIM ?= icarus
 TOPLEVEL_LANG ?= verilog
+
+ifeq ($(GATES),yes)
+	SIM ?= icarus
+else
+	SIM ?= verilator
+endif
 
 SRC_DIR ?= $(PWD)/../src
 PROJECT_SOURCES := \
@@ -22,25 +27,38 @@ ifneq ($(GATES),yes)
 		COMPILE_ARGS += -g2012
 	endif
 	ifeq ($(SIM),verilator)
-		EXTRA_ARGS += --Wall --x-initial unique --x-assign unique
+		EXTRA_ARGS += --Wall -Wno-DECLFILENAME --x-initial unique --x-assign unique
 	endif
 else
-	# Gate-Level Simulation (GLS)
+	# Gate-Level Simulation (GLS) — compatible with Tiny Tapeout tt-gds-action/gl_test
 	SIM_BUILD = sim_build/gl
 	COMPILE_ARGS += -DGL_TEST -DFUNCTIONAL -DSIM
-	VERILOG_SOURCES += $(PDK_ROOT)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_io/verilog/sg13cmos5l_io.v
-	VERILOG_SOURCES += $(PDK_ROOT)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog/sg13cmos5l_stdcell.v
-	VERILOG_SOURCES += $(PWD)/../runs/wokwi/final/pnl/tt_um_top.pnl.v
+	PDK ?= ihp-sg13cmos5l
+	PDK_CELL_PREFIX = $(patsubst ihp-%,%,$(PDK))
+	PDK_LIBS_REF = $(PDK_ROOT)/$(PDK)/libs.ref
+	VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_io/verilog/$(PDK_CELL_PREFIX)_io.v
+	VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_udp.v)
+	VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_stdcell.v
+
+	ifneq ($(wildcard $(PWD)/gate_level_netlist.v),)
+		VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
+	else ifneq ($(wildcard $(PWD)/../runs/wokwi/final/nl/tt_um_top.nl.v),)
+		VERILOG_SOURCES += $(PWD)/../runs/wokwi/final/nl/tt_um_top.nl.v
+	else
+		VERILOG_SOURCES += $(PWD)/../runs/wokwi/final/pnl/tt_um_top.pnl.v
+	endif
 endif
 
 TOPLEVEL = tt_um_top
 MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols
+COCOTB_TEST_MODULES ?= $(MODULE)
 
 ifeq ($(WAVES),1)
 	EXTRA_ARGS += --trace --trace-fst
 	PLUSARGS += +vcd
 endif
 
+export GATES
 export PYTHONPATH := $(PWD):$(PWD)/../assembler:$(PYTHONPATH)
 
 include $(shell cocotb-config --makefiles)/Makefile.sim

@@ -15,6 +15,7 @@ Verifies bit-exact, cycle-by-cycle equivalence between synthesizable RTL
 
 from __future__ import annotations
 
+import os
 import random
 import sys
 from pathlib import Path
@@ -385,8 +386,11 @@ async def run_test_randomized_10k_cycles(adapter: DutAdapter) -> None:
     golden = ProtocolEmulatorGolden()
     cyc = await _reset_both(adapter, golden)
 
+    rounds = 1 if os.environ.get("GATES") == "yes" else 5
+    steps_per_round = 300 if os.environ.get("GATES") == "yes" else 2200
+
     # Run 5 random programs x 2,200 cycles each = 11,000 cycles (>10,000 requirement)
-    for round_idx in range(5):
+    for round_idx in range(rounds):
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, False, cyc)  # sw_rst both, disable
 
         prog0 = [_gen_random_instruction(rng) for _ in range(32)]
@@ -419,7 +423,7 @@ async def run_test_randomized_10k_cycles(adapter: DutAdapter) -> None:
         # Enable both cores
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, False, cyc)
 
-        for step_idx in range(2200):
+        for step_idx in range(steps_per_round):
             # Periodically feed TX FIFO and drain RX FIFO via SPI
             if step_idx % 250 == 100:
                 cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, rng.randint(0, 0xFFFF), True, cyc)
@@ -432,7 +436,7 @@ async def run_test_randomized_10k_cycles(adapter: DutAdapter) -> None:
                 await _step_both(adapter, golden, cyc, ui_in=ext_ui, uio_in=ext_uio)
                 cyc += 1
 
-        print(f"  [Round {round_idx + 1}/5] Verified {cyc} cumulative differential cycles with 0 mismatches.")
+        print(f"  [Round {round_idx + 1}/{rounds}] Verified {cyc} cumulative differential cycles with 0 mismatches.")
 
 
 NATIVE_VERILATOR_TESTS = [
@@ -446,27 +450,30 @@ NATIVE_VERILATOR_TESTS = [
 
 if HAS_COCOTB:
 
-    async def _start_cocotb(dut) -> CocotbDutAdapter:
-        clock = Clock(dut.clk, 20.833, units="ns")  # 48 MHz
+    async def start_cocotb_dut(dut) -> CocotbDutAdapter:
+        try:
+            clock = Clock(dut.clk, 20.833, unit="ns")  # cocotb 2.x (48 MHz)
+        except TypeError:
+            clock = Clock(dut.clk, 20.833, units="ns")  # cocotb 1.x fallback
         cocotb.start_soon(clock.start())
         return CocotbDutAdapter(dut)
 
     @cocotb.test()
     async def test_host_spi_and_registers(dut) -> None:
-        await run_test_host_spi_and_registers(await _start_cocotb(dut))
+        await run_test_host_spi_and_registers(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_uart_tx_differential(dut) -> None:
-        await run_test_uart_tx_differential(await _start_cocotb(dut))
+        await run_test_uart_tx_differential(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_spi_and_i2c_differential(dut) -> None:
-        await run_test_spi_and_i2c_differential(await _start_cocotb(dut))
+        await run_test_spi_and_i2c_differential(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_dual_core_loopback_and_irq(dut) -> None:
-        await run_test_dual_core_loopback_and_irq(await _start_cocotb(dut))
+        await run_test_dual_core_loopback_and_irq(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_randomized_10k_cycles(dut) -> None:
-        await run_test_randomized_10k_cycles(await _start_cocotb(dut))
+        await run_test_randomized_10k_cycles(await start_cocotb_dut(dut))

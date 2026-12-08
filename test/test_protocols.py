@@ -26,8 +26,7 @@ from test_core import (
 
 try:
     import cocotb
-    from cocotb.clock import Clock
-    from test_core import CocotbDutAdapter
+    from test_core import start_cocotb_dut
 
     HAS_COCOTB = True
 except ImportError:
@@ -394,23 +393,18 @@ NATIVE_VERILATOR_TESTS = [
 
 if HAS_COCOTB:
 
-    async def _start_cocotb(dut) -> CocotbDutAdapter:
-        clock = Clock(dut.clk, 20.833, units="ns")
-        cocotb.start_soon(clock.start())
-        return CocotbDutAdapter(dut)
-
     @cocotb.test()
     async def test_runtime_protocol_switching(dut) -> None:
-        await run_test_runtime_protocol_switching(await _start_cocotb(dut))
+        await run_test_runtime_protocol_switching(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_swd_host_turnaround(dut) -> None:
-        await run_test_swd_host_turnaround(await _start_cocotb(dut))
+        await run_test_swd_host_turnaround(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_dual_core_self_test_loopback(dut) -> None:
-        await run_test_dual_core_self_test_loopback(await _start_cocotb(dut))
+        await run_test_dual_core_self_test_loopback(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_register_map_and_coverage_closure(dut) -> None:
-        await run_test_register_map_and_coverage_closure(await _start_cocotb(dut))
+        await run_test_register_map_and_coverage_closure(await start_cocotb_dut(dut))

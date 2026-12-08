@@ -175,5 +175,14 @@
   - `python3 test/test_golden.py`: **13/13 OK**.
   - `python3 assembler/pasm.py assembler/programs/uart_tx.pasm --disasm`: exits 0, clean disassembly verified.
 - **Remaining CI / Remote EDA Gates:**
-  - SymbiYosys formal (`sby -f formal/pe_formal.sby`), Cocotb (`make -C test SIM=icarus`), LibreLane `sg13g2` P&R (`src/config.json` via `.github/workflows/gds.yaml`), and post-layout SDF GLS (`make -C test GATES=yes SIM=icarus`) remain queued for CI/PDK container execution because those tools are not installed on the local host.
+  - SymbiYosys formal (`sby -f formal/pe_formal.sby`), Cocotb RTL (`make -C test SIM=verilator`), LibreLane `ihp-sg13cmos5l` P&R (`TinyTapeout/tt-gds-action@ttihp27a` via `.github/workflows/gds.yaml`), and post-layout GLS (`make -C test GATES=yes SIM=icarus`) remain queued for CI/PDK container execution because those tools are not installed on the local host.
   - `docs/IMPLEMENTATION_PLAN.md` remained unmodified throughout in accordance with the Plan Invariance Rule.
+
+---
+
+### [2026-12-08] - Pre-Push CI Alignment & `ihp-sg13cmos5l` Shuttle Compatibility Update
+- **Tasks Completed:**
+  - Audited upstream `TinyTapeout/ttihp-verilog-template`, `TinyTapeout/tt-gds-action@ttihp27a`, and `TinyTapeout/tt-support-tools` prior to pushing `main` to GitHub.
+  - Updated `.github/workflows/gds.yaml` and `.github/workflows/docs.yaml` to use the live Tiny Tapeout `ttihp27a` composite actions (`pdk: ihp-sg13cmos5l`, `precheck`, `gl_test`, `viewer`, `docs`).
+  - Updated `src/config.json` to preserve Tiny Tapeout's mandatory `FP_SIZING: "absolute"`, pin margins, PDN grid, Magic/LEF rules, and native `ihp-sg13cmos5l` cell selection (`PL_RESIZER_HOLD_SLACK_MARGIN: 0.25`, `CTS_TARGET_SKEW: 200`, `PL_TARGET_DENSITY_PCT: 55`), removing the incompatible `sg13g2_buf_*` / `FP_SIZING: relative` overrides.
+  - Added `test/requirements.txt` (`cocotb==2.1.0`, `pytest==8.4.2`), updated `test/Makefile` for Tiny Tapeout `gl_test` (`gate_level_netlist.v`, `_udp.v`, `SIM=verilator` for RTL SV2012, `SIM=icarus` for structural GLS), and centralized `start_cocotb_dut` across `test/test_*.py` supporting both Cocotb 1.x and 2.x.

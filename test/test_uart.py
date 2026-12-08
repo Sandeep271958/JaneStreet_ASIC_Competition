@@ -25,8 +25,7 @@ from test_core import (
 
 try:
     import cocotb
-    from cocotb.clock import Clock
-    from test_core import CocotbDutAdapter
+    from test_core import start_cocotb_dut
 
     HAS_COCOTB = True
 except ImportError:
@@ -124,15 +123,10 @@ NATIVE_VERILATOR_TESTS = [
 
 if HAS_COCOTB:
 
-    async def _start_cocotb(dut) -> CocotbDutAdapter:
-        clock = Clock(dut.clk, 20.833, units="ns")
-        cocotb.start_soon(clock.start())
-        return CocotbDutAdapter(dut)
-
     @cocotb.test()
     async def test_uart_dual_core_loopback_multi_baud(dut) -> None:
-        await run_test_uart_dual_core_loopback_multi_baud(await _start_cocotb(dut))
+        await run_test_uart_dual_core_loopback_multi_baud(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_uart_framing_error_rejection(dut) -> None:
-        await run_test_uart_framing_error_rejection(await _start_cocotb(dut))
+        await run_test_uart_framing_error_rejection(await start_cocotb_dut(dut))

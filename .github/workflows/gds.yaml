@@ -7,23 +7,42 @@ on:
 
 jobs:
   gds:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Build GDS (IHP sg13cmos5l / LibreLane)
-        uses: TinyTapeout/tt-gds-action@ihp-main
+        uses: TinyTapeout/tt-gds-action@ttihp27a
         with:
-          config_file: src/config.json
-          tiles: "8x4"
+          pdk: ihp-sg13cmos5l
 
-      - name: Archive GDS and netlist artifacts
-        uses: actions/upload-artifact@v4
+  precheck:
+    needs: gds
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Run Tiny Tapeout Precheck
+        uses: TinyTapeout/tt-gds-action/precheck@ttihp27a
+
+  gl_test:
+    needs: gds
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
         with:
-          name: tt-ihp-gds-artifacts
-          path: |
-            runs/wokwi/final/gds/*.gds
-            runs/wokwi/final/pnl/*.pnl.v
-            runs/wokwi/final/sdf/**
-            runs/wokwi/reports/**
+          submodules: recursive
+
+      - name: GL test
+        uses: TinyTapeout/tt-gds-action/gl_test@ttihp27a
+
+  viewer:
+    needs: gds
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - uses: TinyTapeout/tt-gds-action/viewer@ttihp27a

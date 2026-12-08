@@ -55,11 +55,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Icarus Verilog & Cocotb
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Verilator & Cocotb
         run: |
           sudo apt-get update
-          sudo apt-get install -y iverilog
-          python3 -m pip install --no-cache-dir cocotb
+          sudo apt-get install -y verilator g++
+          python3 -m pip install --no-cache-dir -r test/requirements.txt
 
-      - name: Run Cocotb RTL regression
-        run: make -C test SIM=icarus
+      - name: Run Cocotb RTL regression (Verilator SV2012)
+        run: |
+          cd test
+          make clean
+          make SIM=verilator
+          python3 -m cocotb_tools.check_results results.xml
+
+      - name: Upload Cocotb test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cocotb-rtl-results
+          path: test/results.xml

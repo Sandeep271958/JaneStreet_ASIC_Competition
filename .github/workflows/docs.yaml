@@ -6,31 +6,15 @@ on:
   workflow_dispatch:
 
 jobs:
-  docs-check:
-    runs-on: ubuntu-24.04
+  docs:
+    runs-on: ubuntu-26.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Checkout repo
+        uses: actions/checkout@v7
         with:
-          python-version: "3.11"
+          submodules: recursive
 
-      - name: Validate info.yaml, LICENSE, and documentation assets
-        run: |
-          python3 -m pip install --no-cache-dir pyyaml
-          python3 -c '
-          import yaml
-          from pathlib import Path
-
-          data = yaml.safe_load(Path("info.yaml").read_text())
-          proj = data["project"]
-          assert proj["top_module"] == "tt_um_top", proj
-          assert proj["tiles"] == "8x4", proj
-          for src in proj["source_files"]:
-              assert (Path("src") / src).exists(), f"Missing source: {src}"
-          assert Path("LICENSE").exists(), "Missing LICENSE"
-          assert Path("docs/info.md").exists(), "Missing docs/info.md"
-          print("Documentation & Tiny Tapeout metadata check OK.")
-          '
+      - name: Build docs
+        uses: TinyTapeout/tt-gds-action/docs@ttihp27a
+        with:
+          pdk: ihp-sg13cmos5l

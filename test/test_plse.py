@@ -42,8 +42,7 @@ from test_core import (
 
 try:
     import cocotb
-    from cocotb.clock import Clock
-    from test_core import CocotbDutAdapter
+    from test_core import start_cocotb_dut
 
     HAS_COCOTB = True
 except ImportError:
@@ -434,27 +433,22 @@ NATIVE_VERILATOR_TESTS = [
 
 if HAS_COCOTB:
 
-    async def _start_cocotb(dut) -> CocotbDutAdapter:
-        clock = Clock(dut.clk, 20.833, units="ns")
-        cocotb.start_soon(clock.start())
-        return CocotbDutAdapter(dut)
-
     @cocotb.test()
     async def test_all_line_modes_differential(dut) -> None:
-        await run_test_all_line_modes_differential(await _start_cocotb(dut))
+        await run_test_all_line_modes_differential(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_exhaustive_bit_stuffing_usb_and_can(dut) -> None:
-        await run_test_exhaustive_bit_stuffing_usb_and_can(await _start_cocotb(dut))
+        await run_test_exhaustive_bit_stuffing_usb_and_can(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_crc_1000_payloads_and_rtl_readback(dut) -> None:
-        await run_test_crc_1000_payloads_and_rtl_readback(await _start_cocotb(dut))
+        await run_test_crc_1000_payloads_and_rtl_readback(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_usb_ls_tx_differential(dut) -> None:
-        await run_test_usb_ls_tx_differential(await _start_cocotb(dut))
+        await run_test_usb_ls_tx_differential(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_can_and_eth_tx_differential(dut) -> None:
-        await run_test_can_and_eth_tx_differential(await _start_cocotb(dut))
+        await run_test_can_and_eth_tx_differential(await start_cocotb_dut(dut))
