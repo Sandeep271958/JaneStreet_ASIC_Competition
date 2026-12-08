@@ -16,8 +16,8 @@
 | **1** | Conductor Update & 8×4 Alignment | 2026-11-09 | **Completed** | Upgraded to confirmed 8×4 tiles, aligned with template main branch |
 | **2** | Comprehensive Audit & U-PLSE Architectural Pivot | 2026-11-17 | **Completed** | Eliminated fatal traps; established 18-bit ISA v2.0 & U-PLSE spec |
 | **M0** | Assembler Toolchain & Cycle-Accurate Golden Sim | 2026-11-24 | **Completed** | `pasm.py`, `sim_golden.py`, `uart_tx`/`spi_master`/`i2c_ctrl.pasm`, `test_golden.py` (13/13 pass) |
-| **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | In Progress | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv`, `pe_host_spi.sv` |
-| **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | Pending | `pe_plse.sv` with autonomous core-hold stall logic |
+| **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | **Completed** | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv`, `pe_host_spi.sv`, `tt_um_top.v` (40k+ Verilator diff cycles pass) |
+| **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | In Progress | `pe_plse.sv` with autonomous core-hold stall logic |
 | **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | Pending | UART, SPI, I2C, USB, CAN, Ethernet microcode & dual-core self-test |
 | **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | Pending | Mathematical SVA proofs (Z3), LibreLane physical design on `sg13g2` |
 | **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | Pending | SDF-annotated GLS, annotated die render, public GitHub release |
@@ -95,3 +95,19 @@
   - Aligned `MANCHESTER_IEEE` (`011`) strictly to IEEE 802.3 (`1` = Low-to-High, `0` = High-to-Low) matching `stretch_protocol_ethernet_10m.md`, and `MANCHESTER_THOMAS` (`100`) to opposite polarity.
 - **Verification Results:**
   - `python3 test/test_golden.py`: 13/13 passed (`OK` in 0.10s).
+
+---
+
+### [2026-12-08] - Milestone 1 Complete: Core Micro-Engine RTL & Verilator Differential Co-Simulation
+- **Tasks Completed:**
+  - Implemented `src/pe_fifo.sv`: Parameterized 4-word × 16-bit synchronous FWFT FIFO with empty, full, almost-full, and count tracking.
+  - Implemented `src/pe_shifter.sv`: 16-bit bidirectional OSR and ISR with configurable autopull/autopush thresholds (`1..16`) and single-cycle pre-refill shifting.
+  - Implemented `src/pe_core.sv`: Single-cycle 18-bit ISA v2.0 execution engine with 32×18 synchronous DFF register file (balanced 2-stage 32:1 mux tree), 16.8 fractional clock divider, 4-bit inline delay counter, 3-bit Dynamic OE Side-Set drivers, inter-core IRQ sync, and `plse_hold` stall port.
+  - Implemented `src/pe_crossbar.sv`: Glitch-free registered 24-pin pad boundary (`uo_out`, `uio_out`, `uio_oe`) with open-drain modulation (`OD_I2C`, `OD_CAN`) and internal loopback (`LOOPBACK_01`, `LOOPBACK_10`).
+  - Implemented `src/pe_host_spi.sv`: Synchronous Host SPI Mode 0 slave with memory-mapped register file (`0x00`–`0x22`), burst 18-bit imem programming, and FIFO streaming.
+  - Wired dual micro-engines into `src/tt_um_top.v` and updated `info.yaml`.
+  - Built `test/Makefile` (Cocotb `SIM=icarus` / `verilator` / `GATES=yes`), `test/test_core.py`, and native Verilator 5.051 C++ bridge (`test/verilator_bridge.cpp`, `test/verilator_harness.py`).
+- **Verification Results:**
+  - `verilator --lint-only -Wall --top-module tt_um_top ...`: 0 errors, 0 warnings.
+  - `python3 test/verilator_harness.py` (compiled with `-Wall --x-initial unique --x-assign unique`): 5/5 suites passed — Host SPI R/W + burst imem, UART TX fractional divider, SPI Mode 0 + I2C open-drain with clock stretching, Dual-core IRQ + loopback, and **40,350 cumulative randomized differential cycles with 0 pin mismatches**.
+  - `python3 test/test_golden.py`: 13/13 passed.

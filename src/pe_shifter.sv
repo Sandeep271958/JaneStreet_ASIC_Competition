@@ -1,0 +1,129 @@
+`default_nettype none
+
+/**
+ * 16-bit Bidirectional Shift Registers (OSR & ISR) with Configurable
+ * Autopull/Autopush Thresholds and Pre-Refill Support.
+ */
+module pe_shifter (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire        sw_rst,
+
+    // Configuration
+    input  wire [4:0]  pull_thresh,
+    input  wire [4:0]  push_thresh,
+    input  wire        out_shiftdir,    // 1 = right (LSB-first), 0 = left (MSB-first)
+    input  wire        in_shiftdir,     // 1 = right (LSB-first), 0 = left (MSB-first)
+
+    // OSR combinational preview / shift control
+    input  wire        osr_pre_refill_en,
+    input  wire [15:0] osr_pre_refill_data,
+    input  wire [4:0]  osr_shift_cnt,   // 1..16 (0 encodes 32 -> 16 on 16b datapath)
+    input  wire        osr_commit_shift,
+    input  wire        osr_load_en,
+    input  wire [15:0] osr_load_data,
+
+    // ISR combinational preview / shift control
+    input  wire [4:0]  isr_shift_cnt,   // 1..16 (0 encodes 32 -> 16 on 16b datapath)
+    input  wire [15:0] isr_in_data,
+    input  wire        isr_commit_shift,
+    input  wire        isr_clear_en,
+    input  wire        isr_load_en,
+    input  wire [15:0] isr_load_data,
+    input  wire [4:0]  isr_load_cnt,
+
+    // Outputs
+    output logic [15:0] osr,
+    output logic [4:0]  osr_count,
+    output wire         osr_empty_thresh,
+    output logic [15:0] osr_shifted_val,
+    output wire         osr_post_empty_thresh,
+
+    output logic [15:0] isr,
+    output logic [4:0]  isr_count,
+    output logic [15:0] isr_next_val,
+    output logic [4:0]  isr_next_cnt,
+    output wire         isr_full_thresh
+);
+
+    wire [4:0] eff_pull_th = (pull_thresh == 5'd0 || pull_thresh > 5'd16) ? 5'd16 : pull_thresh;
+    wire [4:0] eff_push_th = (push_thresh == 5'd0 || push_thresh > 5'd16) ? 5'd16 : push_thresh;
+
+    assign osr_empty_thresh = (osr_count >= eff_pull_th);
+
+    wire [4:0] eff_osr_c = (osr_shift_cnt == 5'd0 || osr_shift_cnt > 5'd16) ? 5'd16 : osr_shift_cnt;
+    wire [4:0] eff_isr_c = (isr_shift_cnt == 5'd0 || isr_shift_cnt > 5'd16) ? 5'd16 : isr_shift_cnt;
+
+    wire [15:0] active_osr     = osr_pre_refill_en ? osr_pre_refill_data : osr;
+    wire [4:0]  active_osr_cnt = osr_pre_refill_en ? 5'd0                : osr_count;
+
+    logic [15:0] osr_after_shift;
+    logic [4:0]  osr_after_cnt;
+
+    always_comb begin : comb_osr_shift
+        logic [15:0] omask;
+        logic [5:0]  osr_sum;
+        omask = (eff_osr_c == 5'd16) ? 16'hFFFF : ((16'd1 << eff_osr_c[3:0]) - 16'd1);
+        if (out_shiftdir) begin
+            osr_shifted_val = active_osr & omask;
+            osr_after_shift = (eff_osr_c == 5'd16) ? 16'h0000 : (active_osr >> eff_osr_c[3:0]);
+        end else begin
+            osr_shifted_val = (eff_osr_c == 5'd16) ? active_osr : ((active_osr >> (5'd16 - eff_osr_c)) & omask);
+            osr_after_shift = (eff_osr_c == 5'd16) ? 16'h0000 : (active_osr << eff_osr_c[3:0]);
+        end
+        osr_sum = {1'b0, active_osr_cnt} + {1'b0, eff_osr_c};
+        osr_after_cnt = (osr_sum >= 6'd16) ? 5'd16 : osr_sum[4:0];
+    end
+
+    assign osr_post_empty_thresh = (osr_after_cnt >= eff_pull_th);
+
+    always_comb begin : comb_isr_shift
+        logic [15:0] imask;
+        logic [5:0]  isr_sum;
+        imask = (eff_isr_c == 5'd16) ? 16'hFFFF : ((16'd1 << eff_isr_c[3:0]) - 16'd1);
+        if (in_shiftdir) begin
+            isr_next_val = ((eff_isr_c == 5'd16) ? 16'h0000 : (isr >> eff_isr_c[3:0])) |
+                           ((isr_in_data & imask) << (5'd16 - eff_isr_c));
+        end else begin
+            isr_next_val = ((eff_isr_c == 5'd16) ? 16'h0000 : (isr << eff_isr_c[3:0])) |
+                           (isr_in_data & imask);
+        end
+        isr_sum = {1'b0, isr_count} + {1'b0, eff_isr_c};
+        isr_next_cnt = (isr_sum >= 6'd16) ? 5'd16 : isr_sum[4:0];
+    end
+
+    assign isr_full_thresh = (isr_next_cnt >= eff_push_th);
+
+    always_ff @(posedge clk) begin
+        if (!rst_n || sw_rst) begin
+            osr       <= 16'h0000;
+            osr_count <= eff_pull_th;
+            isr       <= 16'h0000;
+            isr_count <= 5'd0;
+        end else begin
+            // OSR register update
+            if (osr_load_en) begin
+                osr       <= osr_load_data;
+                osr_count <= 5'd0;
+            end else if (osr_commit_shift) begin
+                osr       <= osr_after_shift;
+                osr_count <= osr_after_cnt;
+            end
+
+            // ISR register update
+            if (isr_clear_en) begin
+                isr       <= 16'h0000;
+                isr_count <= 5'd0;
+            end else if (isr_load_en) begin
+                isr       <= isr_load_data;
+                isr_count <= isr_load_cnt;
+            end else if (isr_commit_shift) begin
+                isr       <= isr_next_val;
+                isr_count <= isr_next_cnt;
+            end
+        end
+    end
+
+endmodule
+
+`default_nettype wire

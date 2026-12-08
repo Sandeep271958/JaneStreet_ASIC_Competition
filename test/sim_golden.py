@@ -1118,6 +1118,9 @@ class ProtocolEmulatorGolden:
         self._spi_addr = 0
         self._spi_word_buf = 0
         self._spi_miso_bit = 0
+        self._pending_reg_writes: List[Tuple[int, int]] = []
+        self._pending_imem_writes: List[Tuple[int, int, int]] = []
+        self._pending_rx_pops: List[int] = []
 
     def reset(self) -> None:
         for c in self.cores:
@@ -1132,6 +1135,17 @@ class ProtocolEmulatorGolden:
         self.cycle_count = 0
         self._spi_prev_cs_n = 1
         self._spi_prev_sclk = 0
+        self._spi_bit_cnt = 0
+        self._spi_byte_idx = 0
+        self._spi_mosi_shift = 0
+        self._spi_miso_shift = 0
+        self._spi_cmd = 0
+        self._spi_addr = 0
+        self._spi_word_buf = 0
+        self._spi_miso_bit = 0
+        self._pending_reg_writes.clear()
+        self._pending_imem_writes.clear()
+        self._pending_rx_pops.clear()
 
     # --- Host Control / Register Interface ---------------------------------
 
@@ -1330,6 +1344,14 @@ class ProtocolEmulatorGolden:
 
     # --- Host SPI Slave Step (sampled synchronously on sys_clk) ------------
 
+    def _read_reg_nopop(self, addr: int) -> int:
+        """Read register value without popping RX FIFO (used for combinational latch)."""
+        if addr == RegAddr.CORE0_RX_FIFO:
+            return self.cores[0].rx_fifo[0] if self.cores[0].rx_fifo else 0
+        if addr == RegAddr.CORE1_RX_FIFO:
+            return self.cores[1].rx_fifo[0] if self.cores[1].rx_fifo else 0
+        return self.read_reg(addr)
+
     def _step_host_spi(self, ui_in: int) -> None:
         cs_n = (ui_in >> 0) & 1
         sclk = (ui_in >> 1) & 1
@@ -1344,7 +1366,7 @@ class ProtocolEmulatorGolden:
             if self._spi_prev_cs_n == 1:
                 self._spi_bit_cnt = 0
                 self._spi_byte_idx = 0
-                self._spi_miso_shift = self.read_reg(RegAddr.SYS_STATUS)
+                self._spi_miso_shift = self._read_reg_nopop(RegAddr.SYS_STATUS)
                 self._spi_miso_bit = (self._spi_miso_shift >> 7) & 1
 
             rising_sclk = (self._spi_prev_sclk == 0) and (sclk == 1)
@@ -1360,7 +1382,11 @@ class ProtocolEmulatorGolden:
                         self._spi_cmd = (byte_val >> 6) & 0x3
                         self._spi_addr = byte_val & 0x3F
                         if self._spi_cmd == 0b00:  # Read reg
-                            self._spi_word_buf = self.read_reg(self._spi_addr)
+                            self._spi_word_buf = self._read_reg_nopop(self._spi_addr)
+                            if self._spi_addr == RegAddr.CORE0_RX_FIFO:
+                                self._pending_rx_pops.append(0)
+                            elif self._spi_addr == RegAddr.CORE1_RX_FIFO:
+                                self._pending_rx_pops.append(1)
                     else:
                         self._handle_spi_payload_byte(byte_val)
                     self._spi_byte_idx += 1
@@ -1369,6 +1395,8 @@ class ProtocolEmulatorGolden:
                 if self._spi_cmd == 0b00:
                     shift = 8 if (self._spi_byte_idx % 2 == 0) else 0
                     self._spi_miso_shift = (self._spi_word_buf >> shift) & 0xFF
+                else:
+                    self._spi_miso_shift = (self._spi_miso_shift << 1) & 0xFF
                 self._spi_miso_bit = (self._spi_miso_shift >> 7) & 1
             elif falling_sclk:
                 self._spi_miso_shift = (self._spi_miso_shift << 1) & 0xFF
@@ -1401,12 +1429,12 @@ class ProtocolEmulatorGolden:
 
         if self._spi_cmd == 0b01:  # Write Register (little-endian)
             if not is_16b:
-                self.write_reg(self._spi_addr, byte_val)
+                self._pending_reg_writes.append((self._spi_addr, byte_val))
             elif idx % 2 == 0:
                 self._spi_word_buf = byte_val
             else:
                 self._spi_word_buf |= byte_val << 8
-                self.write_reg(self._spi_addr, self._spi_word_buf)
+                self._pending_reg_writes.append((self._spi_addr, self._spi_word_buf))
 
         elif self._spi_cmd == 0b10:  # Burst Write Program Memory (3 bytes/word)
             phase = idx % 3
@@ -1419,14 +1447,25 @@ class ProtocolEmulatorGolden:
                 self._spi_word_buf |= (byte_val & 0x3) << 16
                 core_id = (self._spi_addr >> 5) & 1
                 addr = (self._spi_addr + word_offset) & 0x1F
-                self.cores[core_id].imem[addr] = self._spi_word_buf
+                self._pending_imem_writes.append((core_id, addr, self._spi_word_buf))
 
         elif self._spi_cmd == 0b11:  # FIFO stream write (2 bytes/word)
             if idx % 2 == 0:
                 self._spi_word_buf = byte_val
             else:
                 self._spi_word_buf |= byte_val << 8
-                self.write_reg(self._spi_addr, self._spi_word_buf)
+                self._pending_reg_writes.append((self._spi_addr, self._spi_word_buf))
+
+    def _commit_pending_spi_ops(self) -> None:
+        while self._pending_rx_pops:
+            cid = self._pending_rx_pops.pop(0)
+            self.cores[cid].pop_rx()
+        while self._pending_imem_writes:
+            cid, addr, word = self._pending_imem_writes.pop(0)
+            self.cores[cid].imem[addr] = word
+        while self._pending_reg_writes:
+            addr, val = self._pending_reg_writes.pop(0)
+            self.write_reg(addr, val)
 
     # --- Cycle Step ---------------------------------------------------------
 
@@ -1496,6 +1535,7 @@ class ProtocolEmulatorGolden:
         self.uo_out = new_uo
         self.uio_out = new_uio_out
         self.uio_oe = new_uio_oe
+        self._commit_pending_spi_ops()
         self.cycle_count += 1
         return self.uo_out
 

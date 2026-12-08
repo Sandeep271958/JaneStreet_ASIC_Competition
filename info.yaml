@@ -16,6 +16,11 @@ project:
   # Synthesizable RTL source files
   source_files:
     - "tt_um_top.v"
+    - "pe_fifo.sv"
+    - "pe_shifter.sv"
+    - "pe_core.sv"
+    - "pe_crossbar.sv"
+    - "pe_host_spi.sv"
 
 # Pinout configuration for Tiny Tapeout 24-pin digital harness
 pinout:

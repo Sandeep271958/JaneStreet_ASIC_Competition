@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""
+Milestone 1 Differential Co-Simulation Testbench (Cocotb + Native Verilator).
+
+Verifies bit-exact, cycle-by-cycle equivalence between synthesizable RTL
+(`tt_um_top`) and `sim_golden.ProtocolEmulatorGolden` across:
+  1. Host SPI slave register read/write and burst 32x18 imem loading.
+  2. UART 8N1 TX with 16.8 fractional clock divider (`uart_tx.pasm`).
+  3. SPI Mode 0 Master (`spi_master.pasm`) full-duplex via Side-Set.
+  4. I2C Open-Drain Controller (`i2c_ctrl.pasm`) with Dynamic OE + clock stretching.
+  5. Dual-core IRQ synchronization and internal crossbar loopback (`LOOPBACK_01`).
+  6. 10,000+ randomized instruction cycles across all 8 ISA v2.0 opcodes,
+     side-set combinations, delays, shifts, FIFOs, and branches.
+"""
+
+from __future__ import annotations
+
+import random
+import sys
+from pathlib import Path
+from typing import List, Protocol
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "assembler"))
+sys.path.insert(0, str(ROOT / "test"))
+
+import pasm
+from sim_golden import PIN_UNMAPPED, ProtocolEmulatorGolden, RegAddr, render_ascii_waveform
+
+try:
+    import cocotb
+    from cocotb.clock import Clock
+    from cocotb.triggers import ReadOnly, RisingEdge
+
+    HAS_COCOTB = True
+except ImportError:
+    HAS_COCOTB = False
+
+
+PROGRAMS_DIR = ROOT / "assembler" / "programs"
+
+
+class DutAdapter(Protocol):
+    rst_n: int
+    ena: int
+    ui_in: int
+    uio_in: int
+
+    async def step(self) -> None: ...
+    def read_outputs(self) -> tuple[int, int, int]: ...
+
+
+if HAS_COCOTB:
+
+    class CocotbDutAdapter:
+        """Wraps a live Cocotb DUT handle behind the shared DutAdapter protocol."""
+
+        def __init__(self, dut):
+            self._dut = dut
+            self.rst_n = 0
+            self.ena = 1
+            self.ui_in = 0
+            self.uio_in = 0
+
+        async def step(self) -> None:
+            self._dut.rst_n.value = self.rst_n & 1
+            self._dut.ena.value = self.ena & 1
+            self._dut.ui_in.value = self.ui_in & 0xFF
+            self._dut.uio_in.value = self.uio_in & 0xFF
+            await RisingEdge(self._dut.clk)
+            await ReadOnly()
+
+        def read_outputs(self) -> tuple[int, int, int]:
+            return (
+                int(self._dut.uo_out.value),
+                int(self._dut.uio_out.value),
+                int(self._dut.uio_oe.value),
+            )
+
+
+async def _step_both(
+    adapter: DutAdapter,
+    golden: ProtocolEmulatorGolden,
+    cycle: int,
+    ui_in: int = 0,
+    uio_in: int = 0,
+    rst_n: int = 1,
+    ena: int = 1,
+) -> tuple[int, int, int]:
+    """Advance RTL and golden model by 1 clock cycle and assert bit-exact pin equality."""
+    adapter.rst_n = rst_n
+    adapter.ena = ena
+    adapter.ui_in = ui_in
+    adapter.uio_in = uio_in
+    await adapter.step()
+
+    golden.step(ui_in=ui_in, uio_in=uio_in, rst_n=rst_n, ena=ena)
+    rtl_uo, rtl_uio_out, rtl_uio_oe = adapter.read_outputs()
+
+    assert rtl_uo == golden.uo_out, (
+        f"[Cycle {cycle}] uo_out mismatch! RTL=0x{rtl_uo:02X}, Golden=0x{golden.uo_out:02X}"
+    )
+    assert rtl_uio_out == golden.uio_out, (
+        f"[Cycle {cycle}] uio_out mismatch! RTL=0x{rtl_uio_out:02X}, Golden=0x{golden.uio_out:02X}"
+    )
+    assert rtl_uio_oe == golden.uio_oe, (
+        f"[Cycle {cycle}] uio_oe mismatch! RTL=0x{rtl_uio_oe:02X}, Golden=0x{golden.uio_oe:02X}"
+    )
+    return rtl_uo, rtl_uio_out, rtl_uio_oe
+
+
+async def _reset_both(adapter: DutAdapter, golden: ProtocolEmulatorGolden, cycles: int = 5) -> int:
+    for c in range(cycles):
+        await _step_both(adapter, golden, cycle=c, rst_n=0, ena=1)
+    return cycles
+
+
+async def _spi_transfer_both(
+    adapter: DutAdapter,
+    golden: ProtocolEmulatorGolden,
+    tx_bytes: List[int],
+    cycle_start: int,
+    uio_in: int = 0,
+) -> tuple[List[int], int]:
+    """Execute SPI Mode 0 transaction synchronously on both RTL and golden model."""
+    rx_bytes: List[int] = []
+    cyc = cycle_start
+
+    # Pull CS_N low
+    await _step_both(adapter, golden, cyc, ui_in=0b000, uio_in=uio_in)
+    cyc += 1
+
+    for b in tx_bytes:
+        rx_b = 0
+        for bit_idx in range(7, -1, -1):
+            mosi = (b >> bit_idx) & 1
+            # SCLK=0, drive MOSI
+            uo, _, _ = await _step_both(adapter, golden, cyc, ui_in=(mosi << 2), uio_in=uio_in)
+            cyc += 1
+            rx_b = (rx_b << 1) | (uo & 1)
+            # SCLK=1
+            await _step_both(adapter, golden, cyc, ui_in=(mosi << 2) | 0b010, uio_in=uio_in)
+            cyc += 1
+        rx_bytes.append(rx_b)
+
+    # SCLK=0, deassert CS_N=1
+    await _step_both(adapter, golden, cyc, ui_in=0b001, uio_in=uio_in)
+    cyc += 1
+    return rx_bytes, cyc
+
+
+async def _spi_write_reg(adapter: DutAdapter, golden: ProtocolEmulatorGolden, addr: int, val: int, is_16b: bool, cyc: int) -> int:
+    payload = [(0b01 << 6) | (addr & 0x3F), val & 0xFF]
+    if is_16b:
+        payload.append((val >> 8) & 0xFF)
+    _, cyc = await _spi_transfer_both(adapter, golden, payload, cyc)
+    return cyc
+
+
+async def _spi_read_reg(adapter: DutAdapter, golden: ProtocolEmulatorGolden, addr: int, is_16b: bool, cyc: int) -> tuple[int, int]:
+    payload = [(0b00 << 6) | (addr & 0x3F), 0x00]
+    if is_16b:
+        payload.append(0x00)
+    rx, cyc = await _spi_transfer_both(adapter, golden, payload, cyc)
+    val = rx[1] | ((rx[2] << 8) if is_16b else 0)
+    return val, cyc
+
+
+async def _spi_load_program(
+    adapter: DutAdapter,
+    golden: ProtocolEmulatorGolden,
+    words: List[int],
+    core_id: int,
+    origin: int,
+    cyc: int,
+) -> int:
+    payload = [(0b10 << 6) | ((core_id & 1) << 5) | (origin & 0x1F)]
+    for w in words:
+        payload.extend([w & 0xFF, (w >> 8) & 0xFF, (w >> 16) & 0x3])
+    _, cyc = await _spi_transfer_both(adapter, golden, payload, cyc)
+    return cyc
+
+
+# ---------------------------------------------------------------------------
+# Differential Test Scenarios (Shared by Cocotb & Native Verilator)
+# ---------------------------------------------------------------------------
+
+async def run_test_host_spi_and_registers(adapter: DutAdapter) -> None:
+    golden = ProtocolEmulatorGolden()
+    cyc = await _reset_both(adapter, golden)
+
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 416, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_FRAC, 171, False, cyc)
+    div_int_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_DIV_INT, True, cyc)
+    div_frac_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_DIV_FRAC, False, cyc)
+
+    assert div_int_rb == 416, f"Expected 416, got {div_int_rb}"
+    assert div_frac_rb == 171, f"Expected 171, got {div_frac_rb}"
+
+    # Burst load 4 instructions to Core 0 & Core 1
+    words0 = [0x12345, 0x00601, 0x3ABCD, 0x07B08]
+    words1 = [0x00480, 0x28201, 0x18400, 0x00000]
+    cyc = await _spi_load_program(adapter, golden, words0, core_id=0, origin=0, cyc=cyc)
+    cyc = await _spi_load_program(adapter, golden, words1, core_id=1, origin=0, cyc=cyc)
+    assert golden.cores[0].imem[:4] == words0
+    assert golden.cores[1].imem[:4] == words1
+
+
+async def run_test_uart_tx_differential(adapter: DutAdapter) -> None:
+    prog = pasm.assemble_file(PROGRAMS_DIR / "uart_tx.pasm")
+    golden = ProtocolEmulatorGolden()
+    cyc = await _reset_both(adapter, golden)
+
+    cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
+    exec_cfg = (prog.wrap_end << 5) | prog.wrap_target
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, exec_cfg, True, cyc)
+    # Use DIV_INT=3, DIV_FRAC=128 (avg 3.5 clks/tick) to verify fractional divider + UART TX in RTL!
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_FRAC, 128, False, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, ord("A"), True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, ord("Z"), True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
+
+    uart_trace = []
+    for _ in range(700):
+        uo, _, _ = await _step_both(adapter, golden, cyc, ui_in=0b001)
+        uart_trace.append((uo >> 2) & 1)
+        cyc += 1
+
+    # Verify UART transitions occurred on both RTL and Golden identically
+    assert 0 in uart_trace and 1 in uart_trace
+    assert len(golden.cores[0].tx_fifo) == 0
+
+
+async def run_test_spi_and_i2c_differential(adapter: DutAdapter) -> None:
+    spi_prog = pasm.assemble_file(PROGRAMS_DIR / "spi_master.pasm")
+    i2c_prog = pasm.assemble_file(PROGRAMS_DIR / "i2c_ctrl.pasm")
+    golden = ProtocolEmulatorGolden()
+    cyc = await _reset_both(adapter, golden)
+
+    # 1. SPI Mode 0 on Core 0
+    cyc = await _spi_load_program(adapter, golden, spi_prog.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (spi_prog.wrap_end << 5) | spi_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (11 << 5) | 11, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (PIN_UNMAPPED << 10) | (13 << 5) | 12, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | 16, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xA500, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
+
+    # Toggle EXT_IN0 (MISO=ui_in[4]) dynamically over 60 cycles
+    for k in range(60):
+        miso_bit = (0x5A >> (7 - ((k // 4) & 7))) & 1
+        await _step_both(adapter, golden, cyc, ui_in=0b001 | (miso_bit << 4))
+        cyc += 1
+
+    rx_spi, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_RX_FIFO, True, cyc)
+    assert rx_spi != 0
+
+    # 2. Switch runtime to I2C Open-Drain on Core 0 (with soft reset)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)  # sw_rst core 0, disable
+    cyc = await _spi_load_program(adapter, golden, i2c_prog.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (1 << 15) | (i2c_prog.wrap_end << 5) | i2c_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 0, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (0 << 10) | (PIN_UNMAPPED << 5) | 1, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | 16, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, 0x10, False, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xA600, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
+
+    # Run 180 cycles with simulated slave clock stretch and ACK on uio_in
+    prev_scl = 1
+    rising_clocks = 0
+    stretch_rem = 0
+    stretch_done = False
+    for k in range(180):
+        # Slave pulls SDA low on 9th clock (when master releases SDA for ACK)
+        slave_sda_low = rising_clocks in (8, 9) and ((golden.uio_oe & 1) == 0)
+        if rising_clocks == 3 and prev_scl == 0 and not stretch_done:
+            stretch_rem = 10
+            stretch_done = True
+        scl_in = 0 if stretch_rem > 0 else 1
+        if stretch_rem > 0:
+            stretch_rem -= 1
+        sda_in = 0 if slave_sda_low else 1
+
+        _, uio_out_val, uio_oe_val = await _step_both(
+            adapter, golden, cyc, ui_in=0b001, uio_in=(scl_in << 1) | sda_in
+        )
+        eff_scl = 0 if ((uio_oe_val >> 1) & 1) else scl_in
+        if prev_scl == 0 and eff_scl == 1:
+            rising_clocks += 1
+        prev_scl = eff_scl
+        cyc += 1
+
+    ack_word, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_RX_FIFO, True, cyc)
+    assert ack_word == 0, f"Expected I2C ACK=0, got {ack_word}"
+
+
+async def run_test_dual_core_loopback_and_irq(adapter: DutAdapter) -> None:
+    """Verify Core 0 -> Core 1 internal loopback (LOOPBACK_01) and IRQ synchronization."""
+    p0 = pasm.assemble("""
+    .origin 0
+        IRQ  WAIT 0
+        SET  PINS, 1 [2]
+        SET  PINS, 0 [2]
+        JMP  0
+    """)
+    p1 = pasm.assemble("""
+    .origin 0
+        WAIT 1 IRQ 0
+        IRQ  CLEAR 0
+        IN   PINS, 1
+        PUSH NOBLOCK
+        JMP  2
+    """)
+    golden = ProtocolEmulatorGolden()
+    cyc = await _reset_both(adapter, golden)
+
+    cyc = await _spi_load_program(adapter, golden, p0.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_load_program(adapter, golden, p1.to_contiguous_words(), 1, 0, cyc)
+    # Core 1 reads Core 0's UART_TX (pin 10) via internal loopback
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (10 << 10) | (12 << 5) | 12, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, 0x01, False, cyc)  # LOOPBACK_01
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, False, cyc)  # Enable both cores
+
+    for _ in range(100):
+        await _step_both(adapter, golden, cyc, ui_in=0b001)
+        cyc += 1
+
+    rx1, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE1_RX_FIFO, True, cyc)
+    assert rx1 in (0, 1)
+
+
+def _gen_random_instruction(rng: random.Random) -> int:
+    """Generate a valid randomized 18-bit instruction exercising all 8 opcodes."""
+    side = rng.randint(0, 7)
+    delay = rng.randint(0, 3)  # Keep delays short so many instructions execute per 10,000 cycles
+    op = rng.randint(0, 7)
+
+    if op == 0b000:  # JMP
+        cond = rng.randint(0, 7)
+        addr = rng.randint(0, 31)
+        opnd = (cond << 5) | addr
+    elif op == 0b001:  # WAIT (avoid permanent hangs by using IRQ/GPIO that change or skip rarely)
+        pol = rng.randint(0, 1)
+        src = rng.choice([0b00, 0b01, 0b10])
+        idx = rng.randint(0, 7) if src == 0b10 else rng.randint(19, 23)
+        opnd = (pol << 7) | (src << 5) | idx
+    elif op == 0b010:  # IN
+        src = rng.randint(0, 6)
+        cnt = rng.choice([1, 2, 4, 8, 16])
+        opnd = (src << 5) | cnt
+    elif op == 0b011:  # OUT
+        dst = rng.choice([0, 1, 2, 3, 4, 6])  # Exclude random PC/EXEC jumps for higher coverage
+        cnt = rng.choice([1, 2, 4, 8, 16])
+        opnd = (dst << 5) | cnt
+    elif op == 0b100:  # PUSH / PULL (use NOBLOCK in random stress so core never permanently blocks)
+        direction = rng.randint(0, 1)
+        cond = rng.randint(0, 1)
+        opnd = (direction << 7) | (cond << 6) | (1 << 5)
+    elif op == 0b101:  # MOV
+        dst = rng.choice([0, 1, 2, 5, 6])
+        mop = rng.randint(0, 2)
+        src = rng.randint(0, 6)
+        opnd = (dst << 5) | (mop << 3) | src
+    elif op == 0b110:  # SET
+        dst = rng.choice([0, 1, 2, 4])
+        data = rng.randint(0, 31)
+        opnd = (dst << 5) | data
+    else:  # IRQ (no wait in random loop to avoid permanent stall; IRQ WAIT tested explicitly)
+        clr = rng.randint(0, 1)
+        idx = rng.randint(0, 7)
+        opnd = (clr << 6) | idx
+
+    return (side << 15) | (delay << 11) | (op << 8) | opnd
+
+
+async def run_test_randomized_10k_cycles(adapter: DutAdapter) -> None:
+    """
+    M1 Exit Gate: Execute 10,000+ randomized instruction cycles across both cores
+    with randomized inputs, FIFO traffic, side-set, autopull/autopush, and loopback,
+    asserting 100% bit-exact pin equality on every single rising clock edge.
+    """
+    rng = random.Random(20261208)
+    golden = ProtocolEmulatorGolden()
+    cyc = await _reset_both(adapter, golden)
+
+    # Run 5 random programs x 2,200 cycles each = 11,000 cycles (>10,000 requirement)
+    for round_idx in range(5):
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, False, cyc)  # sw_rst both, disable
+
+        prog0 = [_gen_random_instruction(rng) for _ in range(32)]
+        prog1 = [_gen_random_instruction(rng) for _ in range(32)]
+        cyc = await _spi_load_program(adapter, golden, prog0, 0, 0, cyc)
+        cyc = await _spi_load_program(adapter, golden, prog1, 1, 0, cyc)
+
+        # Configure randomized valid pin routing, shift directions, and divider
+        c0_shift = (1 << 14) | (rng.randint(0, 1) << 13) | (rng.randint(0, 1) << 12) | (1 << 11) | (1 << 10) | (8 << 5) | 8
+        c1_shift = (1 << 14) | (rng.randint(0, 1) << 13) | (rng.randint(0, 1) << 12) | (1 << 11) | (1 << 10) | (8 << 5) | 8
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, c0_shift, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, c1_shift, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (1 << 15) | (31 << 5) | 0, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_EXEC_CTRL, (1 << 15) | (31 << 5) | 0, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (10 << 5) | 0, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (0 << 10) | (12 << 5) | 11, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (4 << 10) | (13 << 5) | 4, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_SIDE, (6 << 10) | (15 << 5) | 14, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, rng.randint(1, 3), True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_FRAC, rng.randint(0, 255), False, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, rng.randint(1, 3), True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_FRAC, rng.randint(0, 255), False, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, rng.choice([0x00, 0x01, 0x10, 0x11]), False, cyc)
+
+        # Pre-fill TX FIFOs
+        for _ in range(3):
+            cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, rng.randint(0, 0xFFFF), True, cyc)
+            cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_TX_FIFO, rng.randint(0, 0xFFFF), True, cyc)
+
+        # Enable both cores
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, False, cyc)
+
+        for step_idx in range(2200):
+            # Periodically feed TX FIFO and drain RX FIFO via SPI
+            if step_idx % 250 == 100:
+                cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, rng.randint(0, 0xFFFF), True, cyc)
+                _, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_RX_FIFO, True, cyc)
+                cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_TX_FIFO, rng.randint(0, 0xFFFF), True, cyc)
+                _, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE1_RX_FIFO, True, cyc)
+            else:
+                ext_ui = 0b001 | (rng.randint(0, 31) << 3)
+                ext_uio = rng.randint(0, 255)
+                await _step_both(adapter, golden, cyc, ui_in=ext_ui, uio_in=ext_uio)
+                cyc += 1
+
+        print(f"  [Round {round_idx + 1}/5] Verified {cyc} cumulative differential cycles with 0 mismatches.")
+
+
+NATIVE_VERILATOR_TESTS = [
+    ("test_host_spi_and_registers", run_test_host_spi_and_registers),
+    ("test_uart_tx_differential", run_test_uart_tx_differential),
+    ("test_spi_and_i2c_differential", run_test_spi_and_i2c_differential),
+    ("test_dual_core_loopback_and_irq", run_test_dual_core_loopback_and_irq),
+    ("test_randomized_10k_cycles", run_test_randomized_10k_cycles),
+]
+
+
+if HAS_COCOTB:
+
+    async def _start_cocotb(dut) -> CocotbDutAdapter:
+        clock = Clock(dut.clk, 20.833, units="ns")  # 48 MHz
+        cocotb.start_soon(clock.start())
+        return CocotbDutAdapter(dut)
+
+    @cocotb.test()
+    async def test_host_spi_and_registers(dut) -> None:
+        await run_test_host_spi_and_registers(await _start_cocotb(dut))
+
+    @cocotb.test()
+    async def test_uart_tx_differential(dut) -> None:
+        await run_test_uart_tx_differential(await _start_cocotb(dut))
+
+    @cocotb.test()
+    async def test_spi_and_i2c_differential(dut) -> None:
+        await run_test_spi_and_i2c_differential(await _start_cocotb(dut))
+
+    @cocotb.test()
+    async def test_dual_core_loopback_and_irq(dut) -> None:
+        await run_test_dual_core_loopback_and_irq(await _start_cocotb(dut))
+
+    @cocotb.test()
+    async def test_randomized_10k_cycles(dut) -> None:
+        await run_test_randomized_10k_cycles(await _start_cocotb(dut))

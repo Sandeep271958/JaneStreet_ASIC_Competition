@@ -1,0 +1,114 @@
+`default_nettype none
+
+/**
+ * Registered 24-Pin Crossbar, Loopback Mux, and Glitch-Free Pad Boundary.
+ *
+ * Registers uo_out[7:0], uio_out[7:0], and uio_oe[7:0] on posedge clk directly
+ * from core/U-PLSE next-state outputs to guarantee zero combinational pad glitches
+ * with zero extra pipeline cycle latency.
+ */
+module pe_crossbar (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire        ena,
+
+    // Control registers
+    input  wire [7:0]  xbar_ctrl,   // [0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=OD_I2C, [5]=OD_CAN
+    input  wire [7:0]  irq_flags,
+    input  wire        spi_miso_next,
+
+    // External physical pad inputs
+    input  wire [7:0]  ui_in,
+    input  wire [7:0]  uio_in,
+
+    // Registered core outputs (used for internal loopback into the peer core)
+    input  wire [23:0] c0_eff_mask,
+    input  wire [23:0] c0_eff_val,
+    input  wire [23:0] c1_eff_mask,
+    input  wire [23:0] c1_eff_val,
+
+    // Combinational next-state core/U-PLSE outputs (registered at pad boundary)
+    input  wire [23:0] c0_next_out_mask,
+    input  wire [23:0] c0_next_out_val,
+    input  wire [23:0] c0_next_oe_mask,
+    input  wire [23:0] c0_next_oe_val,
+
+    input  wire [23:0] c1_next_out_mask,
+    input  wire [23:0] c1_next_out_val,
+    input  wire [23:0] c1_next_oe_mask,
+    input  wire [23:0] c1_next_oe_val,
+
+    // Internal input buses routed to Core 0 and Core 1 (through U-PLSE deglitch)
+    output wire [23:0] c0_pin_in_raw,
+    output wire [23:0] c1_pin_in_raw,
+
+    // Registered Tiny Tapeout physical pad outputs
+    output logic [7:0] uo_out,
+    output logic [7:0] uio_out,
+    output logic [7:0] uio_oe
+);
+
+    wire [23:0] ext_bus = {ui_in, uo_out, uio_in};
+
+    // Internal self-test loopback routing
+    assign c1_pin_in_raw = xbar_ctrl[0] ? ((ext_bus & ~c0_eff_mask) | (c0_eff_val & c0_eff_mask)) : ext_bus;
+    assign c0_pin_in_raw = xbar_ctrl[1] ? ((ext_bus & ~c1_eff_mask) | (c1_eff_val & c1_eff_mask)) : ext_bus;
+
+    // Pad output combining (Core 1 overrides Core 0 on pin overlap)
+    wire [23:0] comb_val = (c0_next_out_val & c0_next_out_mask & ~c1_next_out_mask) |
+                           (c1_next_out_val & c1_next_out_mask);
+
+    wire [23:0] c0_oe_en = c0_next_oe_val & (c0_next_oe_mask | c0_next_out_mask) & ~c1_next_out_mask;
+    wire [23:0] c1_oe_en = c1_next_oe_val & (c1_next_oe_mask | c1_next_out_mask);
+    wire [23:0] comb_oe  = c0_oe_en | c1_oe_en;
+
+    logic [7:0] next_uo_out;
+    logic [7:0] next_uio_out;
+    logic [7:0] next_uio_oe;
+
+    always_comb begin : comb_pad_drivers
+        next_uo_out    = comb_val[15:8];
+        next_uo_out[1] = (irq_flags != 8'd0);
+        next_uo_out[0] = spi_miso_next;
+
+        next_uio_out = comb_val[7:0];
+        next_uio_oe  = comb_oe[7:0];
+
+        // Open-drain I2C modulation on uio[0]=SDA, uio[1]=SCL
+        if (xbar_ctrl[4]) begin
+            if (next_uio_out[0]) next_uio_oe[0] = 1'b0;
+            if (next_uio_out[1]) next_uio_oe[1] = 1'b0;
+            next_uio_out[0] = 1'b0;
+            next_uio_out[1] = 1'b0;
+        end
+
+        // Open-drain / dominant-only CAN TX on uio[4]
+        if (xbar_ctrl[5]) begin
+            if (next_uio_out[4]) next_uio_oe[4] = 1'b0;
+            next_uio_out[4] = 1'b0;
+        end
+
+        // BYPASS_PADS suppresses protocol pad toggling during internal self-test
+        if (xbar_ctrl[3]) begin
+            next_uio_oe       = 8'h00;
+            next_uo_out[7:2]  = 6'd0;
+        end
+    end
+
+    wire _unused_xbar = &{xbar_ctrl[7:6], xbar_ctrl[2], comb_val[23:16], comb_oe[23:8]};
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            uo_out  <= 8'h00;
+            uio_out <= 8'h00;
+            uio_oe  <= 8'h00;
+        end else if (ena) begin
+            uo_out  <= next_uo_out;
+            uio_out <= next_uio_out;
+            uio_oe  <= next_uio_oe;
+        end
+    end
+
+endmodule
+
+`default_nettype wire
