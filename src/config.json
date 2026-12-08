@@ -1,0 +1,34 @@
+{
+  "meta": {
+    "version": 2,
+    "flow": "Classic"
+  },
+  "DESIGN_NAME": "tt_um_top",
+  "VERILOG_FILES": [
+    "dir::tt_um_top.v",
+    "dir::pe_fifo.sv",
+    "dir::pe_shifter.sv",
+    "dir::pe_core.sv",
+    "dir::pe_plse.sv",
+    "dir::pe_crossbar.sv",
+    "dir::pe_host_spi.sv"
+  ],
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 20.833,
+  "PNR_SDC_FILE": "dir::constraint.sdc",
+  "SIGNOFF_SDC_FILE": "dir::constraint.sdc",
+  "FP_SIZING": "relative",
+  "FP_CORE_UTIL": 48,
+  "PL_TARGET_DENSITY_PCT": 55,
+  "CTS_TARGET_SKEW": 200,
+  "CTS_ROOT_BUFFER": "sg13g2_buf_4",
+  "CTS_CLK_BUFFERS": [
+    "sg13g2_buf_2",
+    "sg13g2_buf_4",
+    "sg13g2_buf_8"
+  ],
+  "GRT_REPAIR_ANTENNAS": true,
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "DRT_OPT_ITERS": 64
+}

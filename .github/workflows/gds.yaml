@@ -1,0 +1,29 @@
+name: gds
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  gds:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build GDS (IHP sg13cmos5l / LibreLane)
+        uses: TinyTapeout/tt-gds-action@ihp-main
+        with:
+          config_file: src/config.json
+          tiles: "8x4"
+
+      - name: Archive GDS and netlist artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tt-ihp-gds-artifacts
+          path: |
+            runs/wokwi/final/gds/*.gds
+            runs/wokwi/final/pnl/*.pnl.v
+            runs/wokwi/final/sdf/**
+            runs/wokwi/reports/**

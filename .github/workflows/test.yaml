@@ -1,0 +1,65 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  golden-and-verilator:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y verilator g++ python3
+
+      - name: Run Golden Simulator & Assembler suite
+        run: python3 test/test_golden.py
+
+      - name: Run Verilator strict lint & formal assertion lint
+        run: |
+          verilator --lint-only -Wall -Wno-DECLFILENAME -Isrc --top-module tt_um_top \
+            src/tt_um_top.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
+            src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module tt_um_top \
+            src/tt_um_top.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
+            src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv formal/assertions.sv
+
+      - name: Run Native Verilator differential protocol suite
+        run: |
+          python3 test/verilator_harness.py --module \
+            test_core test_plse test_uart test_spi test_i2c test_usb test_protocols
+
+  formal-symbiyosys:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OSS CAD Suite (Yosys, SymbiYosys, Z3)
+        run: |
+          curl -sL https://github.com/YosysHQ/oss-cad-suite-build/releases/latest/download/oss-cad-suite-linux-x64.tgz -o oss-cad.tgz
+          tar -xzf oss-cad.tgz
+          echo "$PWD/oss-cad-suite/bin" >> $GITHUB_PATH
+
+      - name: Run formal bounded model checking and cover proofs
+        run: sby -f formal/pe_formal.sby
+
+  cocotb-rtl:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Icarus Verilog & Cocotb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iverilog
+          python3 -m pip install --no-cache-dir cocotb
+
+      - name: Run Cocotb RTL regression
+        run: make -C test SIM=icarus

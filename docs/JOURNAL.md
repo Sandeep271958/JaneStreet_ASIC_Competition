@@ -19,8 +19,8 @@
 | **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | **Completed** | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv`, `pe_host_spi.sv`, `tt_um_top.v` (40k+ Verilator diff cycles pass) |
 | **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | **Completed** | `pe_plse.sv`, `usb_ls_tx`/`can_tx`/`eth_tx.pasm`, `test_plse.py` (10/10 Verilator diff pass) |
 | **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | **Completed** | Full RX/TX protocol library, runtime switching, `pico/` harness (`20/20` diff tests pass) |
-| **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | In Progress | Mathematical SVA proofs (Z3), LibreLane physical design on `sg13g2` |
-| **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | Pending | SDF-annotated GLS, annotated die render, public GitHub release |
+| **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | **Configured (CI Ready)** | `formal/pe_formal.sby`, `formal/assertions.sv`, `src/config.json` (`48%` util), `gds.yaml` (awaiting CI EDA runner) |
+| **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | In Progress | SDF GLS wiring, `docs/info.md`, Apache 2.0 `LICENSE` |
 | **FREEZE** | Final Submission Deadline | 2027-01-18 | Pending | Hard freeze. Zero commits after this date. |
 
 ---
@@ -143,3 +143,21 @@
   - `python3 test/verilator_harness.py --no-build --coverage --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **20/20 PASS, FAIL=0**.
   - `python3 test/test_golden.py`: **13/13 OK**.
   - Verilator `--coverage` merged summary (`20/20` tests): **Line 87.3% (329/377)**, **Branch 93.3% (362/388)**, **Toggle 66.0% (7891/11960)** (`pe_fifo.sv` 100%/100%, `pe_shifter.sv` 100%/100%, `pe_crossbar.sv` 100%/94.4%, `pe_host_spi.sv` 100%/98.0%, `pe_plse.sv` 89.5%/91.9%, `pe_core.sv` 81.1%/91.4%).
+
+---
+
+### [2026-12-08] - Milestone 4: Formal SVA Spec, LibreLane `sg13g2` Configuration & GitHub Actions CI
+- **Tasks Completed:**
+  - Created `formal/assertions.sv` and `formal/pe_formal.sby` (`mode bmc` & `cover`, depth 40, `smtbmc z3`) binding formal mathematical invariants across the closed-loop `tt_um_top` hierarchy:
+    1. FIFO occupancy, non-overflow, and non-underflow guarantees (`pe_fifo_formal`).
+    2. U-PLSE bit-stuffing bound (`stuff_cnt <= stuff_n` / `< stuff_n`) and zero-drop `plse_hold` guarantees (`pe_plse_formal`).
+    3. Micro-engine PC range (`[0..31]`) and synchronous reset integrity (`pe_core_formal`).
+    4. Execution stall-clear deadlock freedom (`pe_core_formal`) and host IRQ W1C recovery (`pe_top_formal`).
+    5. Registered open-drain I2C/CAN and pad-bypass invariants (`pe_crossbar_formal`).
+  - Configured Tiny Tapeout IHP 130nm CMOS5L (`sg13g2`) physical implementation in `src/config.json` & `src/constraint.sdc` (`DESIGN_NAME: tt_um_top`, `CLOCK_PERIOD: 20.833` / 48 MHz, `FP_CORE_UTIL: 48`, `CTS_TARGET_SKEW: 200`, `sg13g2_buf_2/4/8`, antenna repair, post-route resizer timing).
+  - Documented multi-corner STA signoff strategy (`slow_1p20v_125c` setup, `fast_1p32v_m40c` hold) in `docs/TIMING_CLOSURE.md`.
+  - Authored GitHub Actions CI pipelines in `.github/workflows/gds.yaml`, `.github/workflows/test.yaml`, and `.github/workflows/docs.yaml`.
+- **Verification Results:**
+  - `verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module tt_um_top ... formal/assertions.sv`: **0 errors, 0 warnings** across all 14 elaborated RTL & formal modules.
+  - `src/config.json`: verified valid JSON (`DESIGN_NAME=tt_um_top`, `CLOCK_PERIOD=20.833`, `FP_CORE_UTIL=48`, 7 RTL sources).
+  - **Pending CI Runner Execution:** `sby -f formal/pe_formal.sby`, `make -C test SIM=icarus`, and Tiny Tapeout LibreLane `gds.yaml` (`sg13g2` GDS, DRC/LVS, multi-corner STA) require OSS CAD Suite / LibreLane PDK containers not installed locally.
