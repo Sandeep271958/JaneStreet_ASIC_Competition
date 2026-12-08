@@ -45,7 +45,9 @@ def find_verilator() -> str:
     raise FileNotFoundError("verilator executable not found")
 
 
-def build_verilator_shared_lib(rtl_sources: List[Path] = RTL_SOURCES, force: bool = False) -> Path:
+def build_verilator_shared_lib(
+    rtl_sources: List[Path] = RTL_SOURCES, force: bool = False, coverage: bool = False
+) -> Path:
     """Compile RTL + C++ bridge via Verilator into a Python-loadable shared library."""
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     lib_path = BUILD_DIR / "libtt_um_top.so"
@@ -55,13 +57,10 @@ def build_verilator_shared_lib(rtl_sources: List[Path] = RTL_SOURCES, force: boo
     if lib_path.exists() and not force and lib_path.stat().st_mtime >= latest_src_mtime:
         return lib_path
 
-    # Remove stale precompiled headers or objects to keep disk footprint minimal
-    for old in BUILD_DIR.glob("*.gch"):
-        old.unlink()
-    for old in BUILD_DIR.glob("*.o"):
-        old.unlink()
-    for old in BUILD_DIR.glob("*.a"):
-        old.unlink()
+    # Remove stale generated C++ / PCH / object artifacts so --output-split counts stay clean
+    for pattern in ("*.gch", "*.o", "*.a", "Vtt_um_top*"):
+        for old in BUILD_DIR.glob(pattern):
+            old.unlink()
 
     verilator_bin = find_verilator()
     # 1. Generate C++ model directly (single-pass clang++ compile avoids huge .gch PCH files)
@@ -77,8 +76,10 @@ def build_verilator_shared_lib(rtl_sources: List[Path] = RTL_SOURCES, force: boo
         "tt_um_top",
         "--Mdir",
         str(BUILD_DIR),
-        *[str(p) for p in rtl_sources],
     ]
+    if coverage:
+        cmd_verilate.extend(["--coverage-line", "--coverage-toggle"])
+    cmd_verilate.extend(str(p) for p in rtl_sources)
     subprocess.run(cmd_verilate, check=True)
 
     # 2. Query VERILATOR_ROOT headers
@@ -87,6 +88,7 @@ def build_verilator_shared_lib(rtl_sources: List[Path] = RTL_SOURCES, force: boo
 
     # 3. Compile directly to shared library with zero intermediate .o/.gch bloat
     model_cpps = sorted(str(p) for p in BUILD_DIR.glob("Vtt_um_top*.cpp"))
+    cov_srcs = [str(verilator_inc / "verilated_cov.cpp")] if coverage else []
     link_cmd = [
         "clang++",
         "-shared",
@@ -94,7 +96,7 @@ def build_verilator_shared_lib(rtl_sources: List[Path] = RTL_SOURCES, force: boo
         "-O2",
         "-std=c++17",
         "-DVERILATOR=1",
-        "-DVM_COVERAGE=0",
+        f"-DVM_COVERAGE={1 if coverage else 0}",
         "-DVM_SC=0",
         "-DVM_TIMING=0",
         "-DVM_TRACE=0",
@@ -108,6 +110,7 @@ def build_verilator_shared_lib(rtl_sources: List[Path] = RTL_SOURCES, force: boo
         str(bridge_src),
         str(verilator_inc / "verilated.cpp"),
         str(verilator_inc / "verilated_threads.cpp"),
+        *cov_srcs,
         *model_cpps,
         "-o",
         str(lib_path),
@@ -139,12 +142,17 @@ class VerilatorDut:
         ]
         self._lib.sim_get_outputs.argtypes = [ctypes.c_void_p]
         self._lib.sim_get_outputs.restype = ctypes.c_uint32
+        self._lib.sim_write_coverage.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 
         self._handle = self._lib.sim_create()
         self.rst_n = 0
         self.ena = 1
         self.ui_in = 0
         self.uio_in = 0
+
+    def write_coverage(self, path: Path) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.sim_write_coverage(self._handle, str(path).encode("utf-8"))
 
     def close(self) -> None:
         if getattr(self, "_handle", None):
@@ -180,13 +188,21 @@ def run_coroutine_sync(coro: Awaitable[None]) -> None:
         return
 
 
-def run_suite(tests: List[tuple[str, Callable[[VerilatorDut], Awaitable[None]]]], lib_path: Path) -> int:
+def run_suite(
+    tests: List[tuple[str, Callable[[VerilatorDut], Awaitable[None]]]],
+    lib_path: Path,
+    cov_dir: Path | None = None,
+) -> int:
     passed = 0
     failed = 0
+    if cov_dir is not None:
+        cov_dir.mkdir(parents=True, exist_ok=True)
     for name, fn in tests:
         dut = VerilatorDut(lib_path)
         try:
             run_coroutine_sync(fn(dut))
+            if cov_dir is not None:
+                dut.write_coverage(cov_dir / f"{name}.dat")
             print(f"[PASS] {name}")
             passed += 1
         except Exception as exc:
@@ -206,6 +222,7 @@ if __name__ == "__main__":
     parser.add_argument("--build-only", action="store_true", help="Compile Verilator shared library only")
     parser.add_argument("--no-build", action="store_true", help="Run tests using prebuilt shared library")
     parser.add_argument("--rebuild", action="store_true", help="Force rebuild of Verilator shared library")
+    parser.add_argument("--coverage", action="store_true", help="Enable Verilator line+toggle coverage")
     parser.add_argument(
         "--module",
         nargs="+",
@@ -216,7 +233,7 @@ if __name__ == "__main__":
 
     lib_path = BUILD_DIR / "libtt_um_top.so"
     if not args.no_build:
-        lib_path = build_verilator_shared_lib(force=args.rebuild)
+        lib_path = build_verilator_shared_lib(force=args.rebuild, coverage=args.coverage)
 
     if args.build_only:
         print(f"Built Verilator shared library: {lib_path}")
@@ -229,4 +246,5 @@ if __name__ == "__main__":
         mod = importlib.import_module(mod_name)
         all_tests.extend(mod.NATIVE_VERILATOR_TESTS)
 
-    raise SystemExit(run_suite(all_tests, lib_path))
+    cov_dir = (BUILD_DIR / "coverage") if args.coverage else None
+    raise SystemExit(run_suite(all_tests, lib_path, cov_dir=cov_dir))

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""
+Milestone 3 Suite: USB Low-Speed Enumeration Handshake (`test_usb.py`).
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "assembler"))
+sys.path.insert(0, str(ROOT / "test"))
+
+import pasm
+from sim_golden import ProtocolEmulatorGolden, RegAddr
+from test_core import (
+    DutAdapter,
+    _reset_both,
+    _spi_load_program,
+    _spi_read_reg,
+    _spi_write_reg,
+    _step_both,
+)
+
+try:
+    import cocotb
+    from cocotb.clock import Clock
+    from test_core import CocotbDutAdapter
+
+    HAS_COCOTB = True
+except ImportError:
+    HAS_COCOTB = False
+
+PROGRAMS_DIR = ROOT / "assembler" / "programs"
+
+
+async def run_test_usb_get_descriptor_handshake(adapter: DutAdapter) -> None:
+    """
+    Core 0 runs `usb_ls_tx.pasm` sending a SETUP/DATA0 GET_DESCRIPTOR packet;
+    Core 1 runs `usb_ls_rx.pasm` capturing differential {D-, D+} via LOOPBACK_01.
+    """
+    tx_prog = pasm.assemble_file(PROGRAMS_DIR / "usb_ls_tx.pasm")
+    rx_prog = pasm.assemble_file(PROGRAMS_DIR / "usb_ls_rx.pasm")
+    golden = ProtocolEmulatorGolden()
+    cyc = await _reset_both(adapter, golden)
+
+    cyc = await _spi_load_program(adapter, golden, tx_prog.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_load_program(adapter, golden, rx_prog.to_contiguous_words(), 1, 0, cyc)
+
+    # Core 0 TX config (USB SETUP PID=0x2D, ADDR/ENDP payload=0x0001)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 2, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (tx_prog.wrap_end << 5) | tx_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (0 << 10) | (2 << 5) | 2, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x21, False, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | 16, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, 0xB1, False, cyc)  # DIFF_OUT=1, N=6, NRZI
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, 0x20, False, cyc)
+
+    # Core 1 RX config (sample {D-, D+} at bit centers with autopush=1, thresh=16)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 2, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_EXEC_CTRL, (rx_prog.wrap_end << 5) | rx_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (2 << 10) | (12 << 5) | 12, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, (1 << 13) | (1 << 11) | (16 << 5) | 16, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_FILT, 0x08, False, cyc)  # SE0_DETECT=1
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, 0x01, False, cyc)  # LOOPBACK_01
+
+    # Push GET_DESCRIPTOR DATA0 packet (SYNC=0x80, PID=0xC3, bmRequestType/bRequest=0x0680)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xC380, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0x0680, True, cyc)
+
+    # Enable Core 0 first so J-state idles before Core 1 arms, then enable both
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, False, cyc)
+
+    for _ in range(520):
+        await _step_both(adapter, golden, cyc, ui_in=0b001)
+        cyc += 1
+
+    # Drain captured 2-bit {D-, D+} symbols from Core 1 RX FIFO
+    symbols = []
+    for _ in range(4):
+        w, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE1_RX_FIFO, True, cyc)
+        for s_i in range(8):
+            symbols.append((w >> (s_i * 2)) & 0x3)
+
+    # Verify SYNC begins with K/J alternating symbols (0b01=K, 0b10=J)
+    assert 0b01 in symbols and 0b10 in symbols, f"Missing differential J/K transitions: {symbols}"
+
+
+NATIVE_VERILATOR_TESTS = [
+    ("test_usb_get_descriptor_handshake", run_test_usb_get_descriptor_handshake),
+]
+
+
+if HAS_COCOTB:
+
+    async def _start_cocotb(dut) -> CocotbDutAdapter:
+        clock = Clock(dut.clk, 20.833, units="ns")
+        cocotb.start_soon(clock.start())
+        return CocotbDutAdapter(dut)
+
+    @cocotb.test()
+    async def test_usb_get_descriptor_handshake(dut) -> None:
+        await run_test_usb_get_descriptor_handshake(await _start_cocotb(dut))

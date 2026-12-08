@@ -18,8 +18,8 @@
 | **M0** | Assembler Toolchain & Cycle-Accurate Golden Sim | 2026-11-24 | **Completed** | `pasm.py`, `sim_golden.py`, `uart_tx`/`spi_master`/`i2c_ctrl.pasm`, `test_golden.py` (13/13 pass) |
 | **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | **Completed** | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv`, `pe_host_spi.sv`, `tt_um_top.v` (40k+ Verilator diff cycles pass) |
 | **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | **Completed** | `pe_plse.sv`, `usb_ls_tx`/`can_tx`/`eth_tx.pasm`, `test_plse.py` (10/10 Verilator diff pass) |
-| **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | In Progress | Full RX/TX protocol library, runtime protocol switching, `pico/` harness |
-| **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | Pending | Mathematical SVA proofs (Z3), LibreLane physical design on `sg13g2` |
+| **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | **Completed** | Full RX/TX protocol library, runtime switching, `pico/` harness (`20/20` diff tests pass) |
+| **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | In Progress | Mathematical SVA proofs (Z3), LibreLane physical design on `sg13g2` |
 | **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | Pending | SDF-annotated GLS, annotated die render, public GitHub release |
 | **FREEZE** | Final Submission Deadline | 2027-01-18 | Pending | Hard freeze. Zero commits after this date. |
 
@@ -127,3 +127,19 @@
   - `verilator --lint-only -Wall`: 0 errors, 0 warnings across all 8 RTL modules.
   - `python3 test/verilator_harness.py --no-build --module test_core test_plse`: **10/10 passed** (including all 7 line modes, exhaustive `0x00..0xFF` bit-stuffing, 1,000 random CRC payloads across CRC-5/15/16 + RTL SPI readback, and end-to-end differential USB/CAN/10BASE-T frames with ASCII waveforms).
   - `python3 test/test_golden.py`: 13/13 passed.
+
+---
+
+### [2026-12-08] - Milestone 3 Complete: Protocol Firmware Suite, Full Regressions & RP2040 Host Harness
+- **Tasks Completed:**
+  - Authored complete RX/slave/turnaround protocol microcode suite in `assembler/programs/`:
+    - `uart_rx.pasm`, `spi_slave.pasm`, `i2c_target.pasm`, `usb_ls_rx.pasm`, `swd_host.pasm`, `loopback_dual.pasm`.
+  - Built comprehensive differential protocol regression suites (`test/test_uart.py`, `test/test_spi.py`, `test/test_i2c.py`, `test/test_usb.py`, `test/test_protocols.py`) covering fractional multi-baud UART loopback, framing-error rejection, SPI Modes 0–3, I2C open-drain arbitration & target ACK, USB Low-Speed `GET_DESCRIPTOR` (`SETUP`+`DATA0`) handshake, continuous runtime protocol switching (UART -> SPI -> USB without `rst_n`), SWD host turnaround, dual-core self-test loopback (`LOOPBACK_01`), and full register/opcode coverage closure (`0x00..0x22`, `CMD=11` streaming FIFO writes, `OUT/MOV PC/EXEC`, `IN CRC`, `PUSH/PULL` stalls, `CRC-8`, 2–5 stage deglitch filters, `OD_CAN`, and `IRQ_FLAGS` host W1C).
+  - Fixed combinational `irq_host_clr_mask` crossbar timing alignment in `src/tt_um_top.v` (separating `next_core_irq_flags` for pad `STATUS_IRQ` from `next_irq_flags` FF capture) caught by differential `test_register_map_and_coverage_closure`.
+  - Split `comb_shifter_inputs` in `src/pe_core.sv` to eliminate `--coverage-line` false circular lint warnings and added `--coverage` support to `test/verilator_bridge.cpp` & `test/verilator_harness.py`.
+  - Delivered RP2040 Tiny Tapeout Host Adapter (`pico/pico_host.c`, `pico/pico_harness.py`, `pico/pin_mapping.md`).
+- **Verification Results:**
+  - `verilator --lint-only -Wall`: 0 errors, 0 warnings across `tt_um_top.v` and all sub-modules.
+  - `python3 test/verilator_harness.py --no-build --coverage --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **20/20 PASS, FAIL=0**.
+  - `python3 test/test_golden.py`: **13/13 OK**.
+  - Verilator `--coverage` merged summary (`20/20` tests): **Line 87.3% (329/377)**, **Branch 93.3% (362/388)**, **Toggle 66.0% (7891/11960)** (`pe_fifo.sv` 100%/100%, `pe_shifter.sv` 100%/100%, `pe_crossbar.sv` 100%/94.4%, `pe_host_spi.sv` 100%/98.0%, `pe_plse.sv` 89.5%/91.9%, `pe_core.sv` 81.1%/91.4%).

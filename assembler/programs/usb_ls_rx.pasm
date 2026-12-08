@@ -1,0 +1,21 @@
+; ==============================================================================
+; USB Low-Speed Differential Receiver (usb_ls_rx.pasm)
+;
+; Locks onto J->K SYNC edge, aligns to bit center, and captures 2-bit {D-, D+}
+; differential symbols at 4 core ticks/bit (DIV_INT=8 @ 48 MHz = 1.5 Mbps):
+;   2'b10 = J-state, 2'b01 = K-state, 2'b00 = SE0 (EOP)
+;
+; Pin Config:
+;   IN_BASE = USB_DP(2) (PIN 0=D+, PIN 1=D-)
+;   SHIFT_CTRL: autopush=1, push_thresh=16, in_shiftdir=1 (LSB-first)
+;   PLSE_FILT = 0x09 (DEGLITCH_EN=1, SE0_DETECT=1)
+; ==============================================================================
+.program usb_ls_rx
+.origin 0
+
+    WAIT  0 PIN 0               ; Wait for bus idle J-state (D+ == 0)
+    WAIT  1 PIN 0       [1]     ; Trigger on SYNC K-state edge (D+ == 1), align to bit center
+
+.wrap_target
+    IN    PINS, 2       [3]     ; Sample {D-, D+} every 4 ticks; autopush every 8 symbols
+.wrap

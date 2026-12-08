@@ -24,8 +24,9 @@ module tt_um_top (
     wire  [7:0] c1_irq_set, c1_irq_clr;
     wire  [7:0] irq_host_clr_mask;
 
-    wire [7:0] next_irq_flags = (irq_flags | c0_irq_set | c1_irq_set) &
-                                ~(c0_irq_clr | c1_irq_clr | irq_host_clr_mask);
+    wire [7:0] next_core_irq_flags = (irq_flags | c0_irq_set | c1_irq_set) &
+                                     ~(c0_irq_clr | c1_irq_clr);
+    wire [7:0] next_irq_flags = next_core_irq_flags & ~irq_host_clr_mask;
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
@@ -383,7 +384,7 @@ module tt_um_top (
         .rst_n            (rst_n),
         .ena              (ena),
         .xbar_ctrl        (xbar_ctrl),
-        .irq_flags        (next_irq_flags),
+        .irq_flags        (next_core_irq_flags),
         .spi_miso_next    (spi_miso_next),
         .ui_in            (ui_in),
         .uio_in           (uio_in),

@@ -34,7 +34,7 @@ else
 endif
 
 TOPLEVEL = tt_um_top
-MODULE ?= test_core
+MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols
 
 ifeq ($(WAVES),1)
 	EXTRA_ARGS += --trace --trace-fst

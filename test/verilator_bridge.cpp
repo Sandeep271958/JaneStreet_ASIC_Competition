@@ -1,6 +1,9 @@
 // Lightweight C ABI bridge exposing Verilator's Vtt_um_top to Python ctypes.
 #include "Vtt_um_top.h"
 #include "verilated.h"
+#if VM_COVERAGE
+#include "verilated_cov.h"
+#endif
 #include <cstdint>
 
 double sc_time_stamp() { return 0.0; }
@@ -33,6 +36,18 @@ void sim_destroy(void* ptr) {
         delete h->ctx;
         delete h;
     }
+}
+
+void sim_write_coverage(void* ptr, const char* filename) {
+    auto* h = static_cast<SimHandle*>(ptr);
+#if VM_COVERAGE
+    if (h && h->ctx && filename) {
+        h->ctx->coveragep()->write(filename);
+    }
+#else
+    (void)h;
+    (void)filename;
+#endif
 }
 
 void sim_set_inputs(void* ptr, uint8_t rst_n, uint8_t ena, uint8_t ui_in, uint8_t uio_in) {

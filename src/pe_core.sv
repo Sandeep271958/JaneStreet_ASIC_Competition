@@ -222,6 +222,56 @@ module pe_core #(
         .count       (rx_count_unused)
     );
 
+    // Helper: bit-reverse 16 bits
+    function automatic logic [15:0] bitrev16(input logic [15:0] v);
+        integer b;
+        for (b = 0; b < 16; b = b + 1) begin
+            bitrev16[b] = v[15 - b];
+        end
+    endfunction
+
+    // Helper: read 16 bits starting at pin base
+    function automatic logic [15:0] read_pin_range(
+        input logic [23:0] pins,
+        input logic [4:0]  base,
+        input logic [4:0]  cnt
+    );
+        integer k;
+        logic [5:0] pidx;
+        read_pin_range = 16'd0;
+        for (k = 0; k < 16; k = k + 1) begin
+            pidx = {1'b0, base} + k[5:0];
+            if (k[4:0] < cnt && pidx < 6'd24) begin
+                read_pin_range[k] = pins[pidx[4:0]];
+            end
+        end
+    endfunction
+
+    logic [15:0] reg_x;
+    logic [15:0] reg_y;
+    logic [3:0]  delay_cnt;
+    logic        exec_pending;
+    logic [17:0] exec_instr;
+    logic        irq_wait_armed;
+
+    // Status word for IN/MOV STATUS
+    wire [15:0] status_word = {
+        11'd0,
+        plse_se0_status,
+        rx_fifo_full,
+        rx_fifo_empty,
+        tx_fifo_full,
+        tx_fifo_empty
+    };
+
+    // Instruction decode signals
+    wire [17:0] active_instr = exec_pending ? exec_instr : imem_rdata;
+    wire [2:0]  inst_side    = active_instr[17:15];
+    wire [3:0]  inst_delay   = active_instr[14:11];
+    wire [2:0]  inst_op      = active_instr[10:8];
+    wire [7:0]  inst_opnd    = active_instr[7:0];
+    wire [4:0]  eff_in_c     = (inst_opnd[4:0] == 5'd0 || inst_opnd[4:0] > 5'd16) ? 5'd16 : inst_opnd[4:0];
+
     logic        osr_pre_refill_en;
     logic [4:0]  osr_shift_cnt;
     logic        osr_commit_shift;
@@ -247,6 +297,32 @@ module pe_core #(
     wire  [15:0] isr_next_val;
     wire  [4:0]  isr_next_cnt;
     wire         isr_full_thresh;
+
+    // Pre-shifter input muxing (separated from comb_execute to eliminate false loops)
+    always_comb begin : comb_shifter_inputs
+        osr_pre_refill_en = 1'b0;
+        osr_shift_cnt     = inst_opnd[4:0];
+        isr_shift_cnt     = inst_opnd[4:0];
+        isr_in_data       = 16'd0;
+
+        if (core_clk_en && !plse_hold && (delay_cnt == 4'd0)) begin
+            if (inst_op == 3'b011 && autopull && osr_empty_thresh && !tx_fifo_empty) begin
+                osr_pre_refill_en = 1'b1;
+            end
+            if (inst_op == 3'b010) begin
+                case (inst_opnd[7:5])
+                    3'b000: isr_in_data = read_pin_range(pin_in_filt, in_base, eff_in_c);
+                    3'b001: isr_in_data = reg_x;
+                    3'b010: isr_in_data = reg_y;
+                    3'b011: isr_in_data = 16'd0;
+                    3'b100: isr_in_data = isr;
+                    3'b101: isr_in_data = osr;
+                    3'b110: isr_in_data = status_word;
+                    3'b111: isr_in_data = plse_crc_val;
+                endcase
+            end
+        end
+    end
 
     pe_shifter u_shifter (
         .clk                   (clk),
@@ -284,55 +360,6 @@ module pe_core #(
     // -----------------------------------------------------------------------
     // 5. Architectural Registers & Decode / Execute Logic
     // -----------------------------------------------------------------------
-    logic [15:0] reg_x;
-    logic [15:0] reg_y;
-    logic [3:0]  delay_cnt;
-    logic        exec_pending;
-    logic [17:0] exec_instr;
-    logic        irq_wait_armed;
-
-    // Helper: bit-reverse 16 bits
-    function automatic logic [15:0] bitrev16(input logic [15:0] v);
-        integer b;
-        for (b = 0; b < 16; b = b + 1) begin
-            bitrev16[b] = v[15 - b];
-        end
-    endfunction
-
-    // Helper: read 16 bits starting at pin base
-    function automatic logic [15:0] read_pin_range(
-        input logic [23:0] pins,
-        input logic [4:0]  base,
-        input logic [4:0]  cnt
-    );
-        integer k;
-        logic [5:0] pidx;
-        read_pin_range = 16'd0;
-        for (k = 0; k < 16; k = k + 1) begin
-            pidx = {1'b0, base} + k[5:0];
-            if (k[4:0] < cnt && pidx < 6'd24) begin
-                read_pin_range[k] = pins[pidx[4:0]];
-            end
-        end
-    endfunction
-
-    // Status word for IN/MOV STATUS
-    wire [15:0] status_word = {
-        11'd0,
-        plse_se0_status,
-        rx_fifo_full,
-        rx_fifo_empty,
-        tx_fifo_full,
-        tx_fifo_empty
-    };
-
-    // Instruction decode signals
-    wire [17:0] active_instr = exec_pending ? exec_instr : imem_rdata;
-    wire [2:0]  inst_side    = active_instr[17:15];
-    wire [3:0]  inst_delay   = active_instr[14:11];
-    wire [2:0]  inst_op      = active_instr[10:8];
-    wire [7:0]  inst_opnd    = active_instr[7:0];
-
     // Next-state control signals
     logic        next_stalled;
     logic [4:0]  next_pc;
@@ -347,8 +374,6 @@ module pe_core #(
         logic [4:0]  fallthrough_pc;
         logic        did_pre_pull;
         logic [15:0] mov_val;
-        logic [15:0] in_src_word;
-        logic [4:0]  eff_in_c;
         logic        wait_bit_val;
         logic [5:0]  pin_idx_tmp;
         integer      k;
@@ -372,14 +397,10 @@ module pe_core #(
         tx_pop            = 1'b0;
         rx_push           = 1'b0;
         rx_wdata          = isr;
-        osr_pre_refill_en = 1'b0;
-        osr_shift_cnt     = inst_opnd[4:0];
         osr_commit_shift  = 1'b0;
         osr_load_en       = 1'b0;
         osr_load_data     = 16'd0;
 
-        isr_shift_cnt     = inst_opnd[4:0];
-        isr_in_data       = 16'd0;
         isr_commit_shift  = 1'b0;
         isr_clear_en      = 1'b0;
         isr_load_en       = 1'b0;
@@ -399,8 +420,6 @@ module pe_core #(
 
         did_pre_pull = 1'b0;
         mov_val      = 16'd0;
-        in_src_word  = 16'd0;
-        eff_in_c     = (inst_opnd[4:0] == 5'd0 || inst_opnd[4:0] > 5'd16) ? 5'd16 : inst_opnd[4:0];
         wait_bit_val = 1'b0;
         pin_idx_tmp  = 6'd0;
 
@@ -479,17 +498,6 @@ module pe_core #(
                     end
 
                     3'b010: begin : op_in
-                        case (inst_opnd[7:5])
-                            3'b000: in_src_word = read_pin_range(pin_in_filt, in_base, eff_in_c);
-                            3'b001: in_src_word = reg_x;
-                            3'b010: in_src_word = reg_y;
-                            3'b011: in_src_word = 16'd0;
-                            3'b100: in_src_word = isr;
-                            3'b101: in_src_word = osr;
-                            3'b110: in_src_word = status_word;
-                            3'b111: in_src_word = plse_crc_val;
-                        endcase
-                        isr_in_data = in_src_word;
                         if (autopush && isr_full_thresh) begin
                             if (!rx_fifo_full) begin
                                 rx_push      = 1'b1;
@@ -504,14 +512,11 @@ module pe_core #(
                     end
 
                     3'b011: begin : op_out
-                        if (autopull && osr_empty_thresh) begin
-                            if (!tx_fifo_empty) begin
-                                osr_pre_refill_en = 1'b1;
-                                tx_pop            = 1'b1;
-                                did_pre_pull      = 1'b1;
-                            end else begin
-                                next_stalled = 1'b1;
-                            end
+                        if (osr_pre_refill_en) begin
+                            tx_pop       = 1'b1;
+                            did_pre_pull = 1'b1;
+                        end else if (autopull && osr_empty_thresh && tx_fifo_empty) begin
+                            next_stalled = 1'b1;
                         end
 
                         if (!next_stalled) begin
