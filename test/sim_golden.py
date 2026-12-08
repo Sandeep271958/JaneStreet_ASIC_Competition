@@ -719,13 +719,15 @@ class CoreModel:
             self.osr_count = 0
         return None
 
-    def step(self, enabled: bool, raw_inputs: int, irq_flags: int) -> int:
+    def step(
+        self, enabled: bool, raw_inputs: int, irq_flags: int
+    ) -> Tuple[int, int]:
         """
         Execute 1 system clock cycle on this core + U-PLSE.
-        Returns updated 8-bit irq_flags.
+        Returns (irq_set_mask, irq_clr_mask) to be applied synchronously.
         """
         if not enabled:
-            return irq_flags
+            return 0, 0
 
         # Filter inputs through U-PLSE deglitcher
         filt_in = self.plse.filter_inputs(raw_inputs)
@@ -746,7 +748,7 @@ class CoreModel:
         self.plse.tick_sys_clk()
 
         if not core_clk_en:
-            return irq_flags
+            return 0, 0
 
         # Check bit-boundary hold when U-PLSE needs to insert a stuffed bit
         if self.active_out_rem > 0:
@@ -757,13 +759,13 @@ class CoreModel:
                 core_bit_ticks=self.active_out_ticks,
             ):
                 self.stalled = True
-                return irq_flags
+                return 0, 0
 
         # Inline delay counter phase
         if self.delay_cnt > 0:
             self.delay_cnt -= 1
             self.stalled = False
-            return irq_flags
+            return 0, 0
 
         # Fetch active instruction
         if self.exec_pending:
@@ -781,6 +783,8 @@ class CoreModel:
         self._apply_sideset(side)
 
         self.stalled = False
+        irq_set = 0
+        irq_clr = 0
         next_pc = self.wrap_target if self.pc == self.wrap_end else ((self.pc + 1) & 0x1F)
         pull_th = self._eff_pull_thresh()
         push_th = self._eff_push_thresh()
@@ -874,10 +878,12 @@ class CoreModel:
             c = min(16, cnt)
             mask = (1 << c) - 1
 
+            did_pre_pull = False
             if self.autopull and self.osr_count >= pull_th:
                 if self.tx_fifo:
                     self.osr = self.tx_fifo.pop(0)
                     self.osr_count = 0
+                    did_pre_pull = True
                 else:
                     self.stalled = True
 
@@ -918,8 +924,8 @@ class CoreModel:
                     self.exec_pending = True
                     self.exec_instr = val
 
-                # Post-shift autopull refill if OSR just emptied and data is ready
-                if self.autopull and self.osr_count >= pull_th and self.tx_fifo:
+                # Post-shift autopull refill (max 1 FIFO pop per clock cycle)
+                if not did_pre_pull and self.autopull and self.osr_count >= pull_th and self.tx_fifo:
                     self.osr = self.tx_fifo.pop(0)
                     self.osr_count = 0
 
@@ -1012,12 +1018,12 @@ class CoreModel:
             clr_bit = (operand >> 6) & 1
             idx = operand & 0x7
             if clr_bit:
-                irq_flags &= ~(1 << idx)
+                irq_clr |= 1 << idx
                 self.irq_wait_armed = False
             else:
                 if wait_bit:
                     if not self.irq_wait_armed:
-                        irq_flags |= 1 << idx
+                        irq_set |= 1 << idx
                         self.irq_wait_armed = True
                         self.stalled = True
                     elif (irq_flags >> idx) & 1:
@@ -1025,13 +1031,13 @@ class CoreModel:
                     else:
                         self.irq_wait_armed = False
                 else:
-                    irq_flags |= 1 << idx
+                    irq_set |= 1 << idx
 
         if not self.stalled:
             self.pc = next_pc
             self.delay_cnt = delay
 
-        return irq_flags
+        return irq_set, irq_clr
 
     def _read_status(self, filt_in: int) -> int:
         # Status word: [0]=tx_empty, [1]=tx_full, [2]=rx_empty, [3]=rx_full, [4]=se0
@@ -1448,8 +1454,9 @@ class ProtocolEmulatorGolden:
         if self.xbar_ctrl & 0x02:  # LOOPBACK_10: Core 1 TX -> Core 0 RX
             c0_in_bus = (c0_in_bus & ~c1_m) | (c1_v & c1_m)
 
-        self.irq_flags = self.cores[0].step(self.core_en[0], c0_in_bus, self.irq_flags)
-        self.irq_flags = self.cores[1].step(self.core_en[1], c1_in_bus, self.irq_flags)
+        s0, c0 = self.cores[0].step(self.core_en[0], c0_in_bus, self.irq_flags)
+        s1, c1 = self.cores[1].step(self.core_en[1], c1_in_bus, self.irq_flags)
+        self.irq_flags = (self.irq_flags | s0 | s1) & ~(c0 | c1) & 0xFF
 
         # Registered Crossbar Output Combining (Core 1 overrides Core 0 on overlap)
         m0, v0, oe0 = self.cores[0].get_effective_outputs()
