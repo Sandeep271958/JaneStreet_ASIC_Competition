@@ -147,7 +147,7 @@ Encodes 0 to 15 additional clock cycles of delay **after** the instruction compl
 - `[4:0]` = Pin/flag index (0–31)
 
 #### `IN` — Shift Into ISR (Opcode `010`)
-Sources `[7:5]`: `000`=PINS, `001`=X, `010`=Y, `011`=NULL(zeros), `100`=ISR, `101`=OSR  
+Sources `[7:5]`: `000`=PINS, `001`=X, `010`=Y, `011`=NULL(zeros), `100`=ISR, `101`=OSR, `110`=STATUS, `111`=CRC  
 Count `[4:0]`: 1–32 bits (value `0` encodes 32)  
 Autopush triggers when ISR shift count reaches configured threshold.
 
@@ -164,10 +164,10 @@ Autopull refills OSR from TX FIFO when shift count reaches configured threshold.
 #### `MOV` — Register Transfer (Opcode `101`)
 Destinations `[7:5]`: `000`=PINS, `001`=X, `010`=Y, `011`=EXEC, `100`=PC, `101`=ISR, `110`=OSR  
 Operations `[4:3]`: `00`=None, `01`=Invert(~), `10`=Bit-Reverse  
-Sources `[2:0]`: `000`=PINS, `001`=X, `010`=Y, `011`=NULL, `100`=STATUS, `101`=ISR, `110`=OSR
+Sources `[2:0]`: `000`=PINS, `001`=X, `010`=Y, `011`=NULL, `100`=STATUS, `101`=ISR, `110`=OSR, `111`=CRC
 
 #### `SET` — Load Immediate (Opcode `110`)
-Destinations `[7:5]`: `000`=PINS, `001`=X, `010`=Y, `100`=PINDIRS  
+Destinations `[7:5]`: `000`=PINS, `001`=X, `010`=Y, `100`=PINDIRS, `111`=PLSE (inline CRC reset/enable & SE0 control)  
 Data `[4:0]`: 5-bit immediate value (0–31)
 
 #### `IRQ` — Inter-Engine Synchronization (Opcode `111`)
@@ -208,8 +208,8 @@ Physical Pin → Pad Crossbar → U-PLSE RX Path → [IN PINS] → Core ISR
 | `000` | **DIRECT** | Pass-through (NRZ, no transformation) | UART, SPI, I2C, JTAG, SWD |
 | `001` | **NRZI** | Toggle on `0`, hold on `1` | USB Low-Speed / Full-Speed |
 | `010` | **NRZI_INV** | Toggle on `1`, hold on `0` | Some proprietary protocols |
-| `011` | **MANCHESTER_IEEE** | `1`→High-to-Low, `0`→Low-to-High (IEEE 802.3) | 10BASE-T Ethernet |
-| `100` | **MANCHESTER_THOMAS** | `1`→Low-to-High, `0`→High-to-Low | Many industrial buses |
+| `011` | **MANCHESTER_IEEE** | `1`→Low-to-High, `0`→High-to-Low (IEEE 802.3) | 10BASE-T Ethernet |
+| `100` | **MANCHESTER_THOMAS** | `1`→High-to-Low, `0`→Low-to-High | Many industrial buses |
 | `101` | **DIFF_MANCHESTER** | Transition at start of every bit; additional mid-bit transition encodes `0` | Token Ring (IEEE 802.5) |
 | `110` | **RZ** | Return-to-Zero (pulse in first half, zero in second half) | Clock recovery, optical |
 | `111` | Reserved | | |
@@ -390,6 +390,19 @@ MISO: [      STATUS_BYTE     ] [ READ_BYTE_0 ] [ READ_BYTE_1 ] ...
 | `0x13` | `CORE0_RX_FIFO` | 16-bit | RO | Pop word from Core 0 RX FIFO. |
 | `0x14` | `CORE1_TX_FIFO` | 16-bit | WO | Push word to Core 1 TX FIFO. |
 | `0x15` | `CORE1_RX_FIFO` | 16-bit | RO | Pop word from Core 1 RX FIFO. |
+| `0x16` | `CORE0_EXEC_CTRL` | 16-bit | R/W | Core 0 `wrap_target[4:0]`, `wrap_end[9:5]`, `jmp_pin[14:10]`, `sideset_oe_en[15]`. |
+| `0x17` | `CORE0_SHIFT_CTRL` | 16-bit | R/W | Core 0 `pull_thresh`, `push_thresh`, `autopull`, `autopush`, shift dirs, `sideset_en`. |
+| `0x18` | `CORE0_PIN_BASE` | 16-bit | R/W | Core 0 5-bit `out_base[4:0]`, `set_base[9:5]`, `in_base[14:10]` (24-pin index). |
+| `0x19` | `CORE0_PIN_SIDE` | 16-bit | R/W | Core 0 5-bit `ss_pin_a[4:0]`, `ss_pin_b[9:5]`, `ss_oe_pin[14:10]`. |
+| `0x1A` | `CORE0_PIN_WIDTH` | 8-bit | R/W | Core 0 `out_count[3:0]`, `set_count[7:4]`. |
+| `0x1B` | `CORE1_EXEC_CTRL` | 16-bit | R/W | Core 1 wrap bounds, `jmp_pin`, and `sideset_oe_en`. |
+| `0x1C` | `CORE1_SHIFT_CTRL` | 16-bit | R/W | Core 1 shift thresholds, autopull/autopush, shift directions, `sideset_en`. |
+| `0x1D` | `CORE1_PIN_BASE` | 16-bit | R/W | Core 1 `out_base`, `set_base`, `in_base`. |
+| `0x1E` | `CORE1_PIN_SIDE` | 16-bit | R/W | Core 1 `ss_pin_a`, `ss_pin_b`, `ss_oe_pin`. |
+| `0x1F` | `CORE1_PIN_WIDTH` | 8-bit | R/W | Core 1 `out_count`, `set_count`. |
+| `0x20` | `IRQ_FLAGS` | 8-bit | R/W1C | Inter-core IRQ sync flags `[7:0]` (write 1 to clear). |
+| `0x21` | `CORE0_CRC_VAL` | 16-bit | RO | Core 0 live U-PLSE CRC accumulator readback. |
+| `0x22` | `CORE1_CRC_VAL` | 16-bit | RO | Core 1 live U-PLSE CRC accumulator readback. |
 
 ---
 

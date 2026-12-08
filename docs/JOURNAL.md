@@ -15,8 +15,8 @@
 | **0** | Competition Analysis & Initial Concept | 2026-10-21 | **Completed** | Evaluated RP2040 trade-offs; conceived inline Line Shaper |
 | **1** | Conductor Update & 8×4 Alignment | 2026-11-09 | **Completed** | Upgraded to confirmed 8×4 tiles, aligned with template main branch |
 | **2** | Comprehensive Audit & U-PLSE Architectural Pivot | 2026-11-17 | **Completed** | Eliminated fatal traps; established 18-bit ISA v2.0 & U-PLSE spec |
-| **M0** | Assembler Toolchain & Cycle-Accurate Golden Sim | 2026-11-24 | In Progress | `pasm.py`, `sim_golden.py`, initial `.pasm` proof programs |
-| **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | Pending | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv` |
+| **M0** | Assembler Toolchain & Cycle-Accurate Golden Sim | 2026-11-24 | **Completed** | `pasm.py`, `sim_golden.py`, `uart_tx`/`spi_master`/`i2c_ctrl.pasm`, `test_golden.py` (13/13 pass) |
+| **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | In Progress | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv`, `pe_host_spi.sv` |
 | **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | Pending | `pe_plse.sv` with autonomous core-hold stall logic |
 | **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | Pending | UART, SPI, I2C, USB, CAN, Ethernet microcode & dual-core self-test |
 | **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | Pending | Mathematical SVA proofs (Z3), LibreLane physical design on `sg13g2` |
@@ -78,3 +78,20 @@
   - Authored `docs/IMPLEMENTATION_PLAN.md` with close-ended deliverables, exit criteria, and dependency graph.
   - Updated all Artifacts reference manuals (Master Plan, PDK, protocols, EDA guides, comparative analysis) to align 100% with U-PLSE v2.0.
   - Overhauled repository `README.md` with U-PLSE highlights, protocol configuration table, and updated directory tree.
+
+---
+
+### [2026-12-08] - Milestone 0 Complete: Two-Pass Assembler, Golden Model & Proof Programs
+- **Tasks Completed:**
+  - Implemented `assembler/pasm.py`: full two-pass assembler for 18-bit ISA v2.0 supporting all 8 opcodes (`JMP`, `WAIT`, `IN`, `OUT`, `PUSH/PULL`, `MOV`, `SET`, `IRQ`, plus `NOP` alias), independent `[17:15]` Side-Set and `[14:11]` Delay modifiers, `.define`, `.origin`, `.wrap_target`/`.wrap`, `.word`, expression evaluation, and annotated disassembly.
+  - Implemented `test/sim_golden.py`: bit-exact, cycle-accurate dual-core Python reference model including 16.8 fractional clock divider, U-PLSE multi-mode line coder (Direct, NRZI, NRZI_INV, IEEE 802.3 Manchester, Thomas Manchester, Diff Manchester, RZ), programmable bit-stuffer (`N=1..7`) with `plse_hold` stall, 16-bit configurable CRC/LFSR engine, 2–5 stage deglitch filter, registered 24-pin crossbar with open-drain/loopback modes, Host SPI slave state machine, and Hardcaml-style ASCII waveform renderer.
+  - Authored cycle-exact M0 proof microcode programs in `assembler/programs/`:
+    - `uart_tx.pasm`: 8N1 UART TX (8 ticks/bit; 115200 baud via `DIV_INT=52, DIV_FRAC=21`, 0.0025% error).
+    - `spi_master.pasm`: 12 Mbps SPI Mode 0 master (4 ticks/bit, 50% duty SCLK via Side-Set).
+    - `i2c_ctrl.pasm`: Open-drain I2C controller using Dynamic OE Side-Set (`SS_OE`) for ACK turnaround and `WAIT 1 PIN 1` for slave clock stretching.
+  - Built `test/test_golden.py`: 13 comprehensive tests covering ISA encodings, fractional divider precision, exhaustive USB `0xFF` stuffing, CAN identical-bit stuffing, Manchester edges, 200 random CRC payloads across CRC-5/15/16, Host SPI R/W + burst imem load, IRQ handshake, and ASCII waveform expect-tests for UART, SPI, and I2C.
+- **Architectural Clarifications Logged:**
+  - Extended Host SPI register map (`0x16`–`0x22`) for per-core execution/wrap bounds (`EXEC_CTRL`), autopull/autopush & shift directions (`SHIFT_CTRL`), 24-pin routing (`PIN_BASE`, `PIN_SIDE`, `PIN_WIDTH`), `IRQ_FLAGS` read/clear, and live `CRC_VAL` readback.
+  - Aligned `MANCHESTER_IEEE` (`011`) strictly to IEEE 802.3 (`1` = Low-to-High, `0` = High-to-Low) matching `stretch_protocol_ethernet_10m.md`, and `MANCHESTER_THOMAS` (`100`) to opposite polarity.
+- **Verification Results:**
+  - `python3 test/test_golden.py`: 13/13 passed (`OK` in 0.10s).
