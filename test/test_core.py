@@ -452,9 +452,9 @@ if HAS_COCOTB:
 
     async def start_cocotb_dut(dut) -> CocotbDutAdapter:
         try:
-            clock = Clock(dut.clk, 20.833, unit="ns")  # cocotb 2.x (48 MHz)
+            clock = Clock(dut.clk, 20.834, unit="ns")  # cocotb 2.x (~48 MHz, even ps for SimTime)
         except TypeError:
-            clock = Clock(dut.clk, 20.833, units="ns")  # cocotb 1.x fallback
+            clock = Clock(dut.clk, 20.834, units="ns")  # cocotb 1.x fallback
         cocotb.start_soon(clock.start())
         return CocotbDutAdapter(dut)
 

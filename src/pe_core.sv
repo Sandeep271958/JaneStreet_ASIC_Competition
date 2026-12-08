@@ -376,6 +376,8 @@ module pe_core #(
         logic [15:0] mov_val;
         logic        wait_bit_val;
         logic [5:0]  pin_idx_tmp;
+        logic        taken;
+        logic [2:0]  fidx;
         integer      k;
 
         fallthrough_pc = (pc_out == wrap_end) ? wrap_target : (pc_out + 5'd1);
@@ -422,6 +424,9 @@ module pe_core #(
         mov_val      = 16'd0;
         wait_bit_val = 1'b0;
         pin_idx_tmp  = 6'd0;
+        taken        = 1'b0;
+        fidx         = 3'd0;
+        k            = 0;
 
         if (core_clk_en) begin
             if (plse_hold) begin
@@ -459,7 +464,6 @@ module pe_core #(
                 // 2. Opcode decode & execution
                 case (inst_op)
                     3'b000: begin : op_jmp
-                        logic taken;
                         taken = 1'b0;
                         case (inst_opnd[7:5])
                             3'b000: taken = 1'b1;
@@ -678,7 +682,6 @@ module pe_core #(
                     end
 
                     3'b111: begin : op_irq
-                        logic [2:0] fidx;
                         fidx = inst_opnd[2:0];
                         if (inst_opnd[6]) begin
                             irq_clr_mask[fidx]  = 1'b1;
