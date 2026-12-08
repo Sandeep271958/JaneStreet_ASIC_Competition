@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -89,8 +90,10 @@ def build_verilator_shared_lib(
     # 3. Compile directly to shared library with zero intermediate .o/.gch bloat
     model_cpps = sorted(str(p) for p in BUILD_DIR.glob("Vtt_um_top*.cpp"))
     cov_srcs = [str(verilator_inc / "verilated_cov.cpp")] if coverage else []
+    cxx = shutil.which("clang++") or shutil.which("g++") or "c++"
+    extra_link_flags = ["-pthread", "-Wl,--no-as-needed", "-latomic"] if sys.platform.startswith("linux") else []
     link_cmd = [
-        "clang++",
+        cxx,
         "-shared",
         "-fPIC",
         "-O2",
@@ -112,6 +115,7 @@ def build_verilator_shared_lib(
         str(verilator_inc / "verilated_threads.cpp"),
         *cov_srcs,
         *model_cpps,
+        *extra_link_flags,
         "-o",
         str(lib_path),
     ]
