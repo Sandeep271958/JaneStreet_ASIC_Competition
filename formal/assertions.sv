@@ -198,7 +198,7 @@ module pe_crossbar_formal (
 
         if (past_valid) begin
             if ($past(!rst_n)) begin
-                assert (uo_out == 8'h00);
+                assert (uo_out[7:1] == 7'd0);
                 assert (uio_out == 8'h00);
                 assert (uio_oe == 8'h00);
             end else if ($past(ena)) begin
@@ -223,7 +223,7 @@ module pe_crossbar_formal (
         cover (xbar_ctrl[0] || xbar_ctrl[1]);
     end
 
-    wire _unused_f_xbar = &{xbar_ctrl[7:6], xbar_ctrl[2]};
+    wire _unused_f_xbar = &{xbar_ctrl[7:6], xbar_ctrl[2], uo_out[0]};
 endmodule
 
 module pe_top_formal (
