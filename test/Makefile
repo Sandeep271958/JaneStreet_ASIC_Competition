@@ -11,7 +11,7 @@ endif
 
 SRC_DIR ?= $(PWD)/../src
 PROJECT_SOURCES := \
-	tt_um_top.v \
+	tt_um_sandeep271958_uplse.v \
 	pe_fifo.sv \
 	pe_shifter.sv \
 	pe_core.sv \
@@ -42,14 +42,14 @@ else
 
 	ifneq ($(wildcard $(PWD)/gate_level_netlist.v),)
 		VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
-	else ifneq ($(wildcard $(PWD)/../runs/wokwi/final/nl/tt_um_top.nl.v),)
-		VERILOG_SOURCES += $(PWD)/../runs/wokwi/final/nl/tt_um_top.nl.v
+	else ifneq ($(wildcard $(PWD)/../runs/wokwi/final/nl/tt_um_sandeep271958_uplse.nl.v),)
+		VERILOG_SOURCES += $(PWD)/../runs/wokwi/final/nl/tt_um_sandeep271958_uplse.nl.v
 	else
-		VERILOG_SOURCES += $(PWD)/../runs/wokwi/final/pnl/tt_um_top.pnl.v
+		VERILOG_SOURCES += $(PWD)/../runs/wokwi/final/pnl/tt_um_sandeep271958_uplse.pnl.v
 	endif
 endif
 
-TOPLEVEL = tt_um_top
+TOPLEVEL = tt_um_sandeep271958_uplse
 MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols
 COCOTB_TEST_MODULES ?= $(MODULE)
 

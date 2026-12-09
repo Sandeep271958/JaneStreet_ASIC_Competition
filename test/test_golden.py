@@ -31,7 +31,7 @@ from sim_golden import (
 PROGRAMS_DIR = ROOT / "assembler" / "programs"
 
 
-def _run_host_spi_bytes(sim: ProtocolEmulatorGolden, tx_bytes: list[int], clks_per_half: int = 2) -> list[int]:
+def _run_host_spi_bytes(sim: ProtocolEmulatorGolden, tx_bytes: list[int], clks_per_half: int = 6) -> list[int]:
     """Drive a bit-banged SPI Mode 0 transaction into Host SPI (ui_in[0:2])."""
     rx_bytes = []
     # Assert CS_N = 0
@@ -142,7 +142,7 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
     """Verify fractional clock divider, U-PLSE modes, bit-stuffing, CRC, and Host SPI."""
 
     def test_fractional_clock_divider_115200_accuracy(self) -> None:
-        sim = ProtocolEmulatorGolden(clock_mhz=48.0)
+        sim = ProtocolEmulatorGolden(clock_mhz=60.0)
         prog = pasm.assemble("""
         .wrap_target
             SET PINS, 1 [3]
@@ -150,15 +150,15 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
         .wrap
         """)
         sim.load_assembled(prog, core_id=0)
-        # 115200 baud with 8 core ticks/bit -> DIV_INT=52, DIV_FRAC=21 (avg 52.08203125 clks/tick)
-        sim.write_reg(RegAddr.CORE0_DIV_INT, 52)
-        sim.write_reg(RegAddr.CORE0_DIV_FRAC, 21)
+        # 115200 baud with 8 core ticks/bit @ 60.0 MHz -> DIV_INT=65, DIV_FRAC=27 (avg 65.10546875 clks/tick)
+        sim.write_reg(RegAddr.CORE0_DIV_INT, 65)
+        sim.write_reg(RegAddr.CORE0_DIV_FRAC, 27)
         sim.enable_cores(core0=True)
 
-        # Measure 100 rising edges of UART_TX (1 edge every 8 core ticks = 416.656 sys clks)
+        # Measure 100 rising edges of UART_TX (1 edge every 8 core ticks = 520.844 sys clks)
         edges = []
         prev = sim.get_pin("UART_TX")
-        for cyc in range(50000):
+        for cyc in range(60000):
             sim.step()
             cur = sim.get_pin("UART_TX")
             if prev == 0 and cur == 1:
@@ -169,7 +169,7 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
 
         self.assertEqual(len(edges), 101)
         avg_period = (edges[-1] - edges[0]) / 100.0
-        ideal_period = 48_000_000 / 115_200  # 416.6667
+        ideal_period = 60_000_000 / 115_200  # 520.8333
         err_pct = abs(avg_period - ideal_period) / ideal_period * 100.0
         self.assertLess(err_pct, 0.01)
 

@@ -3,19 +3,19 @@ project:
   title:        "Dual-Core Cycle-Accurate Protocol Emulator ASIC"
   author:       "Mourya Sai Sandeep"
   discord:      ""
-  description:  "Dual-core reprogrammable protocol emulator ASIC with Universal Physical-Layer Shaper Engines (U-PLSE) for arbitrary wire protocols (UART, SPI, I2C, USB 1.5M, Ethernet 10M, CAN 2.0B, SWD)"
+  description:  "60 MHz dual-core reprogrammable protocol emulator ASIC with Universal Physical-Layer Shaper Engines (U-PLSE) for arbitrary wire protocols"
   language:     "Verilog"
-  clock_hz:     48000000
+  clock_hz:     60000000
 
-  # Confirmed final tile size for March 2027 CMOS5L shuttle
+  # Physical tile geometry: 8x4 tiles (~1724 x 711 um on ihp-sg13cmos5l)
   tiles: "8x4"
 
-  # Top-level module name matching Tiny Tapeout harness
-  top_module:  "tt_um_top"
+  # Top-level module name (unique handle-qualified identifier per Tiny Tapeout rules)
+  top_module:  "tt_um_sandeep271958_uplse"
 
   # Synthesizable RTL source files
   source_files:
-    - "tt_um_top.v"
+    - "tt_um_sandeep271958_uplse.v"
     - "pe_fifo.sv"
     - "pe_shifter.sv"
     - "pe_core.sv"
@@ -29,31 +29,31 @@ pinout:
   ui[0]: "HOST_CS_N"
   ui[1]: "HOST_SCLK"
   ui[2]: "HOST_MOSI"
-  ui[3]: "TRIGGER_IN"
-  ui[4]: "EXT_IN0"
-  ui[5]: "EXT_IN1"
-  ui[6]: "EXT_IN2"
-  ui[7]: "EXT_IN3"
+  ui[3]: "EXT_TRIG_IN"
+  ui[4]: "PROTO_IN[0]"
+  ui[5]: "PROTO_IN[1]"
+  ui[6]: "PROTO_IN[2]"
+  ui[7]: "PROTO_IN[3]"
 
   # Dedicated outputs
   uo[0]: "HOST_MISO"
   uo[1]: "STATUS_IRQ"
-  uo[2]: "UART_TX"
-  uo[3]: "SPI_MOSI"
-  uo[4]: "AUX_OUT0"
-  uo[5]: "AUX_OUT1"
-  uo[6]: "AUX_OUT2"
-  uo[7]: "AUX_OUT3"
+  uo[2]: "PROTO_OUT[0]"
+  uo[3]: "PROTO_OUT[1]"
+  uo[4]: "PROTO_OUT[2]"
+  uo[5]: "PROTO_OUT[3]"
+  uo[6]: "PROTO_OUT[4]"
+  uo[7]: "PROTO_OUT[5]"
 
   # Bidirectional I/O pins
-  uio[0]: "I2C_SDA"
-  uio[1]: "I2C_SCL"
-  uio[2]: "USB_DP"
-  uio[3]: "USB_DM"
-  uio[4]: "ETH_TXP"
-  uio[5]: "ETH_TXN"
-  uio[6]: "SWD_DIO"
-  uio[7]: "GPIO_GENERIC"
+  uio[0]: "PROTO_IO[0]"
+  uio[1]: "PROTO_IO[1]"
+  uio[2]: "PROTO_IO[2]"
+  uio[3]: "PROTO_IO[3]"
+  uio[4]: "PROTO_IO[4]"
+  uio[5]: "PROTO_IO[5]"
+  uio[6]: "PROTO_IO[6]"
+  uio[7]: "PROTO_IO[7]"
 
 # Do not change!
 yaml_version: 6

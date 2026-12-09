@@ -2,17 +2,17 @@
 
 /**
  * Top-Level Tiny Tapeout Module for Jane Street Protocol Emulator ASIC
- * Process: IHP 130nm CMOS5L (sg13g2)
+ * Process: IHP 130nm CMOS5L (ihp-sg13cmos5l)
  * Canvas:  8x4 Tiles (Confirmed Final for March 2027 CMOS5L Shuttle)
  */
-module tt_um_top (
+module tt_um_sandeep271958_uplse (
     input  wire [7:0] ui_in,    // Dedicated inputs
     output wire [7:0] uo_out,   // Dedicated outputs
     input  wire [7:0] uio_in,   // Bidirectional inputs
     output wire [7:0] uio_out,  // Bidirectional outputs
     output wire [7:0] uio_oe,   // Bidirectional output enables (1 = output, 0 = input)
     input  wire       ena,      // Tiny Tapeout enable signal (active high)
-    input  wire       clk,      // System clock (nominal 48 MHz)
+    input  wire       clk,      // System clock (nominal 60.0 MHz, RP2350 carrier)
     input  wire       rst_n     // System reset (active low)
 );
 
@@ -41,7 +41,7 @@ module tt_um_top (
     // -----------------------------------------------------------------------
     wire        core0_en, core1_en;
     wire        core0_sw_rst, core1_sw_rst;
-    wire        spi_miso_next;
+    wire        spi_miso_out;
 
     wire        c0_stalled, c1_stalled;
     wire        c0_tx_full, c0_tx_empty, c0_rx_full, c0_rx_empty;
@@ -81,7 +81,7 @@ module tt_um_top (
         .spi_cs_n                (ui_in[0]),
         .spi_sclk                (ui_in[1]),
         .spi_mosi                (ui_in[2]),
-        .spi_miso_next           (spi_miso_next),
+        .spi_miso_out            (spi_miso_out),
         .c0_stalled              (c0_stalled),
         .c1_stalled              (c1_stalled),
         .c0_tx_full              (c0_tx_full),
@@ -385,7 +385,7 @@ module tt_um_top (
         .ena              (ena),
         .xbar_ctrl        (xbar_ctrl),
         .irq_flags        (next_core_irq_flags),
-        .spi_miso_next    (spi_miso_next),
+        .spi_miso_out     (spi_miso_out),
         .ui_in            (ui_in),
         .uio_in           (uio_in),
         .c0_eff_mask      (c0_eff_reg_mask),

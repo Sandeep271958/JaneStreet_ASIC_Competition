@@ -3,9 +3,10 @@
 /**
  * Registered 24-Pin Crossbar, Loopback Mux, and Glitch-Free Pad Boundary.
  *
- * Registers uo_out[7:0], uio_out[7:0], and uio_oe[7:0] on posedge clk directly
- * from core/U-PLSE next-state outputs to guarantee zero combinational pad glitches
- * with zero extra pipeline cycle latency.
+ * Registers uo_out[7:1], uio_out[7:0], and uio_oe[7:0] on posedge clk directly
+ * from core/U-PLSE next-state outputs; uo_out[0] (HOST_MISO) bypasses this
+ * secondary register stage and is driven directly from pe_host_spi.miso_bit_reg
+ * to minimize round-trip read turnaround latency.
  */
 module pe_crossbar (
     input  wire        clk,
@@ -15,7 +16,7 @@ module pe_crossbar (
     // Control registers
     input  wire [7:0]  xbar_ctrl,   // [0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=OD_I2C, [5]=OD_CAN
     input  wire [7:0]  irq_flags,
-    input  wire        spi_miso_next,
+    input  wire        spi_miso_out,
 
     // External physical pad inputs
     input  wire [7:0]  ui_in,
@@ -43,7 +44,7 @@ module pe_crossbar (
     output wire [23:0] c1_pin_in_raw,
 
     // Registered Tiny Tapeout physical pad outputs
-    output logic [7:0] uo_out,
+    output wire [7:0]  uo_out,
     output logic [7:0] uio_out,
     output logic [7:0] uio_oe
 );
@@ -62,14 +63,14 @@ module pe_crossbar (
     wire [23:0] c1_oe_en = c1_next_oe_val & (c1_next_oe_mask | c1_next_out_mask);
     wire [23:0] comb_oe  = c0_oe_en | c1_oe_en;
 
-    logic [7:0] next_uo_out;
+    logic [7:1] next_uo_out_hi;
+    logic [7:1] uo_out_r;
     logic [7:0] next_uio_out;
     logic [7:0] next_uio_oe;
 
     always_comb begin : comb_pad_drivers
-        next_uo_out    = comb_val[15:8];
-        next_uo_out[1] = (irq_flags != 8'd0);
-        next_uo_out[0] = spi_miso_next;
+        next_uo_out_hi    = comb_val[15:9];
+        next_uo_out_hi[1] = (irq_flags != 8'd0);
 
         next_uio_out = comb_val[7:0];
         next_uio_oe  = comb_oe[7:0];
@@ -90,22 +91,24 @@ module pe_crossbar (
 
         // BYPASS_PADS suppresses protocol pad toggling during internal self-test
         if (xbar_ctrl[3]) begin
-            next_uio_oe       = 8'h00;
-            next_uo_out[7:2]  = 6'd0;
+            next_uio_oe         = 8'h00;
+            next_uo_out_hi[7:2] = 6'd0;
         end
     end
 
-    wire _unused_xbar = &{xbar_ctrl[7:6], xbar_ctrl[2], comb_val[23:16], comb_oe[23:8]};
+    wire _unused_xbar = &{xbar_ctrl[7:6], xbar_ctrl[2], comb_val[23:16], comb_val[8], comb_oe[23:8]};
+
+    assign uo_out = {uo_out_r, spi_miso_out};
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            uo_out  <= 8'h00;
-            uio_out <= 8'h00;
-            uio_oe  <= 8'h00;
+            uo_out_r <= 7'h00;
+            uio_out  <= 8'h00;
+            uio_oe   <= 8'h00;
         end else if (ena) begin
-            uo_out  <= next_uo_out;
-            uio_out <= next_uio_out;
-            uio_oe  <= next_uio_oe;
+            uo_out_r <= next_uo_out_hi;
+            uio_out  <= next_uio_out;
+            uio_oe   <= next_uio_oe;
         end
     end
 

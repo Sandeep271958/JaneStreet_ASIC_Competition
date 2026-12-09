@@ -30,7 +30,7 @@ RTL_SOURCES = [
     SRC_DIR / "pe_plse.sv",
     SRC_DIR / "pe_crossbar.sv",
     SRC_DIR / "pe_host_spi.sv",
-    SRC_DIR / "tt_um_top.v",
+    SRC_DIR / "tt_um_sandeep271958_uplse.v",
 ]
 
 
@@ -51,7 +51,7 @@ def build_verilator_shared_lib(
 ) -> Path:
     """Compile RTL + C++ bridge via Verilator into a Python-loadable shared library."""
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    lib_path = BUILD_DIR / "libtt_um_top.so"
+    lib_path = BUILD_DIR / "libtt_um_sandeep271958_uplse.so"
     bridge_src = TEST_DIR / "verilator_bridge.cpp"
 
     latest_src_mtime = max(p.stat().st_mtime for p in [*rtl_sources, bridge_src])
@@ -59,7 +59,7 @@ def build_verilator_shared_lib(
         return lib_path
 
     # Remove stale generated C++ / PCH / object artifacts so --output-split counts stay clean
-    for pattern in ("*.gch", "*.o", "*.a", "Vtt_um_top*"):
+    for pattern in ("*.gch", "*.o", "*.a", "Vtt_um_sandeep271958_uplse*", "Vtt_um_top*"):
         for old in BUILD_DIR.glob(pattern):
             old.unlink()
 
@@ -74,7 +74,7 @@ def build_verilator_shared_lib(
         "--x-assign",
         "unique",
         "--top-module",
-        "tt_um_top",
+        "tt_um_sandeep271958_uplse",
         "--Mdir",
         str(BUILD_DIR),
     ]
@@ -88,7 +88,7 @@ def build_verilator_shared_lib(
     verilator_inc = Path(vroot) / "include"
 
     # 3. Compile directly to shared library with zero intermediate .o/.gch bloat
-    model_cpps = sorted(str(p) for p in BUILD_DIR.glob("Vtt_um_top*.cpp"))
+    model_cpps = sorted(str(p) for p in BUILD_DIR.glob("Vtt_um_sandeep271958_uplse*.cpp"))
     cov_srcs = [str(verilator_inc / "verilated_cov.cpp")] if coverage else []
     cxx = shutil.which("clang++") or shutil.which("g++") or "c++"
     extra_link_flags = ["-pthread", "-Wl,--no-as-needed", "-latomic"] if sys.platform.startswith("linux") else []
@@ -235,7 +235,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    lib_path = BUILD_DIR / "libtt_um_top.so"
+    lib_path = BUILD_DIR / "libtt_um_sandeep271958_uplse.so"
     if not args.no_build:
         lib_path = build_verilator_shared_lib(force=args.rebuild, coverage=args.coverage)
 

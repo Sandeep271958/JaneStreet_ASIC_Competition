@@ -27,11 +27,11 @@ jobs:
 
       - name: Run Verilator strict lint & formal assertion lint
         run: |
-          verilator --lint-only -Wall -Wno-DECLFILENAME -Isrc --top-module tt_um_top \
-            src/tt_um_top.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
+          verilator --lint-only -Wall -Wno-DECLFILENAME -Isrc --top-module tt_um_sandeep271958_uplse \
+            src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
             src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv
-          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module tt_um_top \
-            src/tt_um_top.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module tt_um_sandeep271958_uplse \
+            src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
             src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv formal/assertions.sv
 
       - name: Run Native Verilator differential protocol suite

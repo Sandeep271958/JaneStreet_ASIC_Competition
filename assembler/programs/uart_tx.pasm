@@ -2,9 +2,9 @@
 ; UART 8N1 Transmitter (uart_tx.pasm)
 ;
 ; Timing: 8 core execution ticks per bit cell (LSB first).
-; Example at 48 MHz for 115200 baud:
-;   DIV_INT = 52, DIV_FRAC = 21  ->  52.08203125 sys_clks/tick * 8 = 416.656 clks/bit
-;   Actual baud = 115202.9 baud (0.0025% error)
+; Example at 60.0 MHz for 115200 baud:
+;   DIV_INT = 65, DIV_FRAC = 27  ->  65.10546875 sys_clks/tick * 8 = 520.844 clks/bit
+;   Actual baud = 115197.7 baud (-0.0020% error)
 ;
 ; Pin Config:
 ;   OUT_BASE = UART_TX (10), SET_BASE = UART_TX (10), OUT_SHIFTDIR = 1 (LSB-first)

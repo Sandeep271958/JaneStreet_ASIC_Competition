@@ -1,7 +1,7 @@
 """
-MicroPython Bring-Up & Interactive Test Harness for Tiny Tapeout Demo Board RP2040.
+MicroPython Bring-Up & Interactive Test Harness for Tiny Tapeout Demo Board RP2350.
 
-Usage on Tiny Tapeout Commander WebSerial / RP2040 REPL:
+Usage on Tiny Tapeout Commander WebSerial / RP2350 REPL:
   >>> import pico_harness as asic
   >>> asic.run_self_test()
   >>> asic.configure_uart_115200()
@@ -12,7 +12,7 @@ import time
 
 
 class ProtocolEmulatorHost:
-    """MicroPython SPI Host Controller for tt_um_top."""
+    """MicroPython SPI Host Controller for tt_um_sandeep271958_uplse."""
 
     REG_SYS_CTRL = 0x00
     REG_SYS_STATUS = 0x01
@@ -43,7 +43,7 @@ class ProtocolEmulatorHost:
     REG_IRQ_FLAGS = 0x20
     REG_CORE0_CRC_VAL = 0x21
 
-    def __init__(self, spi_id=0, cs_pin=17, sck_pin=18, mosi_pin=19, miso_pin=16, rst_pin=20, baud=12_000_000):
+    def __init__(self, spi_id=0, cs_pin=17, sck_pin=18, mosi_pin=19, miso_pin=16, rst_pin=20, baud=5_000_000):
         self.cs = Pin(cs_pin, Pin.OUT, value=1)
         self.rst_n = Pin(rst_pin, Pin.OUT, value=1)
         self.spi = SPI(
@@ -121,13 +121,13 @@ def run_self_test():
 
 
 def configure_uart_115200(text: str = "JaneStreet\r\n"):
-    """Load `uart_tx.pasm` at 115200 baud (DIV=52 + 21/256 @ 48 MHz) and transmit text."""
+    """Load `uart_tx.pasm` at 115200 baud (DIV=65 + 27/256 @ 60.0 MHz) and transmit text."""
     host = ProtocolEmulatorHost()
     uart_tx_words = [0x00601, 0x00480, 0x03600, 0x00627, 0x03301, 0x00044, 0x03601]
     host.write_reg8(host.REG_SYS_CTRL, 0x04)
     host.load_program(0, uart_tx_words)
-    host.write_reg16(host.REG_CORE0_DIV_INT, 52)
-    host.write_reg8(host.REG_CORE0_DIV_FRAC, 21)
+    host.write_reg16(host.REG_CORE0_DIV_INT, 65)
+    host.write_reg8(host.REG_CORE0_DIV_FRAC, 27)
     host.write_reg16(host.REG_CORE0_EXEC_CTRL, (6 << 5) | 1)
     host.write_reg8(host.REG_SYS_CTRL, 0x01)
     for ch in text:

@@ -1,10 +1,10 @@
 /**
  * @file pico_host.c
- * @brief Ultra-low-latency Raspberry Pi Pico (RP2040) Host SPI Driver
- *        for the Dual-Core U-PLSE Protocol Emulator ASIC (Tiny Tapeout sg13g2).
+ * @brief Ultra-low-latency Raspberry Pi Pico / RP2350 Host SPI Driver
+ *        for the Dual-Core U-PLSE Protocol Emulator ASIC (Tiny Tapeout ihp-sg13cmos5l).
  *
- * Compatible with both the onboard RP2040 on the official Tiny Tapeout Demo Board
- * and standalone RP2040 HIL wiring via Pico SDK (`hardware/spi.h`, `hardware/gpio.h`).
+ * Compatible with both the onboard RP2350 (60.0 MHz system clock) on the official
+ * Tiny Tapeout Demo Board and standalone RP2350/RP2040 HIL wiring via Pico SDK.
  */
 
 #include <stdint.h>
@@ -14,14 +14,14 @@
 #include "hardware/spi.h"
 #include "hardware/gpio.h"
 
-/* Default RP2040 SPI0 <-> Tiny Tapeout Harness Pinout */
+/* Default RP2350/RP2040 SPI0 <-> Tiny Tapeout Harness Pinout */
 #define ASIC_SPI_INST       spi0
 #define ASIC_PIN_CS_N       17  /* -> ui_in[0] (HOST_CS_N) */
 #define ASIC_PIN_SCLK       18  /* -> ui_in[1] (HOST_SCLK) */
 #define ASIC_PIN_MOSI       19  /* -> ui_in[2] (HOST_MOSI) */
 #define ASIC_PIN_MISO       16  /* <- uo_out[0] (HOST_MISO) */
 #define ASIC_PIN_RST_N      20  /* -> rst_n */
-#define ASIC_SPI_BAUD_HZ    (12 * 1000 * 1000) /* 12 MHz (f_clk/4) */
+#define ASIC_SPI_BAUD_HZ    (5 * 1000 * 1000) /* 5.0 MHz (<= f_clk/12 @ 60 MHz for 2-FF CDC) */
 
 /* Host SPI Command Opcodes (CMD[7:6]) */
 #define SPI_CMD_READ_REG    0x00u

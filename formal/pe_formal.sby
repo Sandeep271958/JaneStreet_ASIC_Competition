@@ -43,14 +43,14 @@ core_cover: read -formal -DFORMAL assertions.sv
 crossbar_bmc: read -formal -DFORMAL assertions.sv
 crossbar_cover: read -formal -DFORMAL assertions.sv
 
-top_bmc: read -formal -DFORMAL tt_um_top.v
+top_bmc: read -formal -DFORMAL tt_um_sandeep271958_uplse.v
 top_bmc: read -formal -DFORMAL pe_fifo.sv
 top_bmc: read -formal -DFORMAL pe_shifter.sv
 top_bmc: read -formal -DFORMAL pe_core.sv
 top_bmc: read -formal -DFORMAL pe_plse.sv
 top_bmc: read -formal -DFORMAL pe_crossbar.sv
 top_bmc: read -formal -DFORMAL pe_host_spi.sv
-top_bmc: prep -top tt_um_top
+top_bmc: prep -top tt_um_sandeep271958_uplse
 
 fifo_bmc: read -formal -DFORMAL pe_fifo.sv
 fifo_bmc: prep -top pe_fifo
@@ -77,7 +77,7 @@ crossbar_cover: read -formal -DFORMAL pe_crossbar.sv
 crossbar_cover: prep -top pe_crossbar
 
 [files]
-src/tt_um_top.v
+src/tt_um_sandeep271958_uplse.v
 src/pe_fifo.sv
 src/pe_shifter.sv
 src/pe_core.sv

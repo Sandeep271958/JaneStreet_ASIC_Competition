@@ -1,13 +1,13 @@
 # Jane Street Protocol Emulator ASIC Competition
 
-[![Process](https://img.shields.io/badge/Process-IHP%20130nm%20CMOS5L%20(sg13g2)-blue.svg)](https://github.com/IHP-GmbH/IHP-Open-PDK)
+[![Process](https://img.shields.io/badge/Process-IHP%20130nm%20CMOS5L%20(ihp--sg13cmos5l)-blue.svg)](https://github.com/IHP-GmbH/IHP-Open-PDK)
 [![Tiny Tapeout](https://img.shields.io/badge/Platform-Tiny%20Tapeout%20(8x4%20Tiles%20Final)-orange.svg)](https://tinytapeout.com)
-[![Target Frequency](https://img.shields.io/badge/Target%20Clock-48%20MHz-green.svg)](#)
+[![Target Frequency](https://img.shields.io/badge/Target%20Clock-60%20MHz-green.svg)](#)
 [![License](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](LICENSE)
 
-An open-source, cycle-accurate, general-purpose **Protocol Emulator ASIC** designed for the [Jane Street ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) ([Official FAQ](https://blog.janestreet.com/protocol-emulator-asic-competition/#faq)).
+An open-source, cycle-accurate, general-purpose **Protocol Emulator ASIC** (`tt_um_sandeep271958_uplse`) designed for the [Jane Street ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) ([Official FAQ](https://blog.janestreet.com/protocol-emulator-asic-competition/#faq)).
 
-Implemented in **IHP's 130nm CMOS5L (`sg13g2`)** process on the Tiny Tapeout platform (**8×4 tiles confirmed final** for March 2027). Built using the official [TinyTapeout/ttihp-verilog-template](https://github.com/TinyTapeout/ttihp-verilog-template) (`main` branch).
+Implemented in **IHP's 130nm CMOS5L (`ihp-sg13cmos5l`)** process on the Tiny Tapeout platform (**8×4 tiles confirmed final** for March 2027, targeting **60.0 MHz** matched to the RP2350 carrier `120 MHz / 2`). Built using the official [TinyTapeout/ttihp-verilog-template](https://github.com/TinyTapeout/ttihp-verilog-template) (`main` branch).
 
 ---
 
@@ -28,25 +28,26 @@ The central innovation of this architecture is the **U-PLSE** — a runtime-reco
 - **Programmable 16-Bit CRC/LFSR:** Runtime configurable polynomial, initial value, and bit-width ($5, 8, 15, 16$), covering USB CRC-5/16, CAN CRC-15, and CCITT CRC-16.
 - **2-Stage Digital Deglitch Filter:** Majority-voting filter suppressing glitches on input pins.
 
-### 3. Hardcaml-Grade Verification & Silicon Timing Closure
-- **Differential Co-Simulation:** Synthesizable RTL tested cycle-by-cycle against a bit-exact Python golden reference model (`test/sim_golden.py`).
+### 3. Verification, Physical Design Status & AI Disclosure
+- **Differential Co-Simulation:** Synthesizable RTL tested cycle-by-cycle against a bit-exact Python golden reference model (`test/sim_golden.py`) across Verilator and Cocotb in CI.
 - **Terminal ASCII Waveforms:** Self-documenting timing expect-tests printed directly in CI logs adhering to Jane Street's published testing methodology.
-- **Mathematical Formal Proofs:** SymbiYosys (`pe_formal.sby`) proving FIFO overflow/underflow immunity, U-PLSE bit-stuffing safety invariants, and PC reachability.
-- **Multi-Corner STA Sign-off:** Timing closed on LibreLane/OpenLane 2 across `slow_1p20v_125c` ($\ge +1.50\text{ ns}$ setup slack) and `fast_1p32v_m40c` ($\ge +0.25\text{ ns}$ hold slack).
+- **Bounded Formal Verification (`formal/pe_formal.sby`):** SymbiYosys + Bitwuzla (`bmc` + `cover`) running in GitHub Actions CI across FIFO, U-PLSE, core, crossbar, and top-level SVA monitors (unbounded `mode prove` k-induction planned in Sprint S3).
+- **Physical Design & Timing Closure Status:** Baseline CI run `48098694602` (`AREA 2`, `35,229` cells) measured `43.61 MHz` post-RCX slow corner (`92` setup / `50` max slew / `2` max cap / `0` hold) and timed out in `Magic.DRC`. Sprint S1 migrates to `60.0 MHz` (`16.667 ns`), `tt_um_sandeep271958_uplse`, 2-FF Host SPI CDC (`<= 5.0 MHz`), tuned OpenROAD/Yosys parameters (`AREA 0`, `MAX_FANOUT_CONSTRAINT=16`, `0.05 ns` hold margin), and KLayout DRC (`RUN_MAGIC_DRC: false`) ahead of Sprint S2 IHP `512×32` SRAM integration ([docs/TIMING_CLOSURE.md](docs/TIMING_CLOSURE.md)).
+- **AI Usage Disclosure:** AI coding and verification assistants were used for RTL exploration, testbench expansion, and LibreLane log forensics; all architectural and physical claims are audited directly against executed CI artifacts, Verilator/Cocotb differential co-simulation, SymbiYosys formal runs, and OpenROAD/KLayout reports ([docs/JOURNAL.md](docs/JOURNAL.md), [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)).
 
 ---
 
 ## 📊 Protocol Coverage & U-PLSE Configurations
 
-| Protocol | U-PLSE Line Mode | Stuffing ($N$, Polarity) | CRC Engine | Target Timing / Baud | Demonstrated Feature |
+| Protocol | U-PLSE Line Mode | Stuffing ($N$, Polarity) | CRC Engine | Target Timing / Baud @ 60 MHz | Demonstrated Feature |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **UART** | Direct NRZ | Disabled ($0$) | None | 9600 to 3 Mbaud | Full-duplex, fractional divider |
-| **SPI** | Direct NRZ | Disabled ($0$) | None | Up to 12 Mbps | Modes 0, 1, 2, 3 via Side-Set |
+| **UART** | Direct NRZ | Disabled ($0$) | None | 9600 to 3.75 Mbaud | Full-duplex, fractional divider |
+| **SPI** | Direct NRZ | Disabled ($0$) | None | Up to 15 Mbps (`<= 7.5 Mbps` ext w/ TT pad RT) | Modes 0, 1, 2, 3 via Side-Set |
 | **I2C** | Direct NRZ | Disabled ($0$) | None | 100k / 400k / 1M | Dynamic OE, clock stretching, deglitch |
-| **USB 1.5M** | NRZI | $N=6$, Ones-only | CRC-5 / CRC-16 | 1.5 Mbps (32 clk/bit) | Auto-stuffing, SE0 generation |
-| **10BASE-T** | Manchester IEEE | Disabled ($0$) | CRC-32 (SW) | 10 Mbps (4 clk/bit @ 40M) | Mid-bit transition, differential drive |
-| **CAN 2.0B** | Direct NRZ | $N=5$, Identical | CRC-15 (`0x4599`) | 500k / 1 Mbps | Multi-master arbitration, stuff hold |
-| **ARM SWD** | Direct NRZ | Disabled ($0$) | Parity | Up to 12 Mbps | Single-cycle OE turnaround |
+| **USB 1.5M** | NRZI | $N=6$, Ones-only | CRC-5 / CRC-16 | 1.5 Mbps (40 clk/bit) | Auto-stuffing, SE0 generation |
+| **10BASE-T** | Manchester IEEE | Disabled ($0$) | CRC-32 (SW) | 10 Mbps (6 clk/bit, exact integer) | Mid-bit transition, differential drive |
+| **CAN 2.0B** | Direct NRZ | $N=5$, Identical | CRC-15 (`0x4599`) | 500k / 1 Mbps (60 clk/bit) | Multi-master arbitration, stuff hold |
+| **ARM SWD** | Direct NRZ | Disabled ($0$) | Parity | Up to 7.5–15 Mbps | Single-cycle OE turnaround |
 | **Custom** | Reconfigurable | Reconfigurable | Reconfigurable | Any within bandwidth | Reprogrammable post-fabrication |
 
 ---
@@ -61,9 +62,9 @@ The central innovation of this architecture is the **U-PLSE** — a runtime-reco
 │   ├── ARCHITECTURE.md     # Microarchitecture specification (18-bit ISA v2.0, U-PLSE)
 │   ├── IMPLEMENTATION_PLAN.md # Milestone-gated 6-phase execution roadmap
 │   ├── JOURNAL.md          # Engineering progress log and design decision tracking
-│   └── TIMING_CLOSURE.md   # Multi-corner STA signoff reports and floorplanning notes
+│   └── TIMING_CLOSURE.md   # Physical design diagnostics, constraints, and STA targets
 ├── src/                    # Synthesizable SystemVerilog / Verilog RTL
-│   ├── tt_um_top.v         # Tiny Tapeout top-level harness wrapper
+│   ├── tt_um_sandeep271958_uplse.v # Tiny Tapeout top-level harness wrapper
 │   ├── pe_core.sv          # Micro-engine execution core (PC, decode, ALU, delay, side-set)
 │   ├── pe_shifter.sv       # OSR / ISR shift registers with autopull/autopush
 │   ├── pe_fifo.sv          # Synchronous 4-word FIFOs

@@ -2,8 +2,8 @@
 ; 10BASE-T Ethernet Manchester Transmitter (eth_tx.pasm)
 ;
 ; Timing: 1 core tick per Ethernet bit:
-;   At 40 MHz with DIV_INT=4 -> 4 sys_clks/bit = 100 ns/bit = 10.000 Mbps!
-;   U-PLSE automatically emits mid-bit IEEE 802.3 Manchester transition at cycle 2 (50 ns)
+;   At 60.0 MHz with DIV_INT=6 -> 6 sys_clks/bit (3 clks/half-bit) = 100 ns/bit = 10.000 Mbps!
+;   U-PLSE automatically emits mid-bit IEEE 802.3 Manchester transition at cycle 3 (50 ns)
 ;   and complementary differential pair on ETH_TXP (uio[4]) and ETH_TXN (uio[5]).
 ;
 ; U-PLSE Config:

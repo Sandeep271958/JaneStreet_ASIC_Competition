@@ -126,18 +126,23 @@ async def run_test_spi_modes_0_to_3(adapter: DutAdapter) -> None:
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (PIN_UNMAPPED << 10) | (13 << 5) | 12, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | 16, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, tx_b << 8, True, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
 
         mosi_cap = 0
         prev_sclk = cpol
         bit_idx = 7 if cpha == 0 else 8
         miso_bit = (exp_rx >> 7) & 1 if cpha == 0 else 0
+        seen_idle_csn = False
 
-        for _ in range(44):
-            uo, _, _ = await _step_both(adapter, golden, cyc, ui_in=0b001 | (miso_bit << 4))
+        def step_slave(uo: int, _uio_out: int, _uio_oe: int) -> None:
+            nonlocal mosi_cap, prev_sclk, bit_idx, miso_bit, seen_idle_csn
             sclk = (uo >> 4) & 1
             csn = (uo >> 5) & 1
             mosi = (uo >> 3) & 1
+            if not seen_idle_csn:
+                if csn == 1:
+                    seen_idle_csn = True
+                    prev_sclk = sclk
+                return
 
             sample_edge = (prev_sclk == cpol and sclk != cpol) if cpha == 0 else (prev_sclk != cpol and sclk == cpol)
             shift_edge = (prev_sclk != cpol and sclk == cpol) if cpha == 0 else (prev_sclk == cpol and sclk != cpol)
@@ -148,6 +153,21 @@ async def run_test_spi_modes_0_to_3(adapter: DutAdapter) -> None:
                     bit_idx -= 1
                     miso_bit = (exp_rx >> bit_idx) & 1 if 0 <= bit_idx <= 7 else 0
             prev_sclk = sclk
+
+        cyc = await _spi_write_reg(
+            adapter,
+            golden,
+            RegAddr.SYS_CTRL,
+            0x01,
+            False,
+            cyc,
+            proto_ui_in_fn=lambda: miso_bit << 4,
+            on_step=step_slave,
+        )
+
+        for _ in range(44):
+            uo, uio_out, uio_oe = await _step_both(adapter, golden, cyc, ui_in=0b001 | (miso_bit << 4))
+            step_slave(uo, uio_out, uio_oe)
             cyc += 1
 
         rx_got, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_RX_FIFO, True, cyc)

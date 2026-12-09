@@ -4,9 +4,9 @@ Tiny Tapeout Datasheet & Jane Street ASIC Competition Submission Write-Up
 
 # Dual-Core U-PLSE Protocol Emulator ASIC
 
-- **Top Module:** `tt_um_top`
-- **Target Technology:** IHP 130nm CMOS5L (`sg13g2`), Tiny Tapeout 8×4 Tiles
-- **Nominal System Clock:** 48.0 MHz (`20.833 ns`)
+- **Top Module:** `tt_um_sandeep271958_uplse`
+- **Target Technology:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`), Tiny Tapeout 8×4 Tiles
+- **Nominal System Clock:** **60.0 MHz** (`16.667 ns`, matched to RP2350 demo board `120 MHz / 2`)
 - **License:** Apache 2.0
 
 ---
@@ -21,7 +21,7 @@ Each of the two symmetric cores combines:
    - **32 × 18-bit synchronous instruction memory** implemented with a balanced 2-stage read mux (`gen_imem_mux1` -> `comb_imem_mux2`) and zero-overhead hardware `.wrap_target` / `.wrap` loops.
    - **8-opcode ISA v2.0** (`JMP`, `WAIT`, `IN`, `OUT`, `PUSH/PULL`, `MOV`, `SET`, `IRQ`) with concurrent **3-bit Dynamic OE Side-Set (`[17:15]`)** and **4-bit inline cycle delay (`[14:11]`)**.
    - **Single-cycle tristate turnaround (`SS_OE`)** enabling zero-bubble half-duplex protocols such as **I2C** and **ARM SWD**.
-   - **16.8 fixed-point fractional clock divider** supporting exact non-integer baud rates (e.g., 115200 baud from 48 MHz via `DIV_INT=52, DIV_FRAC=21`, ~0.0025% error).
+   - **16.8 fixed-point fractional clock divider** supporting exact non-integer baud rates (e.g., 115200 baud @ 60.0 MHz via `DIV_INT=65, DIV_FRAC=27`, ~0.0020% error).
    - **Dual 4-word × 16-bit FWFT FIFOs (`src/pe_fifo.sv`)** + bidirectional 16-bit OSR/ISR shifters (`src/pe_shifter.sv`) with configurable autopull/autopush thresholds (`1..16`).
 
 2. **Universal Physical-Layer Shaper Engine — U-PLSE (`src/pe_plse.sv`):**
@@ -40,7 +40,7 @@ Each of the two symmetric cores combines:
 
 ```text
 +-----------------------------------------------------------------------+
-|                       tt_um_top (IHP sg13g2, 8x4)                     |
+|              tt_um_sandeep271958_uplse (ihp-sg13cmos5l, 8x4)        |
 |                                                                       |
 |  +---------------------------+     +-------------------------------+  |
 |  |  pe_host_spi (0x00..0x22) |<--->| Shared Inter-Core IRQ Flags   |  |
@@ -88,7 +88,7 @@ ETH_TXP   __/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~\_/~
 ETH_TXN   ~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\_/~\_
 ```
 
-### UART 8N1 TX (`115200` baud Fractional Divider `DIV=52 + 21/256`, `'JS'`)
+### UART 8N1 TX (115200 baud @ 60 MHz `DIV=65 + 27/256`; Expect Waveform at `DIV_INT=1`, `'JS'`)
 ```text
 UART_TX   ~\_/\/\_/\/\/~\_/\/\/
 Notes:    ISJ=0x4A  PSS=0x53  P
@@ -131,7 +131,7 @@ MISO      _______/~~~\___/~~~~~~~\___/~~~\____________
 Verification is architected as a **three-layer closed-loop stack** comparing RTL (`src/`), Formal SVA monitors (`formal/`), Gate-Level Netlists (`gl_test`), and our cycle-accurate Golden Reference ISA/U-PLSE simulator (`test/sim_golden.py`):
 
 1. **Formal Verification (`SymbiYosys` / `Yosys` / `Bitwuzla` / `Verilator --assert`):**
-   - Five SystemVerilog Assertion (`ifdef FORMAL`) monitors (`pe_fifo_formal`, `pe_plse_formal`, `pe_core_formal`, `pe_crossbar_formal`, `pe_top_formal`) are instantiated directly across `src/pe_fifo.sv`, `src/pe_plse.sv`, `src/pe_core.sv`, `src/pe_crossbar.sv`, and `src/tt_um_top.v` (compatible with both Verilator `-DFORMAL --assert` and open-source Yosys `read -formal`).
+   - Five SystemVerilog Assertion (`ifdef FORMAL`) monitors (`pe_fifo_formal`, `pe_plse_formal`, `pe_core_formal`, `pe_crossbar_formal`, `pe_top_formal`) are instantiated directly across `src/pe_fifo.sv`, `src/pe_plse.sv`, `src/pe_core.sv`, `src/pe_crossbar.sv`, and `src/tt_um_sandeep271958_uplse.v` (compatible with both Verilator `-DFORMAL --assert` and open-source Yosys `read -formal`).
    - Nine SymbiYosys tasks in `formal/pe_formal.sby` prove bounded safety invariants (`bmc`) and reachability witnesses (`cover`) using `smtbmc bitwuzla`:
      - **FIFO Safety:** Non-overflow on full writes, non-underflow on empty reads, `0 <= count <= 4`, and synchronous `rst_n`/`sw_rst` pointer zeroing.
      - **U-PLSE Bit-Stuffing & Zero-Drop Hold:** Proven invariant that `stuff_cnt <= stuff_n` (`< stuff_n` for `N > 1` or `stuff_pol=0`) and `plse_hold` deterministically stalls `pe_core` whenever a stuffed/hold bit is in flight.
@@ -144,7 +144,7 @@ Verification is architected as a **three-layer closed-loop stack** comparing RTL
    - Post-layout Gate-Level Simulation (`GATES=yes SIM=icarus`) replays the same Cocotb protocol suite directly against the synthesized/routed IHP CMOS5L netlist (`gl_test`).
 
 3. **AI-Assisted Verification & Root-Cause Closure:**
-   - **Differential Divergence Triage:** Automated trace minimization isolated subtle cycle-boundary corner cases between Python golden semantics and Verilog evaluation — notably resolving shared `IRQ_FLAGS` Host W1C vs. dual-core `IRQ SET` priority in `tt_um_top.v` and eliminating a Yosys dynamic loop-index latch inference (`comb_execute.k`) in `pe_core.sv`.
+   - **Differential Divergence Triage:** Automated trace minimization isolated subtle cycle-boundary corner cases between Python golden semantics and Verilog evaluation — notably resolving shared `IRQ_FLAGS` Host W1C vs. dual-core `IRQ SET` priority in `tt_um_sandeep271958_uplse.v` and eliminating a Yosys dynamic loop-index latch inference (`comb_execute.k`) in `pe_core.sv`.
    - **Formal & Toolchain Synthesis Closure:** Converted SV2012 `bind ... (.*)` blocks into Yosys-native `` `ifdef FORMAL `` instances and refactored monolithic `depth 40` Z3 queries into compositional `bitwuzla` unit + SoC proofs so SymbiYosys completes in CI without solver timeout.
    - **Physical STA Feedback Loop:** Analyzed Post-CTS/Post-GRT OpenROAD logs to diagnose a `5,122`-buffer Post-CTS hold-margin over-insertion (`46.4%` util / Metal3 overflow), tuned `src/config.json` density (`48%`) and slow-corner setup repair margins (`1.8 ns`), and eliminated congestion detours.
 
@@ -172,17 +172,17 @@ python3 test/verilator_harness.py --rebuild --coverage --module \
 ### 2. CI / Full PDK Verification Flows (Configured for GitHub Actions)
 - **SymbiYosys Formal Proofs (`formal/pe_formal.sby`):** `sby -f formal/pe_formal.sby`
 - **Cocotb RTL Simulation (`test/Makefile`):** `make -C test SIM=verilator`
-- **LibreLane `ihp-sg13cmos5l` GDS & Multi-Corner STA (`.github/workflows/gds.yaml`):** Hardens `tt_um_top` across `8×4` tiles via `TinyTapeout/tt-gds-action@ttihp27a` (`pdk: ihp-sg13cmos5l`) with `src/config.json`.
-- **Gate-Level Simulation (`test/Makefile`):** `make -C test GATES=yes SIM=icarus` (automatically picks up `test/gate_level_netlist.v` in CI `gl_test` or local `runs/wokwi/final/nl/tt_um_top.nl.v`).
+- **LibreLane `ihp-sg13cmos5l` GDS & Multi-Corner STA (`.github/workflows/gds.yaml`):** Hardens `tt_um_sandeep271958_uplse` across `8×4` tiles via `TinyTapeout/tt-gds-action@ttihp27a` (`pdk: ihp-sg13cmos5l`) with `src/config.json` and `src/constraint.sdc`.
+- **Gate-Level Simulation (`test/Makefile`):** `make -C test GATES=yes SIM=icarus` (automatically picks up `test/gate_level_netlist.v` in CI `gl_test` or local `runs/wokwi/final/nl/tt_um_sandeep271958_uplse.nl.v`).
 
 ---
 
 ## External Hardware & Pinout
 
-The ASIC connects directly to a Tiny Tapeout carrier / **Raspberry Pi Pico (RP2040)** using the firmware and interactive shell in `pico/` (`pico/pico_host.c`, `pico/pico_harness.py`, `pico/pin_mapping.md`):
+The ASIC connects directly to a Tiny Tapeout carrier / **Raspberry Pi Pico 2 (RP2350)** at **`60.0 MHz`** (`120 MHz / 2`, Host SPI **2-FF CDC synchronized** up to **`5.0 MHz` (`f_clk / 12`)**) using `pico/` (`pico/pico_host.c`, `pico/pico_harness.py`, `pico/pin_mapping.md`). Protocol pins use a protocol-neutral assignment:
 
-- **Dedicated Inputs (`ui_in[7:0]`):** `[0]=HOST_CS_N`, `[1]=HOST_SCLK`, `[2]=HOST_MOSI`, `[3]=TRIGGER_IN`, `[7:4]=EXT_IN[3:0]`
-- **Dedicated Outputs (`uo_out[7:0]`):** `[0]=HOST_MISO`, `[1]=STATUS_IRQ`, `[2]=UART_TX`, `[3]=SPI_MOSI`, `[7:4]=AUX_OUT[3:0]`
-- **Bidirectional (`uio[7:0]`):** `[0]=I2C_SDA`, `[1]=I2C_SCL`, `[2]=USB_DP`, `[3]=USB_DM`, `[4]=ETH_TXP`, `[5]=ETH_TXN`, `[6]=SWD_DIO`, `[7]=GPIO_GENERIC`
+- **Dedicated Inputs (`ui_in[7:0]`):** `[0]=HOST_CS_N`, `[1]=HOST_SCLK`, `[2]=HOST_MOSI`, `[3]=EXT_TRIG_IN`, `[7:4]=PROTO_IN[3:0]`
+- **Dedicated Outputs (`uo_out[7:0]`):** `[0]=HOST_MISO`, `[1]=STATUS_IRQ`, `[7:2]=PROTO_OUT[5:0]`
+- **Bidirectional (`uio[7:0]`):** `[7:0]=PROTO_IO[7:0]`
 
-> **Verification Summary (Local vs. CI):** Locally, **13/13** golden unit tests, **20/20** Verilator cycle-exact differential co-simulation tests (**40,350+** randomized cycles + all protocol suites, **0** mismatches), Verilator `-Wall` & `-DFORMAL --assert` lint (**0** warnings), and merged Verilator coverage (**Line 90.7% (`342/377`)**, **Branch 93.8% (`364/388`)**) pass. SymbiYosys (`sby`), Cocotb (`make -C test SIM=verilator`), Docs (`tt_tool.py --check-docs`), LibreLane (`ihp-sg13cmos5l` GDS/DRC/LVS/STA), and post-layout GLS (`GATES=yes`) execute in GitHub Actions (`.github/workflows/`).
+> **Verification Summary (Honest Executed Scope):** Local regression runs **13/13** golden unit tests, **20/20** Verilator cycle-exact differential co-simulation tests (plus asymmetric jittered SPI CDC verification, **0** mismatches), and strict Verilator `-Wall` & `-DFORMAL --assert` lint (**0** warnings). SymbiYosys bounded proofs (`sby`), Cocotb (`make -C test SIM=verilator`), Docs check (`tt_tool.py --check-docs`), LibreLane (`ihp-sg13cmos5l` GDS/KLayout-DRC/LVS/STA), and post-layout GLS (`GATES=yes`) execute in GitHub Actions (`.github/workflows/`); see [docs/TIMING_CLOSURE.md](TIMING_CLOSURE.md) for observed baseline metrics and Sprint S1/S2 STA closure status.

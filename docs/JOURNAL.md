@@ -1,7 +1,7 @@
 # Project Journal & Progress Log
 
 **Project:** Custom Protocol Emulator ASIC (Jane Street ASIC Competition)  
-**Target:** IHP 130nm CMOS5L (`sg13g2`) via Tiny Tapeout (8×4 tiles confirmed final)  
+**Target:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`) via Tiny Tapeout (`8×4` tiles, `60.0 MHz`, `tt_um_sandeep271958_uplse`)  
 **Submission Deadline:** January 18, 2027  
 **Target Shuttle:** March 2027 Tiny Tapeout CMOS5L Shuttle  
 **Author:** Mourya Sai Sandeep (Silicon Engineer — Physical Design)  
@@ -216,3 +216,18 @@
   - Updated `src/config.json` to clean LibreLane `3.1.0.dev8` keys: `SYNTH_STRATEGY: "AREA 2"`, `MAX_FANOUT_CONSTRAINT: 8`, `PL_TARGET_DENSITY_PCT: 45`, `GRT_ADJUSTMENT: 0.25`, `PL_RESIZER_HOLD_SLACK_MARGIN: 0.20`, `GRT_RESIZER_HOLD_SLACK_MARGIN: 0.30`, `PL/GRT_RESIZER_SETUP_SLACK_MARGIN: 3.5`, `DESIGN_REPAIR_MAX_SLEW/CAP_PCT: 25`, `GRT_DESIGN_REPAIR_MAX_SLEW/CAP_PCT: 30`, `RUN_ANTENNA_REPAIR: true`, `GRT_ANTENNA_REPAIR_MARGIN: 20`, and `DRT_ANTENNA_REPAIR_MARGIN: 20`.
   - Added CI watchdog timers: `timeout-minutes: 150` (`gds`), `30` (`precheck`, `gl_test`, `viewer`) in `.github/workflows/gds.yaml`, and `timeout-minutes: 20` on `golden-and-verilator` / `cocotb-rtl` in `.github/workflows/test.yaml`.
   - Updated `docs/TIMING_CLOSURE.md`.
+
+---
+
+### [2026-12-09] - Sprint S1: `48098694602` GDS Timeout Forensics, Top Rename, 2-FF SPI CDC & 60 MHz Baseline
+- **Root Causes Diagnosed from Run `48098694602` (`cancelled` after `150m` at `18:21:44Z`, `test` run `48098694598` green):**
+  1. **`Magic.DRC` Hang (`>42m` -> `150m` Timeout):** `src/config.json` set `RUN_KLAYOUT_DRC: 0` without disabling `RUN_MAGIC_DRC`, causing Magic `drc(full)` (with `RLIMIT_NOFILE=65536` / `Tcl_Version<9`) to stall >42m on `112,914` total instances (`35,229` routed cells + `57,240` decaps + `20,445` fills).
+  2. **Buffer Explosion & `86m 51s` `DetailedRouting`:** `MAX_FANOUT_CONSTRAINT: 8` injected `3,026 buf_1` fanout buffers in `RepairDesignPostGPL`; `PL/GRT_RESIZER_HOLD_SLACK_MARGIN: 0.20/0.30` (on top of `0.25 ns` uncertainty) injected `5,905 sg13cmos5l_dlygate4sd3_1` hold buffers (`9,024` timing repair buffers total -> `24,210` DRT iter-0 violations, `86m 51s` DRT runtime, though `0` DRT and `0` antenna violations at completion).
+  3. **Post-RCX Setup & Slew Violations:** `STAPrePNR` slow corner cleared `71.81 MHz`, but extracted post-RCX `STAPostPNR` hit `43.6127 MHz nom_slow_1p08V_125C` (`92` setup, `50` max slew, `2` max cap, `0` hold) alongside `69.4503 MHz nom_typ_1p20V_25C` and `105.9708 MHz nom_fast_1p32V_m40C`. `IRDropReport` was `0.02%` (`VPWR`) / `0.01%` (`VGND`) with `100%` connectivity.
+  4. **Ignored SDC & Wrong Floorplan/PDN Keys:** `PNR_SDC_FILE`/`SIGNOFF_SDC_FILE` were unset (falling back to `base.sdc`), and non-LibreLane-3.1 keys (`IO_PIN_*`, `PDN_*`, `*_MARGIN_MULT`) were ignored.
+  5. **DEF Pin Coordinates Verified for v3.1 SRAM Plan:** `tt_block_8x4_pgvdd.def` places all 43 I/O pins on the north edge (`y = 709.64..710.64 µm`), leaving `y = 3.78 µm` clear for Sprint S2 `512×32` SRAM placement.
+- **Sprint S1 Changes Applied (`T1.2`–`T1.5`):**
+  - Renamed top module `tt_um_top` -> `tt_um_sandeep271958_uplse` (`src/tt_um_sandeep271958_uplse.v`, `info.yaml`, `test/`, `formal/`, `.github/workflows/`) and neutralized `info.yaml` `pinout:` labels (`EXT_TRIG_IN`, `PROTO_IN[3:0]`, `PROTO_OUT[5:0]`, `PROTO_IO[7:0]`).
+  - Added 2-FF CDC synchronizers (`cs_n_sync_q`, `sclk_sync_q`, `mosi_sync_q`) in `src/pe_host_spi.sv` (`<= 5.0 MHz`, `f_clk/12 @ 60 MHz`), wired `miso_bit_reg` directly to `uo_out[0]` bypassing `pe_crossbar`'s secondary flop, and updated `test/sim_golden.py`, `test/test_core.py` (adding asymmetric jittered SPI CDC check), `test/test_golden.py`, and `pico/` drivers to `60.0 MHz` / `5.0 MHz` SPI.
+  - Updated `src/config.json` & `src/constraint.sdc` (`16.667 ns`, `PNR_SDC_FILE`/`SIGNOFF_SDC_FILE`, `AREA 0`, `MAX_FANOUT_CONSTRAINT: 16`, `PL_TARGET_DENSITY_PCT: 52`, `0.05 ns` hold margin, `0.25 ns` setup margin, `DESIGN_REPAIR_BUFFER_OUTPUT_PORTS: true`, `RUN_MAGIC_DRC: false`, `RUN_KLAYOUT_DRC: true`) and set `gds` `timeout-minutes: 180`.
+  - Removed unexecuted STA/formal overclaims from `README.md`, harmonized `docs/TIMING_CLOSURE.md`, `docs/info.md`, `pico/`, and added explicit AI usage disclosure.

@@ -1,5 +1,5 @@
-// Lightweight C ABI bridge exposing Verilator's Vtt_um_top to Python ctypes.
-#include "Vtt_um_top.h"
+// Lightweight C ABI bridge exposing Verilator's Vtt_um_sandeep271958_uplse to Python ctypes.
+#include "Vtt_um_sandeep271958_uplse.h"
 #include "verilated.h"
 #if VM_COVERAGE
 #include "verilated_cov.h"
@@ -12,13 +12,13 @@ extern "C" {
 
 struct SimHandle {
     VerilatedContext* ctx;
-    Vtt_um_top* dut;
+    Vtt_um_sandeep271958_uplse* dut;
 };
 
 void* sim_create() {
     auto* h = new SimHandle();
     h->ctx = new VerilatedContext();
-    h->dut = new Vtt_um_top(h->ctx);
+    h->dut = new Vtt_um_sandeep271958_uplse(h->ctx);
     h->dut->clk = 0;
     h->dut->rst_n = 0;
     h->dut->ena = 1;

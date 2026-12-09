@@ -64,7 +64,7 @@ async def run_test_runtime_protocol_switching(adapter: DutAdapter) -> None:
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (PIN_UNMAPPED << 10) | (13 << 5) | 12, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | 16, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0x5500, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc, proto_ui_in=(1 << 4))
     for _ in range(50):
         await _step_both(adapter, golden, cyc, ui_in=0b001 | (1 << 4))
         cyc += 1

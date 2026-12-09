@@ -1118,9 +1118,9 @@ class CoreModel:
 # ---------------------------------------------------------------------------
 
 class ProtocolEmulatorGolden:
-    """Cycle-accurate golden reference model matching tt_um_top."""
+    """Cycle-accurate golden reference model matching tt_um_sandeep271958_uplse."""
 
-    def __init__(self, clock_mhz: float = 48.0):
+    def __init__(self, clock_mhz: float = 60.0):
         self.clock_mhz = clock_mhz
         self.cores = [CoreModel(core_id=0), CoreModel(core_id=1)]
         self.core_en = [False, False]
@@ -1136,7 +1136,10 @@ class ProtocolEmulatorGolden:
         self.uio_oe = 0
         self.cycle_count = 0
 
-        # Host SPI slave transaction state
+        # Host SPI slave transaction state (with 2-FF CDC synchronizers)
+        self._spi_cs_n_sync = [1, 1]
+        self._spi_sclk_sync = [0, 0]
+        self._spi_mosi_sync = [0, 0]
         self._spi_prev_cs_n = 1
         self._spi_prev_sclk = 0
         self._spi_bit_cnt = 0
@@ -1162,6 +1165,9 @@ class ProtocolEmulatorGolden:
         self.uio_out = 0
         self.uio_oe = 0
         self.cycle_count = 0
+        self._spi_cs_n_sync = [1, 1]
+        self._spi_sclk_sync = [0, 0]
+        self._spi_mosi_sync = [0, 0]
         self._spi_prev_cs_n = 1
         self._spi_prev_sclk = 0
         self._spi_bit_cnt = 0
@@ -1382,9 +1388,13 @@ class ProtocolEmulatorGolden:
         return self.read_reg(addr)
 
     def _step_host_spi(self, ui_in: int) -> None:
-        cs_n = (ui_in >> 0) & 1
-        sclk = (ui_in >> 1) & 1
-        mosi = (ui_in >> 2) & 1
+        raw_cs_n = (ui_in >> 0) & 1
+        raw_sclk = (ui_in >> 1) & 1
+        raw_mosi = (ui_in >> 2) & 1
+
+        cs_n = self._spi_cs_n_sync[1]
+        sclk = self._spi_sclk_sync[1]
+        mosi = self._spi_mosi_sync[1]
 
         if cs_n == 1:
             self._spi_bit_cnt = 0
@@ -1433,6 +1443,9 @@ class ProtocolEmulatorGolden:
 
         self._spi_prev_cs_n = cs_n
         self._spi_prev_sclk = sclk
+        self._spi_cs_n_sync = [raw_cs_n, self._spi_cs_n_sync[0]]
+        self._spi_sclk_sync = [raw_sclk, self._spi_sclk_sync[0]]
+        self._spi_mosi_sync = [raw_mosi, self._spi_mosi_sync[0]]
 
     def _handle_spi_payload_byte(self, byte_val: int) -> None:
         is_16b = self._spi_addr in (

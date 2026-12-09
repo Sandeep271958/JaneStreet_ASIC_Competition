@@ -3,7 +3,7 @@
 /**
  * Host SPI Slave Interface & Memory-Mapped Control Register File.
  *
- * SPI Mode 0 (sampled synchronously on sys_clk):
+ * SPI Mode 0 with 2-FF CDC synchronizers on all async inputs (max <= 5.0 MHz, f_clk/12 @ 60 MHz):
  *   Byte 0: [CMD[7:6] | ADDR[5:0]]
  *     CMD 00: Read register (little-endian)
  *     CMD 01: Write register (little-endian: 1 byte for 8b regs, 2 bytes for 16b regs)
@@ -15,11 +15,11 @@ module pe_host_spi (
     input  wire        rst_n,
     input  wire        ena,
 
-    // Physical SPI wires
+    // Physical SPI wires (asynchronous pad inputs; spi_miso_out is FF-registered directly)
     input  wire        spi_cs_n,
     input  wire        spi_sclk,
     input  wire        spi_mosi,
-    output wire        spi_miso_next,
+    output wire        spi_miso_out,
 
     // Live system status & readback inputs
     input  wire        c0_stalled,
@@ -204,7 +204,10 @@ module pe_host_spi (
         endcase
     endfunction
 
-    // SPI shift/state registers
+    // SPI shift/state registers + 2-FF CDC synchronizers
+    logic [1:0]  cs_n_sync_q;
+    logic [1:0]  sclk_sync_q;
+    logic [1:0]  mosi_sync_q;
     logic        prev_cs_n;
     logic        prev_sclk;
     logic [2:0]  bit_cnt;
@@ -219,8 +222,12 @@ module pe_host_spi (
     logic [15:0] word_buf;
     logic        miso_bit_reg;
 
-    wire rising_sclk  = !prev_sclk && spi_sclk;
-    wire falling_sclk = prev_sclk && !spi_sclk;
+    wire cs_n_s = cs_n_sync_q[1];
+    wire sclk_s = sclk_sync_q[1];
+    wire mosi_s = mosi_sync_q[1];
+
+    wire rising_sclk  = !prev_sclk && sclk_s;
+    wire falling_sclk = prev_sclk && !sclk_s;
 
     // Next-state combinational signals for SPI shift & reg write pulses
     logic        next_miso_bit;
@@ -257,10 +264,10 @@ module pe_host_spi (
         core1_sw_rst            = 1'b0;
         irq_host_clr_mask       = 8'h00;
 
-        mosi_next_byte = {mosi_shift[6:0], spi_mosi};
+        mosi_next_byte = {mosi_shift[6:0], mosi_s};
         tmp_miso       = miso_shift;
 
-        if (spi_cs_n) begin
+        if (cs_n_s) begin
             next_miso_bit = 1'b0;
         end else begin
             if (prev_cs_n) begin
@@ -338,11 +345,15 @@ module pe_host_spi (
         end
     end
 
-    assign spi_miso_next = next_miso_bit;
+    // Registered MISO output drives uo_out[0] directly (bypasses secondary crossbar flop)
+    assign spi_miso_out = miso_bit_reg;
     wire _unused_spi_msb = mosi_shift[7];
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
+            cs_n_sync_q <= 2'b11;
+            sclk_sync_q <= 2'b00;
+            mosi_sync_q <= 2'b00;
             prev_cs_n   <= 1'b1;
             prev_sclk   <= 1'b0;
             bit_cnt     <= 3'd0;
@@ -392,8 +403,11 @@ module pe_host_spi (
             c1_pin_side   <= 16'h03FF;
             c1_pin_width  <= 8'h11;
         end else if (ena) begin
-            prev_cs_n               <= spi_cs_n;
-            prev_sclk               <= spi_sclk;
+            cs_n_sync_q             <= {cs_n_sync_q[0], spi_cs_n};
+            sclk_sync_q             <= {sclk_sync_q[0], spi_sclk};
+            mosi_sync_q             <= {mosi_sync_q[0], spi_mosi};
+            prev_cs_n               <= cs_n_s;
+            prev_sclk               <= sclk_s;
             miso_bit_reg            <= next_miso_bit;
             miso_shift              <= next_miso_shift;
             c0_plse_line_wr_pulse   <= 1'b0;
@@ -403,7 +417,7 @@ module pe_host_spi (
             c0_plse_crc_reset_pulse <= 1'b0;
             c1_plse_crc_reset_pulse <= 1'b0;
 
-            if (spi_cs_n) begin
+            if (cs_n_s) begin
                 bit_cnt     <= 3'd0;
                 header_done <= 1'b0;
                 byte_parity <= 1'b0;
@@ -417,7 +431,7 @@ module pe_host_spi (
                     imem_phase  <= 2'd0;
                 end else if (rising_sclk) begin
                     logic [7:0] mosi_byte;
-                    mosi_byte  = {mosi_shift[6:0], spi_mosi};
+                    mosi_byte  = {mosi_shift[6:0], mosi_s};
                     mosi_shift <= mosi_byte;
 
                     if (bit_cnt == 3'd7) begin

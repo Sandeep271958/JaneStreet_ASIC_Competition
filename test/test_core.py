@@ -3,7 +3,7 @@
 Milestone 1 Differential Co-Simulation Testbench (Cocotb + Native Verilator).
 
 Verifies bit-exact, cycle-by-cycle equivalence between synthesizable RTL
-(`tt_um_top`) and `sim_golden.ProtocolEmulatorGolden` across:
+(`tt_um_sandeep271958_uplse`) and `sim_golden.ProtocolEmulatorGolden` across:
   1. Host SPI slave register read/write and burst 32x18 imem loading.
   2. UART 8N1 TX with 16.8 fractional clock divider (`uart_tx.pasm`).
   3. SPI Mode 0 Master (`spi_master.pasm`) full-duplex via Side-Set.
@@ -19,7 +19,7 @@ import os
 import random
 import sys
 from pathlib import Path
-from typing import List, Protocol
+from typing import Callable, List, Optional, Protocol
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "assembler"))
@@ -122,39 +122,82 @@ async def _spi_transfer_both(
     tx_bytes: List[int],
     cycle_start: int,
     uio_in: int = 0,
+    clks_per_half: int = 6,
+    jitter_seq: tuple[int, ...] = (),
+    proto_ui_in: int = 0,
+    proto_ui_in_fn: Optional[Callable[[], int]] = None,
+    on_step: Optional[Callable[[int, int, int], None]] = None,
 ) -> tuple[List[int], int]:
-    """Execute SPI Mode 0 transaction synchronously on both RTL and golden model."""
+    """Execute SPI Mode 0 transaction at <= f_clk/12 (default 5.0 MHz @ 60 MHz) across 2-FF CDC."""
     rx_bytes: List[int] = []
     cyc = cycle_start
+    j_idx = 0
 
-    # Pull CS_N low
-    await _step_both(adapter, golden, cyc, ui_in=0b000, uio_in=uio_in)
-    cyc += 1
+    def next_half() -> int:
+        nonlocal j_idx
+        if jitter_seq:
+            val = jitter_seq[j_idx % len(jitter_seq)]
+            j_idx += 1
+            return val
+        return clks_per_half
+
+    async def step_spi(spi_bits: int) -> int:
+        nonlocal cyc
+        extra = proto_ui_in_fn() if proto_ui_in_fn is not None else proto_ui_in
+        ui_val = (spi_bits & 0x07) | (extra & 0xF8)
+        uo_val, uio_out_val, uio_oe_val = await _step_both(adapter, golden, cyc, ui_in=ui_val, uio_in=uio_in)
+        if on_step is not None:
+            on_step(uo_val, uio_out_val, uio_oe_val)
+        cyc += 1
+        return uo_val
+
+    # Pull CS_N low cleanly before first rising edge
+    for _ in range(next_half()):
+        await step_spi(0b000)
 
     for b in tx_bytes:
         rx_b = 0
         for bit_idx in range(7, -1, -1):
             mosi = (b >> bit_idx) & 1
-            # SCLK=0, drive MOSI
-            uo, _, _ = await _step_both(adapter, golden, cyc, ui_in=(mosi << 2), uio_in=uio_in)
-            cyc += 1
+            uo = 0
+            # SCLK=0, drive MOSI and let 2-FF CDC + MISO settle before rising edge
+            for _ in range(next_half()):
+                uo = await step_spi(mosi << 2)
             rx_b = (rx_b << 1) | (uo & 1)
-            # SCLK=1
-            await _step_both(adapter, golden, cyc, ui_in=(mosi << 2) | 0b010, uio_in=uio_in)
-            cyc += 1
+            # SCLK=1, slave samples MOSI cleanly after 2-FF sync
+            for _ in range(next_half()):
+                await step_spi((mosi << 2) | 0b010)
         rx_bytes.append(rx_b)
 
-    # SCLK=0, deassert CS_N=1
-    await _step_both(adapter, golden, cyc, ui_in=0b001, uio_in=uio_in)
-    cyc += 1
+    # SCLK=0, deassert CS_N=1 for >= 1 half-period so synchronizer settles to idle
+    for _ in range(next_half()):
+        await step_spi(0b001)
     return rx_bytes, cyc
 
 
-async def _spi_write_reg(adapter: DutAdapter, golden: ProtocolEmulatorGolden, addr: int, val: int, is_16b: bool, cyc: int) -> int:
+async def _spi_write_reg(
+    adapter: DutAdapter,
+    golden: ProtocolEmulatorGolden,
+    addr: int,
+    val: int,
+    is_16b: bool,
+    cyc: int,
+    proto_ui_in: int = 0,
+    proto_ui_in_fn: Optional[Callable[[], int]] = None,
+    on_step: Optional[Callable[[int, int, int], None]] = None,
+) -> int:
     payload = [(0b01 << 6) | (addr & 0x3F), val & 0xFF]
     if is_16b:
         payload.append((val >> 8) & 0xFF)
-    _, cyc = await _spi_transfer_both(adapter, golden, payload, cyc)
+    _, cyc = await _spi_transfer_both(
+        adapter,
+        golden,
+        payload,
+        cyc,
+        proto_ui_in=proto_ui_in,
+        proto_ui_in_fn=proto_ui_in_fn,
+        on_step=on_step,
+    )
     return cyc
 
 
@@ -205,6 +248,17 @@ async def run_test_host_spi_and_registers(adapter: DutAdapter) -> None:
     cyc = await _spi_load_program(adapter, golden, words1, core_id=1, origin=0, cyc=cyc)
     assert golden.cores[0].imem[:4] == words0
     assert golden.cores[1].imem[:4] == words1
+
+    # Verify 2-FF CDC stability under asymmetric jittered SPI clocks (~4.3-6.0 MHz @ 60 MHz)
+    jitter = (5, 7, 6, 5, 6, 7)
+    _, cyc = await _spi_transfer_both(
+        adapter, golden, [(0b01 << 6) | RegAddr.CORE1_DIV_INT, 0x34, 0x12], cyc, jitter_seq=jitter
+    )
+    rx_jit, cyc = await _spi_transfer_both(
+        adapter, golden, [(0b00 << 6) | RegAddr.CORE1_DIV_INT, 0x00, 0x00], cyc, jitter_seq=jitter
+    )
+    rb_jit = rx_jit[1] | (rx_jit[2] << 8)
+    assert rb_jit == 0x1234, f"Expected jittered CDC readback 0x1234, got 0x{rb_jit:04X}"
 
 
 async def run_test_uart_tx_differential(adapter: DutAdapter) -> None:
@@ -452,9 +506,9 @@ if HAS_COCOTB:
 
     async def start_cocotb_dut(dut) -> CocotbDutAdapter:
         try:
-            clock = Clock(dut.clk, 20.834, unit="ns")  # cocotb 2.x (~48 MHz, even ps for SimTime)
+            clock = Clock(dut.clk, 16.666, unit="ns")  # cocotb 2.x (~60.0 MHz, even ps for SimTime)
         except TypeError:
-            clock = Clock(dut.clk, 20.834, units="ns")  # cocotb 1.x fallback
+            clock = Clock(dut.clk, 16.666, units="ns")  # cocotb 1.x fallback
         cocotb.start_soon(clock.start())
         await FallingEdge(dut.clk)
         return CocotbDutAdapter(dut)

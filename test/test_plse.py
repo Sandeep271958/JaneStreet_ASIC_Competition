@@ -391,16 +391,27 @@ async def run_test_can_and_eth_tx_differential(adapter: DutAdapter) -> None:
     # 2. 10BASE-T Ethernet Manchester TX
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
     cyc = await _spi_load_program(adapter, golden, eth_prog.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 4, True, cyc)  # 4 sys_clks/bit @ 40MHz = 10 Mbps
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 4, True, cyc)  # 4 sys_clks/bit (synthetic 4-clk/bit test; 60 MHz uses DIV_INT=6)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (eth_prog.wrap_end << 5) | eth_prog.wrap_target, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 4, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x21, False, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16, True, cyc)  # LSB-first, autopull
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, 0x83, False, cyc)  # MANCHESTER_IEEE + DIFF_OUT
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xD555, True, cyc)  # Preamble byte + SFD 0xD5
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
-
     eth_p, eth_n = [], []
+    cyc = await _spi_write_reg(
+        adapter,
+        golden,
+        RegAddr.SYS_CTRL,
+        0x01,
+        False,
+        cyc,
+        on_step=lambda _uo, uio_out, _uio_oe: (
+            eth_p.append((uio_out >> 4) & 1),
+            eth_n.append((uio_out >> 5) & 1),
+        ),
+    )
+
     for _ in range(72):
         _, uio_out, _ = await _step_both(adapter, golden, cyc, ui_in=0b001)
         eth_p.append((uio_out >> 4) & 1)

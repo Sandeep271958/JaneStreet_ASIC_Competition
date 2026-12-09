@@ -7,7 +7,7 @@
 ;   Hardware appends bitwise-inverted CRC-16 via `MOV OSR, ~CRC`
 ;   EOP: 2 bit-times SE0 (D+=0, D-=0), followed by 1 bit-time J-state (D+=0, D-=1)
 ;
-; Timing: 4 core ticks per USB bit (DIV_INT = 8 at 48 MHz -> 32 sys_clks/bit = 1.5 Mbps)
+; Timing: 4 core ticks per USB bit (DIV_INT = 10 at 60.0 MHz -> 40 sys_clks/bit = 1.500 Mbps)
 ; U-PLSE Config:
 ;   PLSE_LINE = 0xB1 (DIFF_OUT=1, STUFF_N=6, STUFF_POL=0, LINE_MODE=NRZI)
 ;   PLSE_POLY = 0x8005, PLSE_INIT = 0xFFFF, PLSE_CTRL = 0x20 (reflect=1, width=16)

@@ -1,7 +1,7 @@
 ; ==============================================================================
 ; CAN 2.0B Frame Transmitter (can_tx.pasm)
 ;
-; Frame format (MSB-first, 4 core ticks per CAN bit; DIV_INT=12 @ 48 MHz = 1 Mbps):
+; Frame format (MSB-first, 4 core ticks per CAN bit; DIV_INT=15 @ 60.0 MHz = 1.000 Mbps):
 ;   TX FIFO Word 0: SOF(0) + 11-bit ID + RTR + IDE + r0 + DLC[3] (16 bits)
 ;   TX FIFO Word 1: DLC[2:0] + 13 payload bits (16 bits)
 ;   Hardware appends 15-bit CRC-15 (0x4599) via `MOV OSR, CRC`, bit-stuffed by U-PLSE

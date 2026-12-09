@@ -2,7 +2,7 @@
 ; USB Low-Speed Differential Receiver (usb_ls_rx.pasm)
 ;
 ; Locks onto J->K SYNC edge, aligns to bit center, and captures 2-bit {D-, D+}
-; differential symbols at 4 core ticks/bit (DIV_INT=8 @ 48 MHz = 1.5 Mbps):
+; differential symbols at 4 core ticks/bit (DIV_INT=10 @ 60.0 MHz = 40 clks/bit = 1.500 Mbps):
 ;   2'b10 = J-state, 2'b01 = K-state, 2'b00 = SE0 (EOP)
 ;
 ; Pin Config:
