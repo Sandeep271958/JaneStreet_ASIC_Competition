@@ -23,7 +23,7 @@ ifneq ($(GATES),yes)
 		COMPILE_ARGS += -g2012
 	endif
 	ifeq ($(SIM),verilator)
-		EXTRA_ARGS += --Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-STMTDLY -DFUNCTIONAL -DSIM --x-initial unique --x-assign unique
+		EXTRA_ARGS += --no-timing --Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-STMTDLY -DFUNCTIONAL -DSIM --x-initial unique --x-assign unique
 	endif
 else
 	# Gate-Level Simulation (GLS) — compatible with Tiny Tapeout tt-gds-action/gl_test

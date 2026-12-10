@@ -29,7 +29,7 @@ jobs:
         run: |
           verilator --lint-only -Wall -Wno-DECLFILENAME \
             src/tt_um_sandeep271958_uplse.v src/sram_bb.v
-          verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -DFUNCTIONAL -DSIM \
+          verilator --lint-only --no-timing -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-STMTDLY -DFUNCTIONAL -DSIM \
             test/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
             test/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v \
             src/tt_um_sandeep271958_uplse.v
