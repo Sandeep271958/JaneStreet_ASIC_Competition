@@ -105,4 +105,19 @@
   2. **`gl_test` (failed in `28s`):** `TinyTapeout/tt-gds-action/gl_test@ttihp27a` runs `make clean` (without `GATES=yes`) in an environment installing only `iverilog` (not `verilator`), whereas `test/Makefile` defaulted `SIM ?= verilator` when `GATES` was unset (`Makefile.verilator:21: *** Unable to locate command 'verilator'`). Changed `test/Makefile` default to `SIM ?= icarus` unconditionally (matching `ttihp-verilog-template`; `test.yaml` passes `SIM=verilator`), raised `gl_test` `timeout-minutes` to `90`, and verified all `2,630` synthesized `sg13cmos5l_dfrbpq_*` flip-flops clear `X` within `2` synchronous `!rst_n` cycles.
   3. **`viewer` (failed in `13s`):** `actions/deploy-pages@v5` returned HTTP `404` because the repository is currently private (`has_pages: false`). Gated `viewer` in `.github/workflows/gds.yaml` with `if: ${{ github.event.repository.has_pages }}` so CI stays green while private and auto-deploys once Pages is enabled.
 
+### 6.4 Run `48544934574` (`c920d92`, Dec 10) Full Green CI Signoff (GDS + Precheck + GLS + RTL + Docs)
+
+- **All Active CI Workflows Passed Cleanly on `c920d92`:**
+  - **`test` (`48544934424`):** `formal-symbiyosys` (**9/9** `PASS`, `bitwuzla`), `golden-and-verilator` (**20/20** `PASS`), `cocotb-rtl` (**20/20** `PASS`, `0` skips).
+  - **`docs` (`48544934522`):** **PASS**.
+  - **`gds` (`48544934574`):** `gds` (`95m 40s`), `precheck` (`71m 22s`), and `gl_test` (`3m 50s`) all **PASS** (`viewer` cleanly `skipped` while private).
+- **Observed Post-RCX Multi-Corner Signoff Metrics (`tt_submission/stats/metrics.csv`):**
+  - **`nom_slow_1p08V_125C`:** **`Fmax = 65.12 MHz`** (`Setup WS = +1.3103 ns`, `Hold WS = +0.2162 ns`, `0` setup/hold/slew/cap viols).
+  - **`nom_typ_1p20V_25C`:** **`Fmax = 103.85 MHz`** (`Setup WS = +5.8885 ns`, `Hold WS = +0.1948 ns`, `0` viols).
+  - **`nom_fast_1p32V_m40C`:** **`Fmax = 156.88 MHz`** (`Setup WS = +8.4700 ns`, `Hold WS = +0.1047 ns`, `0` viols).
+  - **Area, Routing & Power:** `27,513` stdcells (`30.98%` utilization across `1718.40 × 703.08 µm` core), `0` hold buffers, `65` setup buffers (`44-openroad-resizertimingpostgrt`), `total wirelength = 1,989,476 µm` (`Metal2 45.08%`, `Metal3 57.09%`, `Metal4 0.98%`, `0` GRT/DRT overflow), `total power = 13.27 mW`, `0` KLayout DRC, `0` Netgen LVS (`Circuits match uniquely`), `0` Antenna (`78` cells / `65` diodes), `0` Magic illegal overlaps, `100%` PG connectivity (`VPWR`/`VGND`: `35` `Metal4` stripes each, `2.1 µm` wide, `y = 3.56..707.08 µm`, `0` `TopMetal1`, `0.03%` / `0.382 mV` worst IR drop; note `13` cells exceed the library `8`-fanout soft guideline due to `MAX_FANOUT_CONSTRAINT: 16` with `0` slew/cap/timing impact).
+- **Downstream Validation Results:**
+  - **`precheck` (`10/10` ✅):** `KLayout pin label`, `KLayout SG13CMOS5L DRC` (`68m 29s`, `0` violations in `drc_sg13cmos5l.xml`), `zero_area`, `Checks` (zero `TopMetal1`), `Pin check` (`43` IO + `Metal4` PG), `Boundary`, `Layer`, `Cell name`, `Analog pin`, `Verilog syntax`.
+  - **`gl_test` (`TESTS=20 PASS=20 FAIL=0 SKIP=0`):** Executed `4.53 ms` (`~272k` cycles) across the structural post-layout netlist in `166.77s` with Icarus Verilog 13.0.
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).

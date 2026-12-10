@@ -19,8 +19,8 @@
 | **M1** | Core Micro-Engine RTL & Differential Testbench | 2026-12-03 | **Completed** | `pe_core.sv`, `pe_shifter.sv`, `pe_fifo.sv`, `pe_crossbar.sv`, `pe_host_spi.sv`, `tt_um_top.v` (40k+ Verilator diff cycles pass) |
 | **M2** | U-PLSE RTL (Line Coder, Bit-Stuffer, CRC LFSR) | 2026-12-12 | **Completed** | `pe_plse.sv`, `usb_ls_tx`/`can_tx`/`eth_tx.pasm`, `test_plse.py` (10/10 Verilator diff pass) |
 | **M3** | Protocol Firmware Suite & Full Cocotb Regressions | 2026-12-22 | **Completed** | Full RX/TX protocol library, runtime switching, `pico/` harness (`20/20` diff tests pass) |
-| **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | **Configured (CI Ready)** | `formal/pe_formal.sby`, `formal/assertions.sv`, `src/config.json` (`48%` util), `gds.yaml` (awaiting CI EDA runner) |
-| **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | **Docs Done (GLS Pending CI)** | `LICENSE` (Apache 2.0), `docs/info.md`, `test/Makefile` (`GATES=yes`), `20/20` Verilator diff + `13/13` golden pass |
+| **M4** | Formal Verification (SymbiYosys) & GDS Hardening | 2027-01-04 | **Completed (Baseline S1)** | `formal/pe_formal.sby` (`9/9` pass, `bitwuzla`), **`65.12 MHz`** slow-corner GDS, `precheck` **10/10** (`48544934574`) |
+| **M5** | Gate-Level Simulation (GLS), Docs & Submission | 2027-01-15 | **Completed (Baseline S1)** | `gl_test` **`20/20` PASS** (`c920d92`), `docs` PASS (`48544934522`), `test` PASS (`48544934424`); entering **Sprint S2 (`T2.0`)** |
 | **FREEZE** | Final Submission Deadline | 2027-01-18 | Pending | Hard freeze. Zero commits after this date. |
 
 ---
@@ -276,4 +276,11 @@
   1. **`precheck`:** (a) Cancelled at `30m` inside `klayout_sg13cmos5l` after `klayout_ihp_pin_label` passed (`11s`) -> increased `precheck` `timeout-minutes` (`30 -> 120`) in `.github/workflows/gds.yaml`. (b) Audited extracted `tt_submission/tt_um_sandeep271958_uplse.lef` against `tt-support-tools/precheck/pin_check.py` & `tech_data.py`: confirmed all 43 IO pins matched `tt_block_8x4_pgvdd.def` with 0 errors, but caught 3 missing `ttihp-verilog-template` CMOS5L PDN/margin defaults (`PDN_MULTILAYER: false` to omit forbidden `TopMetal1`, `PDN_VWIDTH: 2.1` + `PDN_VPITCH: 50.0` to meet `>= 2.1 µm` Metal4 stripe width, and `TOP/BOTTOM_MARGIN_MULT: 1`, `LEFT/RIGHT_MARGIN_MULT: 6` so Metal4 stripes stay `<= 10 µm` from die edges rather than `14.9 µm`). Added these plus `IO_PIN_H/V_LENGTH: 2` to `src/config.json`.
   2. **`gl_test`:** Failed in `28s` at `make clean` (`Makefile.verilator:21: *** Unable to locate command 'verilator'`) because `test/Makefile` defaulted `SIM ?= verilator` whenever `GATES` was unset while `gl_test` installs only `iverilog`. Changed `test/Makefile` default to `SIM ?= icarus` unconditionally (keeping `.github/workflows/test.yaml`'s explicit `SIM=verilator`), raised `gl_test` `timeout-minutes` (`30 -> 90`), and verified on `tt_um_sandeep271958_uplse.v` that all `2,630` `dfrbpq` flip-flops clear `X` within 2 synchronous `!rst_n` cycles under 4-state `0/1/X` evaluation.
   3. **`viewer`:** Failed in `13s` with `404` on `actions/deploy-pages@v5` because the private repository has `has_pages: false`. Added `if: ${{ github.event.repository.has_pages }}` in `.github/workflows/gds.yaml`.
+- **Full Green Baseline Verified (`c920d92`, Runs `48544934424` / `48544934522` / `48544934574`):**
+  - `test`: `formal-symbiyosys` (**9/9** `PASS`), `golden-and-verilator` (**20/20** `PASS`), `cocotb-rtl` (**20/20** `PASS`).
+  - `docs`: **PASS**.
+  - `gds` (`95m 40s`): Closed **`65.12 MHz`** slow corner (`+1.3103 ns` setup, `+0.2162 ns` hold), `103.85 MHz` typ, `156.88 MHz` fast, `27,513` stdcells (`30.98%` util), `0` DRC/LVS/Antenna/MaxSlew/MaxCap/IR-drop (`0.03%` / `0.382 mV` worst drop, `35×2` `Metal4` `2.1 µm` stripes `y = 3.56..707.08 µm`, zero `TopMetal1`).
+  - `precheck` (`71m 22s`): **10/10** checks **PASS** (`0` violations in `drc_sg13cmos5l.xml`, `Pin check`, `Checks`, `Layer`, `Boundary`, `Verilog`).
+  - `gl_test` (`3m 50s`): **`TESTS=20 PASS=20 FAIL=0 SKIP=0`** on structural gate netlist (`166.77s` sim walltime).
+- **Sprint S2 (`T2.0`) Prerequisite Audit Completed:** Verified all `43/43` DEF pins in `tt_block_8x4_pgvdd.def` sit on north edge (`x = 29.76..191.04 µm`, `y = 710.14 µm`), so shifting the 3 `RM_IHPSG13_1P_512x32_c2_bm_bist` macros to **`x = [228.16, 722.72, 1217.28], y = 3.78, FS`** drops pin-blocked SRAM power columns from `44/104` to **`0/104`** while maintaining `0.005 µm` PDN grid alignment.
 
