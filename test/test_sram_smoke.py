@@ -3,7 +3,7 @@
 import random
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ReadOnly, RisingEdge
+from cocotb.triggers import FallingEdge, RisingEdge
 
 
 CMD_READ = 0
@@ -64,7 +64,7 @@ async def read_word(dut, bank, addr):
     for lane in range(4):
         dut.ui_in.value = (lane << 4) | ((bank & 3) << 2) | CMD_SEL
         await RisingEdge(dut.clk)
-        await ReadOnly()
+        await FallingEdge(dut.clk)
         byte_val = int(dut.uo_out.value) & 0xFF
         word |= byte_val << (8 * lane)
     return word
@@ -77,7 +77,7 @@ async def test_reset_and_io_hygiene(dut):
     cocotb.start_soon(clock.start())
 
     await reset_dut(dut)
-    await ReadOnly()
+    await FallingEdge(dut.clk)
     assert int(dut.uo_out.value) == 0, f"Expected uo_out=0 after reset, got {dut.uo_out.value}"
     assert int(dut.uio_oe.value) == 0, f"Expected uio_oe=0, got {dut.uio_oe.value}"
     assert int(dut.uio_out.value) == 0, f"Expected uio_out=0, got {dut.uio_out.value}"
