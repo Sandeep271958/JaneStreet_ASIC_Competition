@@ -248,3 +248,19 @@
   - `verilator --lint-only -Wall -Wno-DECLFILENAME` (RTL) and `-DFORMAL --assert` (with `formal/assertions.sv`): **0 errors, 0 warnings**.
   - `python3 test/test_golden.py`: **13/13 OK**.
   - `python3 test/verilator_harness.py --rebuild --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **20/20 PASS, FAIL=0** (incl. 187,300 randomized differential cycles with 0 mismatches), plus 1,200 dedicated `ena=0` toggle cycles (`DIV_INT=1, 4`) across Differential Manchester + stuffing + CRC + crossbar loopback with 0 mismatches.
+
+
+---
+
+### [2026-12-10] - Post-RCX 60 MHz Timing Closure Iteration #2 (Run `48503654670` Forensics)
+- **Root Causes Diagnosed from `gds` Run `48503654670` (`GDS_logs` Partial Artifact Extraction):**
+  1. **Pre-PNR & Electrical Checks Resolved (`12-openroad-staprepnr` & Signoff Physicals):** `12-openroad-staprepnr` cleared `0` violations across all corners (`+6.588 ns` `ena`, `+8.254 ns` `c0_pc`, `+8.487 ns` `c1_pc`); post-PNR `ena` setup (`54 -> 0`, `+2.880 ns` slack), `MaxCap` (`2 -> 0`), `Hold` (`0` viols, `0` hold buffers, `nom_fast` `+0.0035 ns`), `KLayout DRC` (`0`), `Netgen LVS` (`0`), and `Antenna` (`0`) all passed cleanly (`26,854` stdcells, `31.29%` util, `nom_typ` `78.85 MHz`, `nom_fast` `120.14 MHz`).
+  2. **`nom_slow_1p08V_125C` Setup (`49.69 MHz`, `-3.4574 ns` WNS) & `63` MaxSlew:** Only 5 FF startpoints failed (`u_core1.pc[1:0]`, `u_core0.pc[2:1]`, `u_plse0` `c0_plse_line[7]`). Detailed `max.rpt` / `32-` / `44-` forensics traced this to: (a) 9–10 series `buf_1` daisy chains (`place5040..place5015` = `3.02 ns`, `place4775..place4759` = `3.70 ns`) forced by `SYNTH_ABC_BUFFERING` + `MAX_FANOUT_CONSTRAINT: 8` on the 144-load `imem` mux trees; and (b) `4.96 ns` GRT-to-RCX optimism (`44-openroad-resizertimingpostgrt` saw `+1.227 ns` vs `16.667 ns` SDC, resized only `2` instances, and left `_1` cells like `_23771_` at `3.254 ns` slew / `2.442 ns` delay post-RCX).
+- **Changes Applied:**
+  - Added `src/constraint_pnr.sdc` (`11.5 ns` period, `2.3 ns` max I/O delay, `-setup 0.25`, `-hold 0.12`) as `PNR_SDC_FILE` while keeping `src/constraint.sdc` (`16.667 ns`, `-hold 0.08`) as `SIGNOFF_SDC_FILE`.
+  - Updated `src/config.json`: `SYNTH_ABC_BUFFERING: false`, `SYNTH_SIZING: false`, `MAX_FANOUT_CONSTRAINT: 16`, `PL/GRT_RESIZER_HOLD_SLACK_MARGIN: 0.04`, `PL/GRT_RESIZER_SETUP_SLACK_MARGIN: 0.25`, `DESIGN_REPAIR_MAX_SLEW/CAP_PCT: 60`, `GRT_DESIGN_REPAIR_MAX_SLEW/CAP_PCT: 65`.
+  - Refactored `comb_eff_reg_pins` / `comb_eff_next_pins` in `src/pe_plse.sv` using shared `plse_mask_24` / `plse_mask_p1_24` one-hot masks.
+- **Local Verification Results (Executed After Final Edit):**
+  - `python3 test/test_golden.py`: **13/13 OK**.
+  - `verilator --lint-only -Wall -Wno-DECLFILENAME` (RTL & `-DFORMAL --assert` w/ `formal/assertions.sv`): **0 errors, 0 warnings**.
+  - `python3 test/verilator_harness.py --rebuild --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **20/20 PASS, FAIL=0** (`187,300` cumulative differential random cycles with `0` mismatches).

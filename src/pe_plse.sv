@@ -551,48 +551,41 @@ module pe_plse (
     end
 
     // Separate always_comb blocks for registered loopback vs next-state pad FFs (avoids false loops)
+    // Shared one-hot 24-pin masks avoid redundant adders and variable bit-select decoders.
+    wire [23:0] plse_mask_24    = (out_base < 5'd24) ? (24'd1 << out_base) : 24'd0;
+    wire [23:0] plse_mask_p1_24 = {plse_mask_24[22:0], 1'b0};
+
     always_comb begin : comb_eff_reg_pins
-        logic [4:0] p_reg_next;
-        p_reg_next       = out_base + 5'd1;
-        eff_reg_out_mask = core_out_mask;
-        eff_reg_out_val  = core_out_val;
+        logic [23:0] ovr_mask;
+        ovr_mask = plse_mask_24 | (diff_out ? plse_mask_p1_24 : 24'd0);
         if (shaping_active && (active_tx || force_raw)) begin
-            if (out_base < 5'd24) begin
-                eff_reg_out_mask[out_base] = 1'b1;
-                eff_reg_out_val[out_base]  = tx_p;
-            end
-            if (diff_out && p_reg_next < 5'd24) begin
-                eff_reg_out_mask[p_reg_next] = 1'b1;
-                eff_reg_out_val[p_reg_next]  = tx_n;
-            end
+            eff_reg_out_mask = core_out_mask | ovr_mask;
+            eff_reg_out_val  = (core_out_val & ~ovr_mask)
+                             | (tx_p ? plse_mask_24 : 24'd0)
+                             | ((diff_out && tx_n) ? plse_mask_p1_24 : 24'd0);
+        end else begin
+            eff_reg_out_mask = core_out_mask;
+            eff_reg_out_val  = core_out_val;
         end
     end
 
     always_comb begin : comb_eff_next_pins
-        logic [4:0] p_nxt;
-        p_nxt             = out_base + 5'd1;
-        eff_next_out_mask = core_next_out_mask;
-        eff_next_out_val  = core_next_out_val;
-        eff_next_oe_mask  = core_next_oe_mask;
-        eff_next_oe_val   = core_next_oe_val;
-
+        logic [23:0] ovr_mask;
+        logic [23:0] ovr_oe_mask;
+        ovr_mask    = plse_mask_24 | (diff_out ? plse_mask_p1_24 : 24'd0);
+        ovr_oe_mask = {16'd0, ovr_mask[7:0]};
         if (shaping_active && (next_active_tx || next_force_raw)) begin
-            if (out_base < 5'd24) begin
-                eff_next_out_mask[out_base] = 1'b1;
-                eff_next_out_val[out_base]  = next_tx_p;
-                if (out_base < 5'd8) begin
-                    eff_next_oe_mask[out_base] = 1'b1;
-                    eff_next_oe_val[out_base]  = 1'b1;
-                end
-            end
-            if (diff_out && p_nxt < 5'd24) begin
-                eff_next_out_mask[p_nxt] = 1'b1;
-                eff_next_out_val[p_nxt]  = next_tx_n;
-                if (p_nxt < 5'd8) begin
-                    eff_next_oe_mask[p_nxt] = 1'b1;
-                    eff_next_oe_val[p_nxt]  = 1'b1;
-                end
-            end
+            eff_next_out_mask = core_next_out_mask | ovr_mask;
+            eff_next_out_val  = (core_next_out_val & ~ovr_mask)
+                              | (next_tx_p ? plse_mask_24 : 24'd0)
+                              | ((diff_out && next_tx_n) ? plse_mask_p1_24 : 24'd0);
+            eff_next_oe_mask  = core_next_oe_mask | ovr_oe_mask;
+            eff_next_oe_val   = core_next_oe_val  | ovr_oe_mask;
+        end else begin
+            eff_next_out_mask = core_next_out_mask;
+            eff_next_out_val  = core_next_out_val;
+            eff_next_oe_mask  = core_next_oe_mask;
+            eff_next_oe_val   = core_next_oe_val;
         end
     end
 
