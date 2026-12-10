@@ -1,428 +1,177 @@
 `default_nettype none
 
 /**
- * Top-Level Tiny Tapeout Module for Jane Street Protocol Emulator ASIC
- * Process: IHP 130nm CMOS5L (ihp-sg13cmos5l)
- * Canvas:  8x4 Tiles (Confirmed Final for March 2027 CMOS5L Shuttle)
+ * T2.0 Physical De-Risking Smoke Top-Level (3 x RM_IHPSG13_1P_512x32_c2_bm_bist)
+ * Branch: s2/t20-sram-smoke
+ * Validates ExtendPowerStripes, 100% IRDropReport, KLayout DRC, Netgen LVS,
+ * Tiny Tapeout precheck, and gl_test across all 3 foundry macros on 8x4 tiles.
  */
 module tt_um_sandeep271958_uplse (
-    input  wire [7:0] ui_in,    // Dedicated inputs
-    output wire [7:0] uo_out,   // Dedicated outputs
-    input  wire [7:0] uio_in,   // Bidirectional inputs
-    output wire [7:0] uio_out,  // Bidirectional outputs
-    output wire [7:0] uio_oe,   // Bidirectional output enables (1 = output, 0 = input)
-    input  wire       ena,      // Tiny Tapeout enable signal (active high)
-    input  wire       clk,      // System clock (nominal 60.0 MHz, RP2350 carrier)
-    input  wire       rst_n     // System reset (active low)
+    input  wire [7:0] ui_in,    // [1:0]=cmd, [3:2]=bank(0..2), [5:4]=lane(0..3), [6]=addr[8]
+    output wire [7:0] uo_out,   // Registered read byte selected by bank_r_q & lane_r_q
+    input  wire [7:0] uio_in,   // addr[7:0] on CMD_ADDR, data[7:0] on CMD_WRITE
+    output wire [7:0] uio_out,
+    output wire [7:0] uio_oe,
+    input  wire       ena,
+    input  wire       clk,
+    input  wire       rst_n
 );
 
-    // -----------------------------------------------------------------------
-    // Inter-Core IRQ Flags & Synchronization
-    // -----------------------------------------------------------------------
-    logic [7:0] irq_flags;
-    wire  [7:0] c0_irq_set, c0_irq_clr;
-    wire  [7:0] c1_irq_set, c1_irq_clr;
-    wire  [7:0] irq_host_clr_mask;
+    localparam [1:0] CMD_READ  = 2'b00;
+    localparam [1:0] CMD_ADDR  = 2'b01;
+    localparam [1:0] CMD_WRITE = 2'b10;
+    localparam [1:0] CMD_SEL   = 2'b11;
 
-    wire [7:0] next_core_irq_flags = (irq_flags | c0_irq_set | c1_irq_set) &
-                                     ~(c0_irq_clr | c1_irq_clr);
-    wire [7:0] next_irq_flags = next_core_irq_flags & ~irq_host_clr_mask;
+    reg  [8:0]  addr_q;
+    reg  [1:0]  bank_q;
+    reg  [1:0]  bank_r_q;
+    reg  [1:0]  lane_r_q;
+    reg  [31:0] din_q;
+    reg  [31:0] bm_q;
+    reg  [2:0]  men_q;
+    reg  [2:0]  wen_q;
+    reg  [2:0]  ren_q;
+    reg  [2:0]  rd_d1_q;
 
-    always_ff @(posedge clk) begin
+    reg  [31:0] dout0_q;
+    reg  [31:0] dout1_q;
+    reg  [31:0] dout2_q;
+
+    wire [31:0] sram_dout0;
+    wire [31:0] sram_dout1;
+    wire [31:0] sram_dout2;
+
+    wire [1:0] cmd_w  = ui_in[1:0];
+    wire [1:0] bank_w = ui_in[3:2];
+    wire [1:0] lane_w = ui_in[5:4];
+    wire [31:0] byte_mask_w = 32'h0000_00FF << {lane_w, 3'b000};
+    wire [2:0] bank_onehot_w = (bank_w == 2'd0) ? 3'b001 :
+                               (bank_w == 2'd1) ? 3'b010 :
+                               (bank_w == 2'd2) ? 3'b100 : 3'b000;
+    wire [2:0] bank_q_onehot_w = (bank_q == 2'd0) ? 3'b001 :
+                                 (bank_q == 2'd1) ? 3'b010 :
+                                 (bank_q == 2'd2) ? 3'b100 : 3'b000;
+
+    always @(posedge clk) begin
         if (!rst_n) begin
-            irq_flags <= 8'h00;
+            addr_q   <= 9'd0;
+            bank_q   <= 2'd0;
+            bank_r_q <= 2'd0;
+            lane_r_q <= 2'd0;
+            din_q    <= 32'd0;
+            bm_q     <= 32'd0;
+            men_q    <= 3'b000;
+            wen_q    <= 3'b000;
+            ren_q    <= 3'b000;
+            rd_d1_q  <= 3'b000;
+            dout0_q  <= 32'd0;
+            dout1_q  <= 32'd0;
+            dout2_q  <= 32'd0;
         end else if (ena) begin
-            irq_flags <= next_irq_flags;
+            rd_d1_q <= men_q & ren_q;
+            if (rd_d1_q[0]) dout0_q <= sram_dout0;
+            if (rd_d1_q[1]) dout1_q <= sram_dout1;
+            if (rd_d1_q[2]) dout2_q <= sram_dout2;
+
+            men_q <= 3'b000;
+            wen_q <= 3'b000;
+            ren_q <= 3'b000;
+
+            case (cmd_w)
+                CMD_ADDR: begin
+                    addr_q <= {ui_in[6], uio_in};
+                    bank_q <= bank_w;
+                end
+                CMD_WRITE: begin
+                    men_q <= bank_q_onehot_w;
+                    wen_q <= bank_q_onehot_w;
+                    din_q <= {4{uio_in}};
+                    bm_q  <= byte_mask_w;
+                end
+                CMD_READ: begin
+                    men_q    <= bank_onehot_w;
+                    ren_q    <= bank_onehot_w;
+                    bank_r_q <= bank_w;
+                    lane_r_q <= lane_w;
+                end
+                CMD_SEL: begin
+                    bank_r_q <= bank_w;
+                    lane_r_q <= lane_w;
+                end
+                default: begin
+                end
+            endcase
         end
     end
 
-    // -----------------------------------------------------------------------
-    // Host SPI Slave & Register File
-    // -----------------------------------------------------------------------
-    wire        core0_en, core1_en;
-    wire        core0_sw_rst, core1_sw_rst;
-    wire        spi_miso_out;
-
-    wire        c0_stalled, c1_stalled;
-    wire        c0_tx_full, c0_tx_empty, c0_rx_full, c0_rx_empty;
-    wire        c1_tx_full, c1_tx_empty, c1_rx_full, c1_rx_empty;
-    wire [4:0]  c0_pc_unused, c1_pc_unused;
-    wire [15:0] c0_rx_rdata, c1_rx_rdata;
-    wire [15:0] c0_crc_val, c1_crc_val;
-
-    wire        c0_imem_wr_en, c1_imem_wr_en;
-    wire [4:0]  c0_imem_wr_addr, c1_imem_wr_addr;
-    wire [17:0] c0_imem_wr_data, c1_imem_wr_data;
-
-    wire        c0_tx_push, c0_rx_pop, c1_tx_push, c1_rx_pop;
-    wire [15:0] c0_tx_wdata, c1_tx_wdata;
-
-    wire [15:0] c0_div_int, c1_div_int;
-    wire [7:0]  c0_div_frac, c1_div_frac;
-    wire [7:0]  c0_plse_line, c1_plse_line;
-    wire        c0_plse_line_wr, c1_plse_line_wr;
-    wire [15:0] c0_plse_poly, c1_plse_poly;
-    wire [15:0] c0_plse_init, c1_plse_init;
-    wire [7:0]  c0_plse_ctrl, c1_plse_ctrl;
-    wire        c0_plse_ctrl_wr, c1_plse_ctrl_wr;
-    wire        c0_plse_crc_rst, c1_plse_crc_rst;
-    wire [7:0]  c0_plse_filt, c1_plse_filt;
-    wire [15:0] xbar_pin_map;
-    wire [7:0]  xbar_ctrl;
-    wire [15:0] c0_exec_ctrl, c0_shift_ctrl, c0_pin_base, c0_pin_side;
-    wire [7:0]  c0_pin_width;
-    wire [15:0] c1_exec_ctrl, c1_shift_ctrl, c1_pin_base, c1_pin_side;
-    wire [7:0]  c1_pin_width;
-
-    pe_host_spi u_host_spi (
-        .clk                     (clk),
-        .rst_n                   (rst_n),
-        .ena                     (ena),
-        .spi_cs_n                (ui_in[0]),
-        .spi_sclk                (ui_in[1]),
-        .spi_mosi                (ui_in[2]),
-        .spi_miso_out            (spi_miso_out),
-        .c0_stalled              (c0_stalled),
-        .c1_stalled              (c1_stalled),
-        .c0_tx_full              (c0_tx_full),
-        .c0_tx_empty             (c0_tx_empty),
-        .c0_rx_empty             (c0_rx_empty),
-        .c1_tx_full              (c1_tx_full),
-        .c1_tx_empty             (c1_tx_empty),
-        .c1_rx_empty             (c1_rx_empty),
-        .c0_rx_fifo_rdata        (c0_rx_rdata),
-        .c1_rx_fifo_rdata        (c1_rx_rdata),
-        .irq_flags               (irq_flags),
-        .c0_crc_val              (c0_crc_val),
-        .c1_crc_val              (c1_crc_val),
-        .c0_imem_wr_en           (c0_imem_wr_en),
-        .c0_imem_wr_addr         (c0_imem_wr_addr),
-        .c0_imem_wr_data         (c0_imem_wr_data),
-        .c1_imem_wr_en           (c1_imem_wr_en),
-        .c1_imem_wr_addr         (c1_imem_wr_addr),
-        .c1_imem_wr_data         (c1_imem_wr_data),
-        .c0_tx_push              (c0_tx_push),
-        .c0_tx_wdata             (c0_tx_wdata),
-        .c0_rx_pop               (c0_rx_pop),
-        .c1_tx_push              (c1_tx_push),
-        .c1_tx_wdata             (c1_tx_wdata),
-        .c1_rx_pop               (c1_rx_pop),
-        .irq_host_clr_mask       (irq_host_clr_mask),
-        .core0_en                (core0_en),
-        .core1_en                (core1_en),
-        .core0_sw_rst            (core0_sw_rst),
-        .core1_sw_rst            (core1_sw_rst),
-        .c0_div_int              (c0_div_int),
-        .c0_div_frac             (c0_div_frac),
-        .c1_div_int              (c1_div_int),
-        .c1_div_frac             (c1_div_frac),
-        .c0_plse_line            (c0_plse_line),
-        .c0_plse_line_wr_pulse   (c0_plse_line_wr),
-        .c0_plse_poly            (c0_plse_poly),
-        .c0_plse_init            (c0_plse_init),
-        .c0_plse_ctrl            (c0_plse_ctrl),
-        .c0_plse_ctrl_wr_pulse   (c0_plse_ctrl_wr),
-        .c0_plse_crc_reset_pulse (c0_plse_crc_rst),
-        .c0_plse_filt            (c0_plse_filt),
-        .c1_plse_line            (c1_plse_line),
-        .c1_plse_line_wr_pulse   (c1_plse_line_wr),
-        .c1_plse_poly            (c1_plse_poly),
-        .c1_plse_init            (c1_plse_init),
-        .c1_plse_ctrl            (c1_plse_ctrl),
-        .c1_plse_ctrl_wr_pulse   (c1_plse_ctrl_wr),
-        .c1_plse_crc_reset_pulse (c1_plse_crc_rst),
-        .c1_plse_filt            (c1_plse_filt),
-        .xbar_pin_map            (xbar_pin_map),
-        .xbar_ctrl               (xbar_ctrl),
-        .c0_exec_ctrl            (c0_exec_ctrl),
-        .c0_shift_ctrl           (c0_shift_ctrl),
-        .c0_pin_base             (c0_pin_base),
-        .c0_pin_side             (c0_pin_side),
-        .c0_pin_width            (c0_pin_width),
-        .c1_exec_ctrl            (c1_exec_ctrl),
-        .c1_shift_ctrl           (c1_shift_ctrl),
-        .c1_pin_base             (c1_pin_base),
-        .c1_pin_side             (c1_pin_side),
-        .c1_pin_width            (c1_pin_width)
+    RM_IHPSG13_1P_512x32_c2_bm_bist u_sram_imem0 (
+        .A_CLK      (clk),
+        .A_MEN      (men_q[0]),
+        .A_WEN      (wen_q[0]),
+        .A_REN      (ren_q[0]),
+        .A_ADDR     (addr_q),
+        .A_DIN      (din_q),
+        .A_DLY      (1'b1),
+        .A_DOUT     (sram_dout0),
+        .A_BM       (bm_q),
+        .A_BIST_CLK (1'b0),
+        .A_BIST_EN  (1'b0),
+        .A_BIST_MEN (1'b0),
+        .A_BIST_WEN (1'b0),
+        .A_BIST_REN (1'b0),
+        .A_BIST_ADDR(9'd0),
+        .A_BIST_DIN (32'd0),
+        .A_BIST_BM  (32'd0)
     );
 
-    // -----------------------------------------------------------------------
-    // Dual Micro-Engine Cores & Dual U-PLSE Engines
-    // -----------------------------------------------------------------------
-    wire [23:0] c0_pin_in_raw, c1_pin_in_raw;
-    wire [23:0] c0_pin_in_filt, c1_pin_in_filt;
-    wire [23:0] c0_out_mask, c0_out_val, c0_oe_mask, c0_oe_val;
-    wire [23:0] c0_next_out_mask, c0_next_out_val, c0_next_oe_mask, c0_next_oe_val;
-    wire [23:0] c1_out_mask, c1_out_val, c1_oe_mask, c1_oe_val;
-    wire [23:0] c1_next_out_mask, c1_next_out_val, c1_next_oe_mask, c1_next_oe_val;
-
-    wire [23:0] c0_eff_reg_mask, c0_eff_reg_val;
-    wire [23:0] c0_eff_next_mask, c0_eff_next_val, c0_eff_next_oe_mask, c0_eff_next_oe_val;
-    wire [23:0] c1_eff_reg_mask, c1_eff_reg_val;
-    wire [23:0] c1_eff_next_mask, c1_eff_next_val, c1_eff_next_oe_mask, c1_eff_next_oe_val;
-
-    wire        c0_clk_en, c1_clk_en;
-    wire [15:0] c0_eff_div, c1_eff_div;
-    wire        c0_plse_hold, c1_plse_hold;
-    wire        c0_se0_status, c1_se0_status;
-    wire        c0_tx_bit_valid, c0_tx_bit_val, c0_set_bypass_valid, c0_inline_ctrl_valid;
-    wire [3:0]  c0_tx_delay;
-    wire [1:0]  c0_set_bypass_val;
-    wire [4:0]  c0_inline_ctrl_val;
-    wire        c1_tx_bit_valid, c1_tx_bit_val, c1_set_bypass_valid, c1_inline_ctrl_valid;
-    wire [3:0]  c1_tx_delay;
-    wire [1:0]  c1_set_bypass_val;
-    wire [4:0]  c1_inline_ctrl_val;
-
-    pe_core #(
-        .DEFAULT_OUT_BASE (5'd10),
-        .DEFAULT_IN_BASE  (5'd0)
-    ) u_core0 (
-        .clk                    (clk),
-        .rst_n                  (rst_n),
-        .ena                    (ena),
-        .core_en                (core0_en),
-        .sw_rst                 (core0_sw_rst),
-        .imem_wr_en             (c0_imem_wr_en),
-        .imem_wr_addr           (c0_imem_wr_addr),
-        .imem_wr_data           (c0_imem_wr_data),
-        .cfg_div_int            (c0_div_int),
-        .cfg_div_frac           (c0_div_frac),
-        .cfg_exec_ctrl          (c0_exec_ctrl),
-        .cfg_shift_ctrl         (c0_shift_ctrl),
-        .cfg_pin_base           (c0_pin_base),
-        .cfg_pin_side           (c0_pin_side),
-        .cfg_pin_width          (c0_pin_width),
-        .host_tx_push           (c0_tx_push),
-        .host_tx_data           (c0_tx_wdata),
-        .host_rx_pop            (c0_rx_pop),
-        .host_rx_data           (c0_rx_rdata),
-        .tx_fifo_full           (c0_tx_full),
-        .tx_fifo_empty          (c0_tx_empty),
-        .rx_fifo_full           (c0_rx_full),
-        .rx_fifo_empty          (c0_rx_empty),
-        .pin_in_filt            (c0_pin_in_filt),
-        .irq_flags_in           (irq_flags),
-        .irq_set_mask           (c0_irq_set),
-        .irq_clr_mask           (c0_irq_clr),
-        .plse_hold              (c0_plse_hold),
-        .plse_crc_val           (c0_crc_val),
-        .plse_se0_status        (c0_se0_status),
-        .core_clk_en_out        (c0_clk_en),
-        .last_eff_div_out       (c0_eff_div),
-        .plse_tx_bit_valid      (c0_tx_bit_valid),
-        .plse_tx_bit_val        (c0_tx_bit_val),
-        .plse_tx_delay          (c0_tx_delay),
-        .plse_set_bypass_valid  (c0_set_bypass_valid),
-        .plse_set_bypass_val    (c0_set_bypass_val),
-        .plse_inline_ctrl_valid (c0_inline_ctrl_valid),
-        .plse_inline_ctrl_val   (c0_inline_ctrl_val),
-        .pin_out_mask           (c0_out_mask),
-        .pin_out_val            (c0_out_val),
-        .pin_oe_mask            (c0_oe_mask),
-        .pin_oe_val             (c0_oe_val),
-        .next_pin_out_mask      (c0_next_out_mask),
-        .next_pin_out_val       (c0_next_out_val),
-        .next_pin_oe_mask       (c0_next_oe_mask),
-        .next_pin_oe_val        (c0_next_oe_val),
-        .stalled_out            (c0_stalled),
-        .pc_out                 (c0_pc_unused)
+    RM_IHPSG13_1P_512x32_c2_bm_bist u_sram_trace (
+        .A_CLK      (clk),
+        .A_MEN      (men_q[1]),
+        .A_WEN      (wen_q[1]),
+        .A_REN      (ren_q[1]),
+        .A_ADDR     (addr_q),
+        .A_DIN      (din_q),
+        .A_DLY      (1'b1),
+        .A_DOUT     (sram_dout1),
+        .A_BM       (bm_q),
+        .A_BIST_CLK (1'b0),
+        .A_BIST_EN  (1'b0),
+        .A_BIST_MEN (1'b0),
+        .A_BIST_WEN (1'b0),
+        .A_BIST_REN (1'b0),
+        .A_BIST_ADDR(9'd0),
+        .A_BIST_DIN (32'd0),
+        .A_BIST_BM  (32'd0)
     );
 
-    pe_plse u_plse0 (
-        .clk                (clk),
-        .rst_n              (rst_n),
-        .ena                (ena),
-        .core_en            (core0_en),
-        .sw_rst             (core0_sw_rst),
-        .cfg_line_ctrl      (c0_plse_line),
-        .line_ctrl_wr_pulse (c0_plse_line_wr),
-        .cfg_crc_poly       (c0_plse_poly),
-        .cfg_crc_init       (c0_plse_init),
-        .cfg_crc_ctrl       (c0_plse_ctrl),
-        .crc_ctrl_wr_pulse  (c0_plse_ctrl_wr),
-        .crc_reset_pulse    (c0_plse_crc_rst),
-        .cfg_filt_ctrl      (c0_plse_filt),
-        .core_clk_en        (c0_clk_en),
-        .last_eff_div       (c0_eff_div),
-        .tx_bit_valid       (c0_tx_bit_valid),
-        .tx_bit_val         (c0_tx_bit_val),
-        .tx_delay           (c0_tx_delay),
-        .set_bypass_valid   (c0_set_bypass_valid),
-        .set_bypass_val     (c0_set_bypass_val),
-        .inline_ctrl_valid  (c0_inline_ctrl_valid),
-        .inline_ctrl_val    (c0_inline_ctrl_val),
-        .out_base           (c0_pin_base[4:0]),
-        .set_count          ((c0_pin_width[7:4] == 4'd0) ? 4'd1 : c0_pin_width[7:4]),
-        .core_out_mask      (c0_out_mask),
-        .core_out_val       (c0_out_val),
-        .core_oe_mask       (c0_oe_mask),
-        .core_oe_val        (c0_oe_val),
-        .core_next_out_mask (c0_next_out_mask),
-        .core_next_out_val  (c0_next_out_val),
-        .core_next_oe_mask  (c0_next_oe_mask),
-        .core_next_oe_val   (c0_next_oe_val),
-        .pin_in_raw         (c0_pin_in_raw),
-        .plse_hold          (c0_plse_hold),
-        .crc_val_out        (c0_crc_val),
-        .se0_status_out     (c0_se0_status),
-        .pin_in_filt        (c0_pin_in_filt),
-        .eff_reg_out_mask   (c0_eff_reg_mask),
-        .eff_reg_out_val    (c0_eff_reg_val),
-        .eff_next_out_mask  (c0_eff_next_mask),
-        .eff_next_out_val   (c0_eff_next_val),
-        .eff_next_oe_mask   (c0_eff_next_oe_mask),
-        .eff_next_oe_val    (c0_eff_next_oe_val)
+    RM_IHPSG13_1P_512x32_c2_bm_bist u_sram_imem1 (
+        .A_CLK      (clk),
+        .A_MEN      (men_q[2]),
+        .A_WEN      (wen_q[2]),
+        .A_REN      (ren_q[2]),
+        .A_ADDR     (addr_q),
+        .A_DIN      (din_q),
+        .A_DLY      (1'b1),
+        .A_DOUT     (sram_dout2),
+        .A_BM       (bm_q),
+        .A_BIST_CLK (1'b0),
+        .A_BIST_EN  (1'b0),
+        .A_BIST_MEN (1'b0),
+        .A_BIST_WEN (1'b0),
+        .A_BIST_REN (1'b0),
+        .A_BIST_ADDR(9'd0),
+        .A_BIST_DIN (32'd0),
+        .A_BIST_BM  (32'd0)
     );
 
-    pe_core #(
-        .DEFAULT_OUT_BASE (5'd12),
-        .DEFAULT_IN_BASE  (5'd7)
-    ) u_core1 (
-        .clk                    (clk),
-        .rst_n                  (rst_n),
-        .ena                    (ena),
-        .core_en                (core1_en),
-        .sw_rst                 (core1_sw_rst),
-        .imem_wr_en             (c1_imem_wr_en),
-        .imem_wr_addr           (c1_imem_wr_addr),
-        .imem_wr_data           (c1_imem_wr_data),
-        .cfg_div_int            (c1_div_int),
-        .cfg_div_frac           (c1_div_frac),
-        .cfg_exec_ctrl          (c1_exec_ctrl),
-        .cfg_shift_ctrl         (c1_shift_ctrl),
-        .cfg_pin_base           (c1_pin_base),
-        .cfg_pin_side           (c1_pin_side),
-        .cfg_pin_width          (c1_pin_width),
-        .host_tx_push           (c1_tx_push),
-        .host_tx_data           (c1_tx_wdata),
-        .host_rx_pop            (c1_rx_pop),
-        .host_rx_data           (c1_rx_rdata),
-        .tx_fifo_full           (c1_tx_full),
-        .tx_fifo_empty          (c1_tx_empty),
-        .rx_fifo_full           (c1_rx_full),
-        .rx_fifo_empty          (c1_rx_empty),
-        .pin_in_filt            (c1_pin_in_filt),
-        .irq_flags_in           (irq_flags),
-        .irq_set_mask           (c1_irq_set),
-        .irq_clr_mask           (c1_irq_clr),
-        .plse_hold              (c1_plse_hold),
-        .plse_crc_val           (c1_crc_val),
-        .plse_se0_status        (c1_se0_status),
-        .core_clk_en_out        (c1_clk_en),
-        .last_eff_div_out       (c1_eff_div),
-        .plse_tx_bit_valid      (c1_tx_bit_valid),
-        .plse_tx_bit_val        (c1_tx_bit_val),
-        .plse_tx_delay          (c1_tx_delay),
-        .plse_set_bypass_valid  (c1_set_bypass_valid),
-        .plse_set_bypass_val    (c1_set_bypass_val),
-        .plse_inline_ctrl_valid (c1_inline_ctrl_valid),
-        .plse_inline_ctrl_val   (c1_inline_ctrl_val),
-        .pin_out_mask           (c1_out_mask),
-        .pin_out_val            (c1_out_val),
-        .pin_oe_mask            (c1_oe_mask),
-        .pin_oe_val             (c1_oe_val),
-        .next_pin_out_mask      (c1_next_out_mask),
-        .next_pin_out_val       (c1_next_out_val),
-        .next_pin_oe_mask       (c1_next_oe_mask),
-        .next_pin_oe_val        (c1_next_oe_val),
-        .stalled_out            (c1_stalled),
-        .pc_out                 (c1_pc_unused)
-    );
+    wire [31:0] sel_word_w = (bank_r_q == 2'd0) ? dout0_q :
+                             (bank_r_q == 2'd1) ? dout1_q :
+                             (bank_r_q == 2'd2) ? dout2_q : 32'd0;
 
-    pe_plse u_plse1 (
-        .clk                (clk),
-        .rst_n              (rst_n),
-        .ena                (ena),
-        .core_en            (core1_en),
-        .sw_rst             (core1_sw_rst),
-        .cfg_line_ctrl      (c1_plse_line),
-        .line_ctrl_wr_pulse (c1_plse_line_wr),
-        .cfg_crc_poly       (c1_plse_poly),
-        .cfg_crc_init       (c1_plse_init),
-        .cfg_crc_ctrl       (c1_plse_ctrl),
-        .crc_ctrl_wr_pulse  (c1_plse_ctrl_wr),
-        .crc_reset_pulse    (c1_plse_crc_rst),
-        .cfg_filt_ctrl      (c1_plse_filt),
-        .core_clk_en        (c1_clk_en),
-        .last_eff_div       (c1_eff_div),
-        .tx_bit_valid       (c1_tx_bit_valid),
-        .tx_bit_val         (c1_tx_bit_val),
-        .tx_delay           (c1_tx_delay),
-        .set_bypass_valid   (c1_set_bypass_valid),
-        .set_bypass_val     (c1_set_bypass_val),
-        .inline_ctrl_valid  (c1_inline_ctrl_valid),
-        .inline_ctrl_val    (c1_inline_ctrl_val),
-        .out_base           (c1_pin_base[4:0]),
-        .set_count          ((c1_pin_width[7:4] == 4'd0) ? 4'd1 : c1_pin_width[7:4]),
-        .core_out_mask      (c1_out_mask),
-        .core_out_val       (c1_out_val),
-        .core_oe_mask       (c1_oe_mask),
-        .core_oe_val        (c1_oe_val),
-        .core_next_out_mask (c1_next_out_mask),
-        .core_next_out_val  (c1_next_out_val),
-        .core_next_oe_mask  (c1_next_oe_mask),
-        .core_next_oe_val   (c1_next_oe_val),
-        .pin_in_raw         (c1_pin_in_raw),
-        .plse_hold          (c1_plse_hold),
-        .crc_val_out        (c1_crc_val),
-        .se0_status_out     (c1_se0_status),
-        .pin_in_filt        (c1_pin_in_filt),
-        .eff_reg_out_mask   (c1_eff_reg_mask),
-        .eff_reg_out_val    (c1_eff_reg_val),
-        .eff_next_out_mask  (c1_eff_next_mask),
-        .eff_next_out_val   (c1_eff_next_val),
-        .eff_next_oe_mask   (c1_eff_next_oe_mask),
-        .eff_next_oe_val    (c1_eff_next_oe_val)
-    );
+    assign uo_out  = sel_word_w[{lane_r_q, 3'b000} +: 8];
+    assign uio_out = 8'h00;
+    assign uio_oe  = 8'h00;
 
-    // -----------------------------------------------------------------------
-    // Registered 24-Pin Crossbar
-    // -----------------------------------------------------------------------
-    pe_crossbar u_crossbar (
-        .clk              (clk),
-        .rst_n            (rst_n),
-        .ena              (ena),
-        .xbar_ctrl        (xbar_ctrl),
-        .irq_flags        (next_core_irq_flags),
-        .spi_miso_out     (spi_miso_out),
-        .ui_in            (ui_in),
-        .uio_in           (uio_in),
-        .c0_eff_mask      (c0_eff_reg_mask),
-        .c0_eff_val       (c0_eff_reg_val),
-        .c1_eff_mask      (c1_eff_reg_mask),
-        .c1_eff_val       (c1_eff_reg_val),
-        .c0_next_out_mask (c0_eff_next_mask),
-        .c0_next_out_val  (c0_eff_next_val),
-        .c0_next_oe_mask  (c0_eff_next_oe_mask),
-        .c0_next_oe_val   (c0_eff_next_oe_val),
-        .c1_next_out_mask (c1_eff_next_mask),
-        .c1_next_out_val  (c1_eff_next_val),
-        .c1_next_oe_mask  (c1_eff_next_oe_mask),
-        .c1_next_oe_val   (c1_eff_next_oe_val),
-        .c0_pin_in_raw    (c0_pin_in_raw),
-        .c1_pin_in_raw    (c1_pin_in_raw),
-        .uo_out           (uo_out),
-        .uio_out          (uio_out),
-        .uio_oe           (uio_oe)
-    );
-
-    wire _unused_m2 = &{
-        c0_rx_full, c1_rx_full, c0_pc_unused, c1_pc_unused, xbar_pin_map
-    };
-
-`ifdef FORMAL
-    pe_top_formal u_formal_top (
-        .clk               (clk),
-        .rst_n             (rst_n),
-        .ena               (ena),
-        .irq_flags         (irq_flags),
-        .c0_irq_set        (c0_irq_set),
-        .c1_irq_set        (c1_irq_set),
-        .irq_host_clr_mask (irq_host_clr_mask)
-    );
-`endif
+    wire _unused = &{ui_in[7], 1'b0};
 
 endmodule
-
-`default_nettype wire

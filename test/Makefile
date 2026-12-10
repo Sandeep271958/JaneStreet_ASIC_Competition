@@ -7,28 +7,29 @@ SIM ?= icarus
 
 SRC_DIR ?= $(PWD)/../src
 PROJECT_SOURCES := \
-	tt_um_sandeep271958_uplse.v \
-	pe_fifo.sv \
-	pe_shifter.sv \
-	pe_core.sv \
-	pe_plse.sv \
-	pe_crossbar.sv \
-	pe_host_spi.sv
+	tt_um_sandeep271958_uplse.v
+
+SRAM_SOURCES := \
+	$(PWD)/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
+	$(PWD)/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
+
+COMPILE_ARGS += -DFUNCTIONAL -DSIM
 
 ifneq ($(GATES),yes)
 	# RTL Simulation
 	SIM_BUILD = sim_build/rtl
-	VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+	VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES)) $(SRAM_SOURCES)
 	ifeq ($(SIM),icarus)
 		COMPILE_ARGS += -g2012
 	endif
 	ifeq ($(SIM),verilator)
-		EXTRA_ARGS += --Wall -Wno-DECLFILENAME --x-initial unique --x-assign unique
+		EXTRA_ARGS += --Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-STMTDLY -DFUNCTIONAL -DSIM --x-initial unique --x-assign unique
 	endif
 else
 	# Gate-Level Simulation (GLS) — compatible with Tiny Tapeout tt-gds-action/gl_test
 	SIM_BUILD = sim_build/gl
 	COMPILE_ARGS += -DGL_TEST -DFUNCTIONAL -DSIM
+	VERILOG_SOURCES += $(SRAM_SOURCES)
 	PDK ?= ihp-sg13cmos5l
 	PDK_CELL_PREFIX = $(patsubst ihp-%,%,$(PDK))
 	PDK_LIBS_REF = $(PDK_ROOT)/$(PDK)/libs.ref
@@ -46,7 +47,7 @@ else
 endif
 
 TOPLEVEL = tt_um_sandeep271958_uplse
-MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols
+MODULE ?= test_sram_smoke
 COCOTB_TEST_MODULES ?= $(MODULE)
 
 ifeq ($(WAVES),1)

@@ -25,19 +25,15 @@ jobs:
       - name: Run Golden Simulator & Assembler suite
         run: python3 test/test_golden.py
 
-      - name: Run Verilator strict lint & formal assertion lint
+      - name: Run Verilator strict lint & T2.0 SRAM smoke simulation
         run: |
-          verilator --lint-only -Wall -Wno-DECLFILENAME -Isrc --top-module tt_um_sandeep271958_uplse \
-            src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
-            src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv
-          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module tt_um_sandeep271958_uplse \
-            src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
-            src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv formal/assertions.sv
-
-      - name: Run Native Verilator differential protocol suite
-        run: |
-          python3 test/verilator_harness.py --module \
-            test_core test_plse test_uart test_spi test_i2c test_usb test_protocols
+          verilator --lint-only -Wall -Wno-DECLFILENAME \
+            src/tt_um_sandeep271958_uplse.v src/sram_bb.v
+          verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -DFUNCTIONAL -DSIM \
+            test/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
+            test/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v \
+            src/tt_um_sandeep271958_uplse.v
+          python3 test/run_sram_smoke_verilator.py
 
   formal-symbiyosys:
     runs-on: ubuntu-24.04
