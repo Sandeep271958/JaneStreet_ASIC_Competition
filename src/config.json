@@ -43,6 +43,15 @@
   "RUN_KLAYOUT_XOR": false,
 
   "FP_SIZING": "absolute",
+  "TOP_MARGIN_MULT": 1,
+  "BOTTOM_MARGIN_MULT": 1,
+  "LEFT_MARGIN_MULT": 6,
+  "RIGHT_MARGIN_MULT": 6,
+  "IO_PIN_H_LENGTH": 2,
+  "IO_PIN_V_LENGTH": 2,
+  "PDN_VPITCH": 50.0,
+  "PDN_VWIDTH": 2.1,
+  "PDN_MULTILAYER": false,
   "RUN_CTS": true,
 
   "MAGIC_DEF_LABELS": false,

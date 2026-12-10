@@ -33,19 +33,21 @@
 | Parameter | Configured Value | Purpose |
 | :--- | :--- | :--- |
 | `CLOCK_PERIOD` | `16.667` | **60.0 MHz** RP2350-aligned system clock constraint |
-| `PNR_SDC_FILE` / `SIGNOFF_SDC_FILE` | `"dir::constraint.sdc"` | Loads explicit constraints with split setup (`0.25 ns`) / hold (`0.08 ns`) uncertainty |
-| `SYNTH_STRATEGY` / `SYNTH_ABC_BUFFERING` / `SYNTH_SIZING` | `"DELAY 1"` / `true` / `true` | Speed-oriented ABC synthesis with gate sizing & buffering instead of 100% `_1` drive cells (`0` `_2`/`_4` comb cells in `48245018585`) |
-| `MAX_FANOUT_CONSTRAINT` | `8` | Matches IHP `sg13cmos5l_stdcell` slow-corner library limit (`8`), eliminating `MaxFanout` violations |
-| `PL_TARGET_DENSITY_PCT` | `40` | Matches true `~35–38%` core utilization to prevent placement clustering and `Metal3` routing congestion |
+| `PNR_SDC_FILE` / `SIGNOFF_SDC_FILE` | `"dir::constraint_pnr.sdc"` / `"dir::constraint.sdc"` | Split over-constrained P&R (`11.5 ns`, `-hold 0.12`) from `60.0 MHz` signoff (`16.667 ns`, `-hold 0.08`) |
+| `SYNTH_STRATEGY` / `SYNTH_ABC_BUFFERING` / `SYNTH_SIZING` | `"DELAY 1"` / `false` / `false` | Fast ABC mapping without long `buf_1` daisy chains (`MAX_FANOUT_CONSTRAINT: 16`); OpenROAD Resizer handles critical upsizing |
+| `MAX_FANOUT_CONSTRAINT` | `16` | Prevents 9–10 stage `buf_1` chains on high-fanout `imem` mux selectors |
+| `PL_TARGET_DENSITY_PCT` | `40` | Matches `~32%` core utilization to prevent placement clustering and `Metal3` routing congestion |
 | `GRT_ADJUSTMENT` | `0.25` | Follows OpenROAD `[GRT-0704]` guidance, relieving routing congestion and preserving clock NDR |
-| `PL/GRT_RESIZER_HOLD_SLACK_MARGIN` | `0.02` / `0.02` | Avoids `sg13cmos5l_dlygate4sd3_1` hold-buffer bloat (`2,355` cells in `48245018585`) while keeping positive fast-corner hold margin |
-| `PL/GRT_RESIZER_SETUP_SLACK_MARGIN` | `1.2` / `1.5` | Builds real GRT setup headroom before `OpenROAD.RCX` coupling capacitance extraction so Resizer upsizes weak `_1` drivers (`_41056_`, `_41045_`, etc.) |
-| `DESIGN_REPAIR_MAX_SLEW/CAP_PCT` | `45` / `45` (`GRT`: `50` / `50`) | Enforces conservative pre-RCX transition & capacitance margins so extracted coupling caps remain cleanly below `2.5074 ns` MaxSlew & `0.300 pF` MaxCap |
+| `PL/GRT_RESIZER_HOLD_SLACK_MARGIN` | `0.04` / `0.04` | Avoids `sg13cmos5l_dlygate4sd3_1` hold-buffer bloat (`0` hold buffers in `48521488653`) while preserving `>= +0.10 ns` fast-corner hold margin |
+| `PL/GRT_RESIZER_SETUP_SLACK_MARGIN` | `0.25` / `0.25` | Harmonized with `11.5 ns` `constraint_pnr.sdc` so `ResizerTimingPostGRT` upsizes/swaps weak `_1` gates before RCX |
+| `DESIGN_REPAIR_MAX_SLEW/CAP_PCT` | `60` / `60` (`GRT`: `65` / `65`) | Cleanly clears post-RCX MaxSlew/MaxCap (`0` violations) without over-buffering |
 | `DESIGN_REPAIR_BUFFER_OUTPUT_PORTS` | `true` | Buffers heavy output pad nets to eliminate post-RCX max-cap / max-slew violations |
+| `TOP/BOTTOM_MARGIN_MULT` & `LEFT/RIGHT_MARGIN_MULT` | `1` / `1` & `6` / `6` | Matches `ttihp-verilog-template` (`3.78 µm` top/bottom margin so `Metal4` PDN stripes stay `<= 10 µm` from die edges per `precheck` `pin_check`) |
+| `PDN_MULTILAYER` / `PDN_VWIDTH` / `PDN_VPITCH` | `false` / `2.1` / `50.0` | Omits shuttle-forbidden `TopMetal1` stripes and meets `>= 2.1 µm` `Metal4` power-stripe width for `precheck` |
 | `RUN_ANTENNA_REPAIR` / `GRT,DRT_ANTENNA_REPAIR_MARGIN` | `true` / `20` | Automatic antenna repair with 20% safety margin before/during DRT |
-| `RUN_MAGIC_DRC` / `RUN_KLAYOUT_DRC` | `false` / `true` | Disables Magic's `>42 min` full-chip DRC hang while enforcing fast native Foundry KLayout DRC in both LibreLane and `precheck` |
+| `RUN_MAGIC_DRC` / `RUN_KLAYOUT_DRC` | `false` / `true` | Disables Magic's `>42 min` full-chip DRC hang while enforcing native Foundry KLayout DRC in both LibreLane and `precheck` |
 
-*(Watchdog protection: `.github/workflows/gds.yaml` enforces `timeout-minutes: 180` on `gds` and `30` on `precheck`/`gl_test`/`viewer`; `.github/workflows/test.yaml` enforces `timeout-minutes: 20` on all jobs.)*
+*(Watchdog protection: `.github/workflows/gds.yaml` sets `timeout-minutes: 180` on `gds`, `120` on `precheck`, `90` on `gl_test`, and `30` on `viewer` gated by `github.event.repository.has_pages`; `.github/workflows/test.yaml` sets `timeout-minutes: 20` on all jobs.)*
 
 ---
 
@@ -88,5 +90,19 @@
   - Split `src/constraint_pnr.sdc` (`PNR_SDC_FILE`: `11.5 ns` period, `2.3 ns` max I/O delay, `-setup 0.25`, `-hold 0.12`) from `src/constraint.sdc` (`SIGNOFF_SDC_FILE`: `16.667 ns`, `-hold 0.08`), forcing OpenROAD `GlobalPlacement`, `ResizerTimingPostCTS`, and `ResizerTimingPostGRT` to aggressively upsize/unbuffer/clone critical cones before RCX while preserving healthy fast-corner hold margins (`PL/GRT_RESIZER_HOLD_SLACK_MARGIN: 0.04`).
   - Disabled `SYNTH_ABC_BUFFERING` / `SYNTH_SIZING`, raised `MAX_FANOUT_CONSTRAINT: 16`, lowered setup margins to `0.25 ns` (harmonious with `repair_timing -hold` against `11.5 ns` P&R), and tightened pre-RCX slew/cap margins (`60%` GPL / `65%` GRT).
   - Simplified `comb_eff_reg_pins` / `comb_eff_next_pins` in `src/pe_plse.sv` via shared `plse_mask_24` / `plse_mask_p1_24` one-hot masks, removing redundant 5-bit adders and variable pin decoders on the `c0_plse_line[7]` loopback path.
+
+### 6.3 Run `48521488653` (`19a3ee3`) 60 MHz Timing Closure & Precheck / `gl_test` / `viewer` Diagnostics
+
+- **Observed Post-RCX STA & Physical Signoff (`57-openroad-stapostpnr` / `final/metrics.json` in `48521488653`):**
+  - **`nom_slow_1p08V_125C`:** **`Fmax = 64.87 MHz`** (`Setup WS = +1.2513 ns`, `Hold WS = +0.2118 ns`, `0` setup/hold/slew/cap viols).
+  - **`nom_typ_1p20V_25C`:** **`Fmax = 103.41 MHz`** (`Setup WS = +5.8219 ns`, `Hold WS = +0.2001 ns`, `0` viols).
+  - **`nom_fast_1p32V_m40C`:** **`Fmax = 157.79 MHz`** (`Setup WS = +8.3764 ns`, `Hold WS = +0.1050 ns`, `0` viols).
+  - **Area & Physical Signoff:** `27,492` standard cells (`32.08%` util), `0` hold buffers, `79` setup buffers (`44-openroad-resizertimingpostgrt`), `0` KLayout DRC, `0` Netgen LVS, `0` Antenna (`76` diodes), `0` IR-drop violations, `0` Magic illegal overlaps.
+- **Root Causes Identified in Downstream CI Jobs (`48521488653`) & Fixes Applied:**
+  1. **`precheck` (cancelled at `30m` + LEF/PDN template mismatch):**
+     - `klayout_ihp_pin_label` passed in `11s`, then `klayout_sg13cmos5l` (`ihp-sg13cmos5l.drc` full tiled flat + connectivity deck across `3,653,608` polygons) exceeded the custom `timeout-minutes: 30` watchdog at `26m04s` (`timeout-minutes` raised to `120`, aligning with upstream un-capped workflow defaults).
+     - Inspecting extracted `tt_submission/tt_um_sandeep271958_uplse.lef` against `tt-support-tools/precheck/pin_check.py` and `tech_data.py` revealed three latent `ihp-sg13cmos5l` PDN mismatches vs. `TinyTapeout/ttihp-verilog-template`: (a) default `PDN_MULTILAYER: true` generated shuttle-forbidden `TopMetal1` stripes; (b) default `PDN_VWIDTH: 1` emitted `1.0 µm` Metal4 stripes below `power_pins_min_width = 2.1 µm`; and (c) default `TOP/BOTTOM_MARGIN_MULT: 4` placed Metal4 stripes at `y = 14.90..695.74 µm` (`14.9 µm > 10.0 µm` edge limit). Added `"PDN_MULTILAYER": false`, `"PDN_VWIDTH": 2.1`, `"PDN_VPITCH": 50.0`, `"TOP/BOTTOM_MARGIN_MULT": 1`, `"LEFT/RIGHT_MARGIN_MULT": 6`, and `"IO_PIN_H/V_LENGTH": 2` to `src/config.json`. (All `43` DEF signal pins passed `pin_check` geometry with `0` mismatches.)
+  2. **`gl_test` (failed in `28s`):** `TinyTapeout/tt-gds-action/gl_test@ttihp27a` runs `make clean` (without `GATES=yes`) in an environment installing only `iverilog` (not `verilator`), whereas `test/Makefile` defaulted `SIM ?= verilator` when `GATES` was unset (`Makefile.verilator:21: *** Unable to locate command 'verilator'`). Changed `test/Makefile` default to `SIM ?= icarus` unconditionally (matching `ttihp-verilog-template`; `test.yaml` passes `SIM=verilator`), raised `gl_test` `timeout-minutes` to `90`, and verified all `2,630` synthesized `sg13cmos5l_dfrbpq_*` flip-flops clear `X` within `2` synchronous `!rst_n` cycles.
+  3. **`viewer` (failed in `13s`):** `actions/deploy-pages@v5` returned HTTP `404` because the repository is currently private (`has_pages: false`). Gated `viewer` in `.github/workflows/gds.yaml` with `if: ${{ github.event.repository.has_pages }}` so CI stays green while private and auto-deploys once Pages is enabled.
 
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).

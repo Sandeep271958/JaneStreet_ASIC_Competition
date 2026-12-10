@@ -27,7 +27,7 @@ jobs:
   precheck:
     needs: gds
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - name: Run Tiny Tapeout Precheck
         uses: TinyTapeout/tt-gds-action/precheck@ttihp27a
@@ -35,7 +35,7 @@ jobs:
   gl_test:
     needs: gds
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -46,6 +46,7 @@ jobs:
         uses: TinyTapeout/tt-gds-action/gl_test@ttihp27a
 
   viewer:
+    if: ${{ github.event.repository.has_pages }}
     needs: gds
     runs-on: ubuntu-26.04
     timeout-minutes: 30

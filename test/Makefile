@@ -3,11 +3,7 @@
 
 TOPLEVEL_LANG ?= verilog
 
-ifeq ($(GATES),yes)
-	SIM ?= icarus
-else
-	SIM ?= verilator
-endif
+SIM ?= icarus
 
 SRC_DIR ?= $(PWD)/../src
 PROJECT_SOURCES := \

@@ -264,3 +264,16 @@
   - `python3 test/test_golden.py`: **13/13 OK**.
   - `verilator --lint-only -Wall -Wno-DECLFILENAME` (RTL & `-DFORMAL --assert` w/ `formal/assertions.sv`): **0 errors, 0 warnings**.
   - `python3 test/verilator_harness.py --rebuild --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **20/20 PASS, FAIL=0** (`187,300` cumulative differential random cycles with `0` mismatches).
+
+
+---
+
+### [2026-12-10] - 60 MHz Timing Closure Achieved (`48521488653`) & `precheck` / `gl_test` / `viewer` Fixes
+- **Achieved 60.0 MHz Multi-Corner Closure (`gds` Run `48521488653`, `19a3ee3`):**
+  - `test` (`48521488602`: `formal-symbiyosys`, `cocotb-rtl` `20/20`, `golden-and-verilator`) and `docs` (`48521488586`) all passed green.
+  - `Build GDS` passed with **`64.87 MHz` post-RCX slow-corner Fmax** (`nom_slow_1p08V_125C`: `+1.2513 ns` setup / `+0.2118 ns` hold; `nom_typ_1p20V_25C`: `103.41 MHz`, `+5.8219 ns` setup; `nom_fast_1p32V_m40C`: `157.79 MHz`, `+0.1050 ns` hold; `0` setup/hold/slew/cap/KLayout-DRC/LVS/Antenna/IR-drop violations; `27,492` cells / `32.08%` util / `0` hold buffers).
+- **Diagnosed & Fixed Downstream `48521488653` CI Failures:**
+  1. **`precheck`:** (a) Cancelled at `30m` inside `klayout_sg13cmos5l` after `klayout_ihp_pin_label` passed (`11s`) -> increased `precheck` `timeout-minutes` (`30 -> 120`) in `.github/workflows/gds.yaml`. (b) Audited extracted `tt_submission/tt_um_sandeep271958_uplse.lef` against `tt-support-tools/precheck/pin_check.py` & `tech_data.py`: confirmed all 43 IO pins matched `tt_block_8x4_pgvdd.def` with 0 errors, but caught 3 missing `ttihp-verilog-template` CMOS5L PDN/margin defaults (`PDN_MULTILAYER: false` to omit forbidden `TopMetal1`, `PDN_VWIDTH: 2.1` + `PDN_VPITCH: 50.0` to meet `>= 2.1 µm` Metal4 stripe width, and `TOP/BOTTOM_MARGIN_MULT: 1`, `LEFT/RIGHT_MARGIN_MULT: 6` so Metal4 stripes stay `<= 10 µm` from die edges rather than `14.9 µm`). Added these plus `IO_PIN_H/V_LENGTH: 2` to `src/config.json`.
+  2. **`gl_test`:** Failed in `28s` at `make clean` (`Makefile.verilator:21: *** Unable to locate command 'verilator'`) because `test/Makefile` defaulted `SIM ?= verilator` whenever `GATES` was unset while `gl_test` installs only `iverilog`. Changed `test/Makefile` default to `SIM ?= icarus` unconditionally (keeping `.github/workflows/test.yaml`'s explicit `SIM=verilator`), raised `gl_test` `timeout-minutes` (`30 -> 90`), and verified on `tt_um_sandeep271958_uplse.v` that all `2,630` `dfrbpq` flip-flops clear `X` within 2 synchronous `!rst_n` cycles under 4-state `0/1/X` evaluation.
+  3. **`viewer`:** Failed in `13s` with `404` on `actions/deploy-pages@v5` because the private repository has `has_pages: false`. Added `if: ${{ github.event.repository.has_pages }}` in `.github/workflows/gds.yaml`.
+
