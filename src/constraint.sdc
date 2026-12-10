@@ -2,7 +2,8 @@
 # Nominal system clock: 60.0 MHz (period = 16.667 ns, RP2350 carrier 120 MHz / 2)
 
 create_clock -name clk -period 16.667 [get_ports clk]
-set_clock_uncertainty 0.25 [get_clocks clk]
+set_clock_uncertainty -setup 0.25 [get_clocks clk]
+set_clock_uncertainty -hold  0.08 [get_clocks clk]
 set_clock_transition 0.15 [get_clocks clk]
 
 # Synchronous reset and slow enable control

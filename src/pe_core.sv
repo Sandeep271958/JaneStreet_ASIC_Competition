@@ -159,11 +159,12 @@ module pe_core #(
     logic [7:0]  frac_accum;
     logic [15:0] last_eff_div;
 
-    wire [8:0]  div_accum_sum = {1'b0, frac_accum} + {1'b0, cfg_div_frac};
-    wire [15:0] cur_eff_div   = ((cfg_div_int == 16'd0) ? 16'd1 : cfg_div_int) + {15'd0, div_accum_sum[8]};
-    wire        core_clk_en   = ena && core_en && (div_cnt == 16'd0);
+    wire [8:0]  div_accum_sum   = {1'b0, frac_accum} + {1'b0, cfg_div_frac};
+    wire [15:0] cur_eff_div     = ((cfg_div_int == 16'd0) ? 16'd1 : cfg_div_int) + {15'd0, div_accum_sum[8]};
+    wire        raw_core_clk_en = core_en && (div_cnt == 16'd0);
+    wire        core_clk_en     = ena && raw_core_clk_en;
 
-    assign core_clk_en_out  = core_clk_en;
+    assign core_clk_en_out  = raw_core_clk_en;
     assign last_eff_div_out = (div_cnt == 16'd0) ? cur_eff_div : last_eff_div;
 
     always_ff @(posedge clk) begin
@@ -185,14 +186,17 @@ module pe_core #(
     // -----------------------------------------------------------------------
     // 4. TX / RX FIFOs and 16-bit OSR / ISR Shifter
     // -----------------------------------------------------------------------
-    logic        tx_pop;
+    logic        raw_tx_pop;
     wire  [15:0] tx_rdata;
     wire         tx_almost_full_unused;
     wire  [2:0]  tx_count_unused;
-    logic        rx_push;
+    logic        raw_rx_push;
     logic [15:0] rx_wdata;
     wire         rx_almost_full_unused;
     wire  [2:0]  rx_count_unused;
+
+    wire tx_pop  = ena & raw_tx_pop;
+    wire rx_push = ena & raw_rx_push;
 
     pe_fifo #(.WIDTH(16), .DEPTH(4)) u_tx_fifo (
         .clk         (clk),
@@ -230,22 +234,32 @@ module pe_core #(
         end
     endfunction
 
-    // Helper: read 16 bits starting at pin base
-    function automatic logic [15:0] read_pin_range(
-        input logic [23:0] pins,
-        input logic [4:0]  base,
-        input logic [4:0]  cnt
-    );
-        integer k;
-        logic [5:0] pidx;
-        read_pin_range = 16'd0;
-        for (k = 0; k < 16; k = k + 1) begin
-            pidx = {1'b0, base} + k[5:0];
-            if (k[4:0] < cnt && pidx < 6'd24) begin
-                read_pin_range[k] = pins[pidx[4:0]];
-            end
-        end
+    // Helper: constant mask LUT from pin width (1..15)
+    function automatic logic [15:0] width_to_mask16(input logic [3:0] cnt);
+        case (cnt)
+            4'd1:    width_to_mask16 = 16'h0001;
+            4'd2:    width_to_mask16 = 16'h0003;
+            4'd3:    width_to_mask16 = 16'h0007;
+            4'd4:    width_to_mask16 = 16'h000F;
+            4'd5:    width_to_mask16 = 16'h001F;
+            4'd6:    width_to_mask16 = 16'h003F;
+            4'd7:    width_to_mask16 = 16'h007F;
+            4'd8:    width_to_mask16 = 16'h00FF;
+            4'd9:    width_to_mask16 = 16'h01FF;
+            4'd10:   width_to_mask16 = 16'h03FF;
+            4'd11:   width_to_mask16 = 16'h07FF;
+            4'd12:   width_to_mask16 = 16'h0FFF;
+            4'd13:   width_to_mask16 = 16'h1FFF;
+            4'd14:   width_to_mask16 = 16'h3FFF;
+            default: width_to_mask16 = 16'h7FFF;
+        endcase
     endfunction
+
+    // Precompute shifted inputs and static write masks in parallel with imem read
+    wire [23:0] pins_in_shifted_24 = (in_base < 5'd24) ? (pin_in_filt >> in_base) : 24'd0;
+    wire [15:0] pins_in_base16     = pins_in_shifted_24[15:0];
+    wire [23:0] out_pin_mask_24    = (out_base < 5'd24) ? ({8'd0, width_to_mask16(out_count)} << out_base) : 24'd0;
+    wire [23:0] set_pin_mask_24    = (set_base < 5'd24) ? ({8'd0, width_to_mask16(set_count) & 16'h001F} << set_base) : 24'd0;
 
     logic [15:0] reg_x;
     logic [15:0] reg_y;
@@ -274,17 +288,23 @@ module pe_core #(
 
     logic        osr_pre_refill_en;
     logic [4:0]  osr_shift_cnt;
-    logic        osr_commit_shift;
-    logic        osr_load_en;
+    logic        raw_osr_commit_shift;
+    logic        raw_osr_load_en;
     logic [15:0] osr_load_data;
 
     logic [4:0]  isr_shift_cnt;
     logic [15:0] isr_in_data;
-    logic        isr_commit_shift;
-    logic        isr_clear_en;
-    logic        isr_load_en;
+    logic        raw_isr_commit_shift;
+    logic        raw_isr_clear_en;
+    logic        raw_isr_load_en;
     logic [15:0] isr_load_data;
     logic [4:0]  isr_load_cnt;
+
+    wire osr_commit_shift = ena & raw_osr_commit_shift;
+    wire osr_load_en      = ena & raw_osr_load_en;
+    wire isr_commit_shift = ena & raw_isr_commit_shift;
+    wire isr_clear_en     = ena & raw_isr_clear_en;
+    wire isr_load_en      = ena & raw_isr_load_en;
 
     wire  [15:0] osr;
     wire  [4:0]  osr_count;
@@ -305,13 +325,13 @@ module pe_core #(
         isr_shift_cnt     = inst_opnd[4:0];
         isr_in_data       = 16'd0;
 
-        if (core_clk_en && !plse_hold && (delay_cnt == 4'd0)) begin
+        if (raw_core_clk_en && !plse_hold && (delay_cnt == 4'd0)) begin
             if (inst_op == 3'b011 && autopull && osr_empty_thresh && !tx_fifo_empty) begin
                 osr_pre_refill_en = 1'b1;
             end
             if (inst_op == 3'b010) begin
                 case (inst_opnd[7:5])
-                    3'b000: isr_in_data = read_pin_range(pin_in_filt, in_base, eff_in_c);
+                    3'b000: isr_in_data = pins_in_base16;
                     3'b001: isr_in_data = reg_x;
                     3'b010: isr_in_data = reg_y;
                     3'b011: isr_in_data = 16'd0;
@@ -375,10 +395,15 @@ module pe_core #(
         logic        did_pre_pull;
         logic [15:0] mov_val;
         logic        wait_bit_val;
-        logic [5:0]  pin_idx_tmp;
         logic        taken;
         logic [2:0]  fidx;
-        integer      k;
+        logic        pin_wr_to_out;
+        logic        pin_wr_to_oe;
+        logic        pin_wr_use_set;
+        logic [15:0] pin_wr_raw16;
+        logic [23:0] pin_wr_mask_24;
+        logic [4:0]  pin_wr_base;
+        logic [23:0] pin_wr_val_24;
 
         fallthrough_pc = (pc_out == wrap_end) ? wrap_target : (pc_out + 5'd1);
 
@@ -396,21 +421,21 @@ module pe_core #(
         next_pin_oe_mask  = pin_oe_mask;
         next_pin_oe_val   = pin_oe_val;
 
-        tx_pop            = 1'b0;
-        rx_push           = 1'b0;
-        rx_wdata          = isr;
-        osr_commit_shift  = 1'b0;
-        osr_load_en       = 1'b0;
-        osr_load_data     = 16'd0;
+        raw_tx_pop            = 1'b0;
+        raw_rx_push           = 1'b0;
+        rx_wdata              = isr;
+        raw_osr_commit_shift  = 1'b0;
+        raw_osr_load_en       = 1'b0;
+        osr_load_data         = 16'd0;
 
-        isr_commit_shift  = 1'b0;
-        isr_clear_en      = 1'b0;
-        isr_load_en       = 1'b0;
-        isr_load_data     = 16'd0;
-        isr_load_cnt      = 5'd0;
+        raw_isr_commit_shift  = 1'b0;
+        raw_isr_clear_en      = 1'b0;
+        raw_isr_load_en       = 1'b0;
+        isr_load_data         = 16'd0;
+        isr_load_cnt          = 5'd0;
 
-        irq_set_mask      = 8'd0;
-        irq_clr_mask      = 8'd0;
+        irq_set_mask          = 8'd0;
+        irq_clr_mask          = 8'd0;
 
         plse_tx_bit_valid      = 1'b0;
         plse_tx_bit_val        = 1'b0;
@@ -420,15 +445,20 @@ module pe_core #(
         plse_inline_ctrl_valid = 1'b0;
         plse_inline_ctrl_val   = 5'd0;
 
-        did_pre_pull = 1'b0;
-        mov_val      = 16'd0;
-        wait_bit_val = 1'b0;
-        pin_idx_tmp  = 6'd0;
-        taken        = 1'b0;
-        fidx         = 3'd0;
-        k            = 0;
+        did_pre_pull   = 1'b0;
+        mov_val        = 16'd0;
+        wait_bit_val   = 1'b0;
+        taken          = 1'b0;
+        fidx           = 3'd0;
+        pin_wr_to_out  = 1'b0;
+        pin_wr_to_oe   = 1'b0;
+        pin_wr_use_set = 1'b0;
+        pin_wr_raw16   = 16'd0;
+        pin_wr_mask_24 = 24'd0;
+        pin_wr_base    = 5'd0;
+        pin_wr_val_24  = 24'd0;
 
-        if (core_clk_en) begin
+        if (raw_core_clk_en) begin
             if (plse_hold) begin
                 next_stalled = 1'b1;
             end else if (delay_cnt != 4'd0) begin
@@ -489,10 +519,7 @@ module pe_core #(
                     3'b001: begin : op_wait
                         case (inst_opnd[6:5])
                             2'b00: wait_bit_val = (inst_opnd[4:0] < 5'd24) ? pin_in_filt[inst_opnd[4:0]] : 1'b0;
-                            2'b01: begin
-                                pin_idx_tmp  = {1'b0, in_base} + {1'b0, inst_opnd[4:0]};
-                                wait_bit_val = (pin_idx_tmp < 6'd24) ? pin_in_filt[pin_idx_tmp[4:0]] : 1'b0;
-                            end
+                            2'b01: wait_bit_val = (inst_opnd[4:0] < 5'd24) ? pins_in_shifted_24[inst_opnd[4:0]] : 1'b0;
                             2'b10:   wait_bit_val = irq_flags_in[inst_opnd[2:0]];
                             default: wait_bit_val = 1'b0;
                         endcase
@@ -504,36 +531,32 @@ module pe_core #(
                     3'b010: begin : op_in
                         if (autopush && isr_full_thresh) begin
                             if (!rx_fifo_full) begin
-                                rx_push      = 1'b1;
-                                rx_wdata     = isr_next_val;
-                                isr_clear_en = 1'b1;
+                                raw_rx_push      = 1'b1;
+                                rx_wdata         = isr_next_val;
+                                raw_isr_clear_en = 1'b1;
                             end else begin
                                 next_stalled = 1'b1;
                             end
                         end else begin
-                            isr_commit_shift = 1'b1;
+                            raw_isr_commit_shift = 1'b1;
                         end
                     end
 
                     3'b011: begin : op_out
                         if (osr_pre_refill_en) begin
-                            tx_pop       = 1'b1;
+                            raw_tx_pop   = 1'b1;
                             did_pre_pull = 1'b1;
                         end else if (autopull && osr_empty_thresh && tx_fifo_empty) begin
                             next_stalled = 1'b1;
                         end
 
                         if (!next_stalled) begin
-                            osr_commit_shift = 1'b1;
+                            raw_osr_commit_shift = 1'b1;
                             case (inst_opnd[7:5])
                                 3'b000: begin // PINS
-                                    for (k = 0; k < 16; k = k + 1) begin
-                                        pin_idx_tmp = {1'b0, out_base} + k[5:0];
-                                        if (k[3:0] < out_count && pin_idx_tmp < 6'd24) begin
-                                            next_pin_out_mask[pin_idx_tmp[4:0]] = 1'b1;
-                                            next_pin_out_val[pin_idx_tmp[4:0]]  = osr_shifted_val[k];
-                                        end
-                                    end
+                                    pin_wr_to_out     = 1'b1;
+                                    pin_wr_use_set    = 1'b0;
+                                    pin_wr_raw16      = osr_shifted_val;
                                     plse_tx_bit_valid = 1'b1;
                                     plse_tx_bit_val   = osr_shifted_val[0];
                                 end
@@ -541,19 +564,15 @@ module pe_core #(
                                 3'b010: next_y = osr_shifted_val;
                                 3'b011: ; // NULL
                                 3'b100: begin // PINDIRS
-                                    for (k = 0; k < 16; k = k + 1) begin
-                                        pin_idx_tmp = {1'b0, out_base} + k[5:0];
-                                        if (k[3:0] < out_count && pin_idx_tmp < 6'd24) begin
-                                            next_pin_oe_mask[pin_idx_tmp[4:0]] = 1'b1;
-                                            next_pin_oe_val[pin_idx_tmp[4:0]]  = osr_shifted_val[k];
-                                        end
-                                    end
+                                    pin_wr_to_oe   = 1'b1;
+                                    pin_wr_use_set = 1'b0;
+                                    pin_wr_raw16   = osr_shifted_val;
                                 end
                                 3'b101: next_pc = osr_shifted_val[4:0];
                                 3'b110: begin
-                                    isr_load_en   = 1'b1;
-                                    isr_load_data = osr_shifted_val;
-                                    isr_load_cnt  = eff_in_c;
+                                    raw_isr_load_en = 1'b1;
+                                    isr_load_data   = osr_shifted_val;
+                                    isr_load_cnt    = eff_in_c;
                                 end
                                 3'b111: begin
                                     next_exec_pending = 1'b1;
@@ -562,9 +581,9 @@ module pe_core #(
                             endcase
 
                             if (!did_pre_pull && autopull && osr_post_empty_thresh && !tx_fifo_empty) begin
-                                osr_load_en   = 1'b1;
-                                osr_load_data = tx_rdata;
-                                tx_pop        = 1'b1;
+                                raw_osr_load_en = 1'b1;
+                                osr_load_data   = tx_rdata;
+                                raw_tx_pop      = 1'b1;
                             end
                         end
                     end
@@ -574,11 +593,11 @@ module pe_core #(
                             if (inst_opnd[6] && (isr_count < ((push_thresh == 5'd0 || push_thresh > 5'd16) ? 5'd16 : push_thresh))) begin
                                 // IFFULL not met -> no-op
                             end else if (!rx_fifo_full) begin
-                                rx_push      = 1'b1;
-                                rx_wdata     = isr;
-                                isr_clear_en = 1'b1;
+                                raw_rx_push      = 1'b1;
+                                rx_wdata         = isr;
+                                raw_isr_clear_en = 1'b1;
                             end else if (inst_opnd[5]) begin // NOBLOCK
-                                isr_clear_en = 1'b1;
+                                raw_isr_clear_en = 1'b1;
                             end else begin
                                 next_stalled = 1'b1;
                             end
@@ -586,12 +605,12 @@ module pe_core #(
                             if (inst_opnd[6] && !osr_empty_thresh) begin
                                 // IFEMPTY not met -> no-op
                             end else if (!tx_fifo_empty) begin
-                                osr_load_en   = 1'b1;
-                                osr_load_data = tx_rdata;
-                                tx_pop        = 1'b1;
+                                raw_osr_load_en = 1'b1;
+                                osr_load_data   = tx_rdata;
+                                raw_tx_pop      = 1'b1;
                             end else if (inst_opnd[5]) begin // NOBLOCK
-                                osr_load_en   = 1'b1;
-                                osr_load_data = reg_x;
+                                raw_osr_load_en = 1'b1;
+                                osr_load_data   = reg_x;
                             end else begin
                                 next_stalled = 1'b1;
                             end
@@ -600,7 +619,7 @@ module pe_core #(
 
                     3'b101: begin : op_mov
                         case (inst_opnd[2:0])
-                            3'b000: mov_val = read_pin_range(pin_in_filt, in_base, 5'd16);
+                            3'b000: mov_val = pins_in_base16;
                             3'b001: mov_val = reg_x;
                             3'b010: mov_val = reg_y;
                             3'b011: mov_val = 16'd0;
@@ -618,13 +637,9 @@ module pe_core #(
                         if (!(inst_opnd[7:5] == 3'b010 && inst_opnd[4:3] == 2'b00 && inst_opnd[2:0] == 3'b010)) begin
                             case (inst_opnd[7:5])
                                 3'b000: begin
-                                    for (k = 0; k < 16; k = k + 1) begin
-                                        pin_idx_tmp = {1'b0, out_base} + k[5:0];
-                                        if (k[3:0] < out_count && pin_idx_tmp < 6'd24) begin
-                                            next_pin_out_mask[pin_idx_tmp[4:0]] = 1'b1;
-                                            next_pin_out_val[pin_idx_tmp[4:0]]  = mov_val[k];
-                                        end
-                                    end
+                                    pin_wr_to_out         = 1'b1;
+                                    pin_wr_use_set        = 1'b0;
+                                    pin_wr_raw16          = mov_val;
                                     plse_set_bypass_valid = 1'b1;
                                     plse_set_bypass_val   = mov_val[1:0];
                                 end
@@ -636,13 +651,13 @@ module pe_core #(
                                 end
                                 3'b100: next_pc = mov_val[4:0];
                                 3'b101: begin
-                                    isr_load_en   = 1'b1;
-                                    isr_load_data = mov_val;
-                                    isr_load_cnt  = 5'd0;
+                                    raw_isr_load_en = 1'b1;
+                                    isr_load_data   = mov_val;
+                                    isr_load_cnt    = 5'd0;
                                 end
                                 3'b110: begin
-                                    osr_load_en   = 1'b1;
-                                    osr_load_data = mov_val;
+                                    raw_osr_load_en = 1'b1;
+                                    osr_load_data   = mov_val;
                                 end
                                 default: ;
                             endcase
@@ -652,26 +667,18 @@ module pe_core #(
                     3'b110: begin : op_set
                         case (inst_opnd[7:5])
                             3'b000: begin // PINS
-                                for (k = 0; k < 5; k = k + 1) begin
-                                    pin_idx_tmp = {1'b0, set_base} + k[5:0];
-                                    if (k[3:0] < set_count && pin_idx_tmp < 6'd24) begin
-                                        next_pin_out_mask[pin_idx_tmp[4:0]] = 1'b1;
-                                        next_pin_out_val[pin_idx_tmp[4:0]]  = inst_opnd[k];
-                                    end
-                                end
+                                pin_wr_to_out         = 1'b1;
+                                pin_wr_use_set        = 1'b1;
+                                pin_wr_raw16          = {11'd0, inst_opnd[4:0]};
                                 plse_set_bypass_valid = 1'b1;
                                 plse_set_bypass_val   = inst_opnd[1:0];
                             end
                             3'b001: next_x = {11'd0, inst_opnd[4:0]};
                             3'b010: next_y = {11'd0, inst_opnd[4:0]};
                             3'b100: begin // PINDIRS
-                                for (k = 0; k < 5; k = k + 1) begin
-                                    pin_idx_tmp = {1'b0, set_base} + k[5:0];
-                                    if (k[3:0] < set_count && pin_idx_tmp < 6'd24) begin
-                                        next_pin_oe_mask[pin_idx_tmp[4:0]] = 1'b1;
-                                        next_pin_oe_val[pin_idx_tmp[4:0]]  = inst_opnd[k];
-                                    end
-                                end
+                                pin_wr_to_oe   = 1'b1;
+                                pin_wr_use_set = 1'b1;
+                                pin_wr_raw16   = {11'd0, inst_opnd[4:0]};
                             end
                             3'b111: begin // PLSE inline control
                                 plse_inline_ctrl_valid = 1'b1;
@@ -701,6 +708,19 @@ module pe_core #(
                         end
                     end
                 endcase
+
+                // Shared 24-pin dynamic write shifter (replaces 5 per-opcode decoders)
+                pin_wr_mask_24 = pin_wr_use_set ? set_pin_mask_24 : out_pin_mask_24;
+                pin_wr_base    = pin_wr_use_set ? set_base        : out_base;
+                pin_wr_val_24  = (pin_wr_base < 5'd24) ? (({8'd0, pin_wr_raw16} << pin_wr_base) & pin_wr_mask_24) : 24'd0;
+                if (pin_wr_to_out) begin
+                    next_pin_out_mask = next_pin_out_mask | pin_wr_mask_24;
+                    next_pin_out_val  = (next_pin_out_val & ~pin_wr_mask_24) | pin_wr_val_24;
+                end
+                if (pin_wr_to_oe) begin
+                    next_pin_oe_mask = next_pin_oe_mask | pin_wr_mask_24;
+                    next_pin_oe_val  = (next_pin_oe_val & ~pin_wr_mask_24) | pin_wr_val_24;
+                end
 
                 if (next_stalled) begin
                     next_pc    = pc_out;
@@ -764,7 +784,7 @@ module pe_core #(
         .stalled_out  (stalled_out),
         .plse_hold    (plse_hold),
         .core_clk_en  (core_clk_en),
-        .next_stalled (next_stalled)
+        .next_stalled (ena ? next_stalled : 1'b0)
     );
 `endif
 

@@ -9,13 +9,19 @@
 
 ## 1. Architectural Choices for Physical Implementation
 
-1. **Balanced Instruction RAM Muxing (`src/pe_core.sv`, Sprint S1 Baseline -> Sprint S2 SRAM):**
-   - In the Sprint S1 baseline, each 32 × 18-bit micro-engine instruction array is structured as a synchronous DFF register file feeding an explicit 2-stage balanced read tree (`gen_imem_mux1` 4:1 -> `comb_imem_mux2` 8:1). Post-RCX diagnostics below confirm that single-cycle fetch-to-execute through this 32×18 DFF array bounds slow-corner frequency (`43.61 MHz` in run `48098694602`), motivating the Sprint S2 migration to pipelined `3 × RM_IHPSG13_1P_512x32_c2_bm_bist` foundry SRAM macros with a 2-word prefetch skid FIFO.
+1. **Balanced Instruction RAM Muxing & Combinational Depth Optimization (`src/pe_core.sv`, `src/pe_plse.sv`, `src/pe_shifter.sv`):**
+   - In the Sprint S1 baseline, each 32 × 18-bit micro-engine instruction array is structured as a synchronous DFF register file feeding an explicit 2-stage balanced read tree (`gen_imem_mux1` 4:1 -> `comb_imem_mux2` 8:1).
+   - Post-RCX diagnostics from run `48245018585` identified 38–42 logic-level cones through the single-cycle `pe_core` -> `pe_plse` -> `pe_crossbar` combinational loop, a `16×5` combinational divider multiplier (`eff_div_nz * bt`), 5 duplicated per-opcode dynamic pin-write loop decoders, duplicated `read_pin_range` barrel shifters, and deep combinational `ena` gating.
+   - Applied cycle-exact RTL timing optimizations (verified bit-for-bit across all differential tests):
+     - **Deferred `16×5` Sub-Bit Multiplier (`pe_plse.sv`):** Registered operand capture (`mul_pending_q`, `mul_div_q`, `mul_bt_q`) moves `mul_div_q * mul_bt_q` cleanly onto the Cycle `T+1` FF-to-FF path (since `half_pt >= 1` is only evaluated starting at `bit_phase_cnt == 1`), eliminating the deepest 41–42 level `pc -> bit_total_clks` cone.
+     - **`ena` Flip-Flop Isolation (`pe_core.sv`, `pe_plse.sv`):** Separated `raw_core_clk_en = core_en && (div_cnt == 16'd0)` from `ena` inside combinational execution/shaping/hold trees and pushed `ena` directly to the flip-flop / FIFO / shifter enables, cutting the 38-level `ena` cone (`54` violations) to shallow FF-enable logic.
+     - **Unified Shared Pin Shifters & LUT Masks (`pe_core.sv`, `pe_shifter.sv`):** Replaced duplicated `read_pin_range` calls with one pre-shifted `pins_in_shifted_24` (parallel to `imem` read), collapsed 5 per-opcode dynamic pin-write loops (`OUT`/`MOV`/`SET` `PINS`/`PINDIRS`) into a single shared 24-bit shifter with statically precomputed `out_pin_mask_24`/`set_pin_mask_24`, and replaced runtime `(1 << c) - 1` subtractors with constant mask LUTs without redundant masking.
+     - **Shannon-Expanded CRC & Precomputed Deglitch Choices (`pe_plse.sv`):** Precomputed `crc_step_0_w`/`crc_step_1_w` and per-pin filter outcomes `(val_if0, val_if1)` purely from FF state so incoming data selects via a single mux stage.
 2. **Host SPI 2-FF CDC & Direct MISO Flop (`src/pe_host_spi.sv`, `src/pe_crossbar.sv`):**
    - External asynchronous `HOST_CS_N`, `HOST_SCLK`, and `HOST_MOSI` inputs pass through dedicated 2-FF synchronizers (`cs_n_sync_q`, `sclk_sync_q`, `mosi_sync_q`) clocked at `60.0 MHz`, bounding reliable Host SPI operation to **`<= 5.0 MHz` (`f_clk / 12`)**.
    - `uo_out[0]` (`HOST_MISO`) is driven directly from `pe_host_spi.miso_bit_reg` (`spi_miso_out`), bypassing the secondary crossbar register stage in `pe_crossbar` to shave one clock period off MISO turnaround while keeping `uo_out[7:1]`, `uio_out[7:0]`, and `uio_oe[7:0]` cleanly FF-registered.
-3. **Explicit Timing Constraints (`src/constraint.sdc`):**
-   - Wired via `PNR_SDC_FILE` and `SIGNOFF_SDC_FILE` in `src/config.json`: `create_clock -name clk -period 16.667`, `set_clock_uncertainty 0.25`, `set_clock_transition 0.15`, `set_false_path -from [get_ports rst_n]`, `input_delay / output_delay = 3.333 ns` (20% of period), and `set_load 0.01 pF` (10 fF).
+3. **Split Setup/Hold Uncertainty & Explicit SDC (`src/constraint.sdc`):**
+   - Wired via `PNR_SDC_FILE` and `SIGNOFF_SDC_FILE` in `src/config.json`: `create_clock -name clk -period 16.667`, `set_clock_uncertainty -setup 0.25`, `set_clock_uncertainty -hold 0.08`, `set_clock_transition 0.15`, `set_false_path -from [get_ports rst_n]`, `input_delay / output_delay = 3.333 ns` (20% of period), and `set_load 0.01 pF` (10 fF). Splitting hold uncertainty from blanket `0.25 ns` -> `0.08 ns` eliminates over-constrained `sg13cmos5l_dlygate4sd3_1` hold-buffer bloat (`2,355` cells in run `48245018585`).
 4. **Isolated U-PLSE Combinational Hold & Loopback Paths (`src/pe_plse.sv`):**
    - `comb_plse_hold` depends strictly on registered counter state (`active_out_rem`, `hold_rem_ticks`, `stuffed_pending`), eliminating combinational timing loops across `pe_core` <-> `pe_plse`.
    - `irq_host_clr_mask` clears `irq_flags` at `posedge clk` without bypassing into combinational `pe_crossbar.irq_flags`, removing a pad-to-pad feedthrough path between Host SPI inputs (`ui_in[2:0]`) and `STATUS_IRQ` (`uo_out[1]`).
@@ -27,14 +33,14 @@
 | Parameter | Configured Value | Purpose |
 | :--- | :--- | :--- |
 | `CLOCK_PERIOD` | `16.667` | **60.0 MHz** RP2350-aligned system clock constraint |
-| `PNR_SDC_FILE` / `SIGNOFF_SDC_FILE` | `"dir::constraint.sdc"` | Loads explicit constraints (eliminates `base.sdc` fallback warnings) |
-| `SYNTH_STRATEGY` | `"AREA 0"` | Balanced area/speed ABC synthesis avoiding both `DELAY 4`'s 9,393-buffer explosion (`48004739093`) and `AREA 2`'s long cones (`48098694602`) |
-| `MAX_FANOUT_CONSTRAINT` | `16` | Eliminates the `3,026` unnecessary `buf_1` trees triggered by `MAX_FANOUT_CONSTRAINT: 8` while preserving transition limits |
-| `PL_TARGET_DENSITY_PCT` | `52` | Clusters communicating logic moderately inside the `8×4` core (`1.208 mm²`) to shorten wirelength |
+| `PNR_SDC_FILE` / `SIGNOFF_SDC_FILE` | `"dir::constraint.sdc"` | Loads explicit constraints with split setup (`0.25 ns`) / hold (`0.08 ns`) uncertainty |
+| `SYNTH_STRATEGY` / `SYNTH_ABC_BUFFERING` / `SYNTH_SIZING` | `"DELAY 1"` / `true` / `true` | Speed-oriented ABC synthesis with gate sizing & buffering instead of 100% `_1` drive cells (`0` `_2`/`_4` comb cells in `48245018585`) |
+| `MAX_FANOUT_CONSTRAINT` | `8` | Matches IHP `sg13cmos5l_stdcell` slow-corner library limit (`8`), eliminating `MaxFanout` violations |
+| `PL_TARGET_DENSITY_PCT` | `40` | Matches true `~35–38%` core utilization to prevent placement clustering and `Metal3` routing congestion |
 | `GRT_ADJUSTMENT` | `0.25` | Follows OpenROAD `[GRT-0704]` guidance, relieving routing congestion and preserving clock NDR |
-| `PL/GRT_RESIZER_HOLD_SLACK_MARGIN` | `0.05` / `0.05` | Avoids the `5,905`-cell `sg13cmos5l_dlygate4sd3_1` hold-buffer bloat triggered by `0.20/0.30` margins (on top of `0.25 ns` uncertainty) |
-| `PL/GRT_RESIZER_SETUP_SLACK_MARGIN` | `0.25` / `0.25` | Targets true critical setup paths without over-sizing 400+ false endpoints |
-| `DESIGN_REPAIR_MAX_SLEW/CAP_PCT` | `20` / `20` | Placement slew/cap repair margin (`GRT`: `25` / `25`) to prevent post-RCX slew/cap violations |
+| `PL/GRT_RESIZER_HOLD_SLACK_MARGIN` | `0.02` / `0.02` | Avoids `sg13cmos5l_dlygate4sd3_1` hold-buffer bloat (`2,355` cells in `48245018585`) while keeping positive fast-corner hold margin |
+| `PL/GRT_RESIZER_SETUP_SLACK_MARGIN` | `1.2` / `1.5` | Builds real GRT setup headroom before `OpenROAD.RCX` coupling capacitance extraction so Resizer upsizes weak `_1` drivers (`_41056_`, `_41045_`, etc.) |
+| `DESIGN_REPAIR_MAX_SLEW/CAP_PCT` | `45` / `45` (`GRT`: `50` / `50`) | Enforces conservative pre-RCX transition & capacitance margins so extracted coupling caps remain cleanly below `2.5074 ns` MaxSlew & `0.300 pF` MaxCap |
 | `DESIGN_REPAIR_BUFFER_OUTPUT_PORTS` | `true` | Buffers heavy output pad nets to eliminate post-RCX max-cap / max-slew violations |
 | `RUN_ANTENNA_REPAIR` / `GRT,DRT_ANTENNA_REPAIR_MARGIN` | `true` / `20` | Automatic antenna repair with 20% safety margin before/during DRT |
 | `RUN_MAGIC_DRC` / `RUN_KLAYOUT_DRC` | `false` / `true` | Disables Magic's `>42 min` full-chip DRC hang while enforcing fast native Foundry KLayout DRC in both LibreLane and `precheck` |
@@ -56,6 +62,14 @@
   - **`IRDropReport` (`nom_typ_1p20V_25C`):** `VPWR` worst drop `0.02%` (`1.93e-04 V`), `VGND` worst drop `0.01%` (`1.66e-04 V`), `100%` grid connectivity (`[INFO PSM-0040]`).
   - **Timeout Cause:** `Magic.DRC` started at `17:39:27Z` on `112,914` total instances (including decaps/fills) with `RLIMIT_NOFILE=65536` (`Tcl_Version<9` slow warning) and hit the `150m` workflow watchdog at `18:21:44Z`.
   - **North-Edge Pin Verification (`tt_block_8x4_pgvdd.def`):** Confirmed all 43 block I/O pins sit on the north edge (`y = 709.64..710.64 µm`, `x = 29.61..191.19 µm`), leaving the south edge (`y = 3.78 µm`) clear for Sprint S2 SRAM placement.
+
+- **Run `48245018585` (`DELAY 1`, 60 MHz, `tt_um_sandeep271958_uplse`, Dec 9–10):**
+  - Physical checks **100% clean**: `TrDRC: 0`, `KLayoutDRC: 0`, `Magic illegal overlaps: 0`, `Netgen LVS: 0` (`Circuits match uniquely`), `Antenna: 0` (`146` diodes), `Disconnected pins: 0`, `IRDropReport: 0 violations` (`VPWR` worst `0.000528 V`, `VGND` worst `0.000543 V`, `34,193` routed cells / `38.50%` utilization across `1,165,280 µm²` core).
+  - **`STAPostPNR` (Post-RCX Extracted):** `nom_fast_1p32V_m40C` = **`102.86 MHz`** (`+5.6127 ns` setup WS, `+0.0548 ns` hold WS, `0` setup/hold viols); `nom_typ_1p20V_25C` = **`68.44 MHz`** (`+1.5440 ns` setup WS, `27` MaxSlew, `1` MaxCap); `nom_slow_1p08V_125C` = **`43.01 MHz`** (`-6.5830 ns` WNS, `-1200.42 ns` TNS, `417` setup viols: `363` reg-to-reg from `c1_pc`, `c1_pin_base[2]`, `c0_pc` + `54` `ena`, `470` MaxSlew worst `4.2605 ns`, `8` MaxFanout, `1` MaxCap `0.3027 pF`).
+  - **Root Causes Proven From Extracted OpenROAD/Yosys Logs:**
+    1. `06-yosys-synthesis` (`DELAY 1` `&nf` w/o sizing/buffering) emitted 100% `_1` drive cells (`0` `_2`/`_4` comb cells), and `OpenROAD.ResizerTimingPostGRT` stopped after only `11` upsizes at `+0.257 ns` GRT margin under pre-RCX wire cap (`0.0969 fF/µm`) — then `OpenROAD.RCX` coupling extraction (`396,498` coupling caps) exposed overloaded `_1` nets (`_41056_/Y` `0.284 pF` -> `4.23 ns` slew / `3.03 ns` gate delay, `_41045_/Y` `0.303 pF` -> `3.88 ns` slew / `2.75 ns` delay).
+    2. Pre-PNR Yosys logic depth reached **42 levels** (`c0/c1_pc -> imem -> execute -> 16×5 mul -> pe_plse -> bit_total_clks`) and **38 levels** from `ena`.
+    3. Blanket `0.25 ns` hold uncertainty (`constraint.sdc`) + `0.05` hold margin inserted **`2,355 sg13cmos5l_dlygate4sd3_1`** hold buffers (`6,409` timing buffers total), contributing to `Metal3 63.92%` GRT demand and `87m 43s` DRT runtime.
 
 ### Target Signoff Gates (Tracked in CI)
 - **Sprint S1 Gate (`.github/workflows/gds.yaml` + `precheck` + `gl_test`):** Complete `gds` without timeout, `0` KLayout DRC errors, `0` Netgen LVS mismatches, `0` antenna violations, `0` hold violations, passing `precheck` & `gl_test`, and improved post-RCX slow-corner Fmax (full **60.0 MHz** slow-corner closure targets Sprint S2 pipelined SRAM fetch if single-cycle 32×18 DFF muxing remains below 60 MHz in `nom_slow_1p08V_125C`).

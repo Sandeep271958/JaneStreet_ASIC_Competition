@@ -46,13 +46,36 @@ module pe_shifter (
     output wire         isr_full_thresh
 );
 
+    function automatic logic [15:0] mask_lut(input logic [4:0] cnt);
+        case (cnt)
+            5'd1:    mask_lut = 16'h0001;
+            5'd2:    mask_lut = 16'h0003;
+            5'd3:    mask_lut = 16'h0007;
+            5'd4:    mask_lut = 16'h000F;
+            5'd5:    mask_lut = 16'h001F;
+            5'd6:    mask_lut = 16'h003F;
+            5'd7:    mask_lut = 16'h007F;
+            5'd8:    mask_lut = 16'h00FF;
+            5'd9:    mask_lut = 16'h01FF;
+            5'd10:   mask_lut = 16'h03FF;
+            5'd11:   mask_lut = 16'h07FF;
+            5'd12:   mask_lut = 16'h0FFF;
+            5'd13:   mask_lut = 16'h1FFF;
+            5'd14:   mask_lut = 16'h3FFF;
+            5'd15:   mask_lut = 16'h7FFF;
+            default: mask_lut = 16'hFFFF;
+        endcase
+    endfunction
+
     wire [4:0] eff_pull_th = (pull_thresh == 5'd0 || pull_thresh > 5'd16) ? 5'd16 : pull_thresh;
     wire [4:0] eff_push_th = (push_thresh == 5'd0 || push_thresh > 5'd16) ? 5'd16 : push_thresh;
 
     assign osr_empty_thresh = (osr_count >= eff_pull_th);
 
-    wire [4:0] eff_osr_c = (osr_shift_cnt == 5'd0 || osr_shift_cnt > 5'd16) ? 5'd16 : osr_shift_cnt;
-    wire [4:0] eff_isr_c = (isr_shift_cnt == 5'd0 || isr_shift_cnt > 5'd16) ? 5'd16 : isr_shift_cnt;
+    wire [4:0] eff_osr_c  = (osr_shift_cnt == 5'd0 || osr_shift_cnt > 5'd16) ? 5'd16 : osr_shift_cnt;
+    wire [4:0] eff_isr_c  = (isr_shift_cnt == 5'd0 || isr_shift_cnt > 5'd16) ? 5'd16 : isr_shift_cnt;
+    wire [3:0] comp_osr_c = eff_osr_c[4] ? 4'd0 : (4'd0 - eff_osr_c[3:0]);
+    wire [3:0] comp_isr_c = eff_isr_c[4] ? 4'd0 : (4'd0 - eff_isr_c[3:0]);
 
     wire [15:0] active_osr     = osr_pre_refill_en ? osr_pre_refill_data : osr;
     wire [4:0]  active_osr_cnt = osr_pre_refill_en ? 5'd0                : osr_count;
@@ -63,13 +86,14 @@ module pe_shifter (
     always_comb begin : comb_osr_shift
         logic [15:0] omask;
         logic [5:0]  osr_sum;
-        omask = (eff_osr_c == 5'd16) ? 16'hFFFF : ((16'd1 << eff_osr_c[3:0]) - 16'd1);
+        omask = mask_lut(eff_osr_c);
         if (out_shiftdir) begin
             osr_shifted_val = active_osr & omask;
-            osr_after_shift = (eff_osr_c == 5'd16) ? 16'h0000 : (active_osr >> eff_osr_c[3:0]);
+            osr_after_shift = eff_osr_c[4] ? 16'h0000 : (active_osr >> eff_osr_c[3:0]);
         end else begin
-            osr_shifted_val = (eff_osr_c == 5'd16) ? active_osr : ((active_osr >> (5'd16 - eff_osr_c)) & omask);
-            osr_after_shift = (eff_osr_c == 5'd16) ? 16'h0000 : (active_osr << eff_osr_c[3:0]);
+            // Shifting 16b right by (16 - C) naturally zero-extends above bit C-1
+            osr_shifted_val = active_osr >> comp_osr_c;
+            osr_after_shift = eff_osr_c[4] ? 16'h0000 : (active_osr << eff_osr_c[3:0]);
         end
         osr_sum = {1'b0, active_osr_cnt} + {1'b0, eff_osr_c};
         osr_after_cnt = (osr_sum >= 6'd16) ? 5'd16 : osr_sum[4:0];
@@ -80,12 +104,13 @@ module pe_shifter (
     always_comb begin : comb_isr_shift
         logic [15:0] imask;
         logic [5:0]  isr_sum;
-        imask = (eff_isr_c == 5'd16) ? 16'hFFFF : ((16'd1 << eff_isr_c[3:0]) - 16'd1);
+        imask = mask_lut(eff_isr_c);
         if (in_shiftdir) begin
-            isr_next_val = ((eff_isr_c == 5'd16) ? 16'h0000 : (isr >> eff_isr_c[3:0])) |
-                           ((isr_in_data & imask) << (5'd16 - eff_isr_c));
+            // Left shift by (16 - C) naturally discards bits >= C
+            isr_next_val = (eff_isr_c[4] ? 16'h0000 : (isr >> eff_isr_c[3:0])) |
+                           (isr_in_data << comp_isr_c);
         end else begin
-            isr_next_val = ((eff_isr_c == 5'd16) ? 16'h0000 : (isr << eff_isr_c[3:0])) |
+            isr_next_val = (eff_isr_c[4] ? 16'h0000 : (isr << eff_isr_c[3:0])) |
                            (isr_in_data & imask);
         end
         isr_sum = {1'b0, isr_count} + {1'b0, eff_isr_c};

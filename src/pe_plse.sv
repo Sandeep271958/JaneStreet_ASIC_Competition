@@ -146,34 +146,40 @@ module pe_plse (
     // -----------------------------------------------------------------------
     // 2. Digital Deglitch Filter (uio[7:0] and ui_in[7:3] = 13 protocol inputs)
     // -----------------------------------------------------------------------
-    // Flat history storage for external protocol pins 0..7 and 19..23
+    // Precompute filter outcomes for 0 and 1 purely from FF state so the
+    // combinational path from pin_in_raw[p] shrinks to a single 2:1 mux.
     logic [3:0] filt_hist_low  [0:7];
     logic [3:0] filt_hist_high [0:4];
     logic [7:0] filt_reg_low;
     logic [4:0] filt_reg_high;
 
-    function automatic logic compute_filt_bit(
-        input logic [3:0] hist4,
-        input logic       new_sample,
-        input logic       prev_out,
-        input logic [1:0] depth_sel
+    function automatic void compute_filt_choices(
+        input  logic [3:0] hist4,
+        input  logic       prev_out,
+        input  logic [1:0] depth_sel,
+        output logic       val_if0,
+        output logic       val_if1
     );
-        logic [4:0] win;
-        logic [2:0] ones;
-        win = {hist4[3:0], new_sample};
+        logic [2:0] ones2, ones3, ones4;
         case (depth_sel)
-            2'b00: compute_filt_bit = (win[0] == win[1]) ? win[0] : prev_out;
+            2'b00: begin
+                val_if0 = hist4[0] ? prev_out : 1'b0;
+                val_if1 = hist4[0] ? 1'b1     : prev_out;
+            end
             2'b01: begin
-                ones = {2'b0, win[0]} + {2'b0, win[1]} + {2'b0, win[2]};
-                compute_filt_bit = (ones >= 3'd2);
+                ones2   = {2'b0, hist4[0]} + {2'b0, hist4[1]};
+                val_if0 = (ones2 >= 3'd2);
+                val_if1 = (ones2 >= 3'd1);
             end
             2'b10: begin
-                ones = {2'b0, win[0]} + {2'b0, win[1]} + {2'b0, win[2]} + {2'b0, win[3]};
-                compute_filt_bit = (ones >= 3'd3);
+                ones3   = {2'b0, hist4[0]} + {2'b0, hist4[1]} + {2'b0, hist4[2]};
+                val_if0 = (ones3 >= 3'd3);
+                val_if1 = (ones3 >= 3'd2);
             end
             2'b11: begin
-                ones = {2'b0, win[0]} + {2'b0, win[1]} + {2'b0, win[2]} + {2'b0, win[3]} + {2'b0, win[4]};
-                compute_filt_bit = (ones >= 3'd3);
+                ones4   = {2'b0, hist4[0]} + {2'b0, hist4[1]} + {2'b0, hist4[2]} + {2'b0, hist4[3]};
+                val_if0 = (ones4 >= 3'd3);
+                val_if1 = (ones4 >= 3'd2);
             end
         endcase
     endfunction
@@ -183,15 +189,18 @@ module pe_plse (
 
     always_comb begin : comb_deglitch
         integer p;
+        logic   f0, f1;
         pin_in_filt = pin_in_raw;
         for (p = 0; p < 8; p = p + 1) begin
-            next_filt_low[p] = compute_filt_bit(filt_hist_low[p], pin_in_raw[p], filt_reg_low[p], filter_depth);
+            compute_filt_choices(filt_hist_low[p], filt_reg_low[p], filter_depth, f0, f1);
+            next_filt_low[p] = pin_in_raw[p] ? f1 : f0;
             if (deglitch_en) begin
                 pin_in_filt[p] = next_filt_low[p];
             end
         end
         for (p = 0; p < 5; p = p + 1) begin
-            next_filt_high[p] = compute_filt_bit(filt_hist_high[p], pin_in_raw[19 + p], filt_reg_high[p], filter_depth);
+            compute_filt_choices(filt_hist_high[p], filt_reg_high[p], filter_depth, f0, f1);
+            next_filt_high[p] = pin_in_raw[19 + p] ? f1 : f0;
             if (deglitch_en) begin
                 pin_in_filt[19 + p] = next_filt_high[p];
             end
@@ -210,6 +219,10 @@ module pe_plse (
     logic        active_tx, force_raw;
     logic        tx_p, tx_n;
     logic [15:0] bit_phase_cnt, bit_total_clks;
+    // Deferred 16x5 multiplier operand registers (breaks combinational mul out of pe_core->pe_plse path)
+    logic        mul_pending_q;
+    logic [15:0] mul_div_q;
+    logic [4:0]  mul_bt_q;
     logic        cur_raw_bit;
     logic        stuffed_pending, stuffed_bit_val;
     logic [4:0]  active_out_ticks, active_out_rem;
@@ -226,6 +239,9 @@ module pe_plse (
     logic        next_active_tx, next_force_raw;
     logic        next_tx_p, next_tx_n;
     logic [15:0] next_bit_phase_cnt, next_bit_total_clks;
+    logic        next_mul_pending;
+    logic [15:0] next_mul_div;
+    logic [4:0]  next_mul_bt;
     logic        next_cur_raw_bit;
     logic        next_stuffed_pending, next_stuffed_bit_val;
     logic [4:0]  next_active_out_ticks, next_active_out_rem;
@@ -233,12 +249,29 @@ module pe_plse (
     logic [4:0]  next_last_bit_ticks, next_ticks_since_tx;
     logic        next_seen_first_bit, next_just_stuffed;
 
-    // Independent combinational hold computation (purely from registered state -> zero loops)
+    // Precompute CRC next-values for bit=0/1 purely from registered state (Shannon expansion)
+    wire [15:0] crc_mask_w   = get_crc_mask(crc_width);
+    wire [15:0] crc_rpoly_w  = get_rpoly(cfg_crc_poly, crc_width);
+    wire        crc_msb_w    = (crc_width == 4'd5)  ? crc_val_out[4]  :
+                               (crc_width == 4'd8)  ? crc_val_out[7]  :
+                               (crc_width == 4'd15) ? crc_val_out[14] : crc_val_out[15];
+    wire        crc_fb0_w    = crc_reflect ? crc_val_out[0] : crc_msb_w;
+    wire [15:0] crc_shf_w    = crc_reflect ? ((crc_val_out >> 1) & crc_mask_w) : ((crc_val_out << 1) & crc_mask_w);
+    wire [15:0] crc_peff_w   = crc_reflect ? crc_rpoly_w : (cfg_crc_poly & crc_mask_w);
+    wire [15:0] crc_step_0_w = crc_shf_w ^ (crc_fb0_w ? crc_peff_w : 16'd0);
+    wire [15:0] crc_step_1_w = crc_shf_w ^ ((!crc_fb0_w) ? crc_peff_w : 16'd0);
+
+    // Compute bit_total_clks on the cycle AFTER accept_en directly from registered operands
+    wire [15:0] mul_prod_raw_w = mul_div_q * {11'd0, mul_bt_q};
+    wire [15:0] mul_prod_nz_w  = (mul_prod_raw_w == 16'd0) ? 16'd1 : mul_prod_raw_w;
+    wire [15:0] eff_total_clks = mul_pending_q ? mul_prod_nz_w : bit_total_clks;
+
+    // Independent combinational hold computation (isolated from ena to eliminate input-delay cone)
     logic [4:0] new_out_rem_w;
     always_comb begin : comb_plse_hold
         new_out_rem_w = active_out_rem;
         plse_hold     = 1'b0;
-        if (ena && core_en && core_clk_en) begin
+        if (core_en && core_clk_en) begin
             if (active_out_rem != 5'd0) begin
                 new_out_rem_w = active_out_rem - 5'd1;
             end
@@ -252,10 +285,11 @@ module pe_plse (
 
     always_comb begin : comb_plse
         logic [15:0] crc_mask;
+        logic        crc_was_reset;
         logic        accept_en;
         logic        accept_bit;
         logic        accept_is_stuffed;
-        logic [15:0] accept_total_clks;
+        logic [4:0]  accept_bt;
         logic [15:0] half_pt;
         logic        first_half_p;
         logic        second_half_p;
@@ -263,9 +297,10 @@ module pe_plse (
         logic [4:0]  bt;
         logic [4:0]  measured_bt;
 
-        crc_mask   = get_crc_mask(crc_width);
-        eff_div_nz = (last_eff_div == 16'd0) ? 16'd1 : last_eff_div;
-        half_pt    = 16'd1;
+        crc_mask      = crc_mask_w;
+        crc_was_reset = 1'b0;
+        eff_div_nz    = (last_eff_div == 16'd0) ? 16'd1 : last_eff_div;
+        half_pt       = 16'd1;
         first_half_p  = 1'b0;
         second_half_p = tx_p;
         bt            = 5'd1;
@@ -282,7 +317,10 @@ module pe_plse (
         next_tx_p             = tx_p;
         next_tx_n             = tx_n;
         next_bit_phase_cnt    = bit_phase_cnt;
-        next_bit_total_clks   = bit_total_clks;
+        next_bit_total_clks   = eff_total_clks;
+        next_mul_pending      = 1'b0;
+        next_mul_div          = mul_div_q;
+        next_mul_bt           = mul_bt_q;
         next_cur_raw_bit      = cur_raw_bit;
         next_stuffed_pending  = stuffed_pending;
         next_stuffed_bit_val  = stuffed_bit_val;
@@ -294,10 +332,10 @@ module pe_plse (
         next_seen_first_bit   = seen_first_bit;
         next_just_stuffed     = just_stuffed;
 
-        accept_en          = 1'b0;
-        accept_bit         = 1'b0;
-        accept_is_stuffed  = 1'b0;
-        accept_total_clks  = bit_total_clks;
+        accept_en         = 1'b0;
+        accept_bit        = 1'b0;
+        accept_is_stuffed = 1'b0;
+        accept_bt         = active_out_ticks;
 
         // SPI register sync pulses
         if (line_ctrl_wr_pulse) begin
@@ -314,14 +352,15 @@ module pe_plse (
             next_crc_en = cfg_crc_ctrl[4];
         end
         if (crc_reset_pulse) begin
-            next_crc_val = cfg_crc_init & crc_mask;
+            next_crc_val  = cfg_crc_init & crc_mask;
+            crc_was_reset = 1'b1;
         end
 
-        if (ena && core_en) begin
+        if (core_en) begin
             // 1. Sub-bit line coder clock tick (Manchester / Diff Manchester / RZ)
             if (active_tx) begin
                 next_bit_phase_cnt = bit_phase_cnt + 16'd1;
-                half_pt = (bit_total_clks >> 1);
+                half_pt = (eff_total_clks >> 1);
                 if (half_pt == 16'd0) half_pt = 16'd1;
                 if (next_bit_phase_cnt == half_pt) begin
                     case (line_mode)
@@ -358,7 +397,7 @@ module pe_plse (
                         accept_en            = 1'b1;
                         accept_bit           = stuffed_bit_val;
                         accept_is_stuffed    = 1'b1;
-                        accept_total_clks    = eff_div_nz * {11'd0, active_out_ticks};
+                        accept_bt            = active_out_ticks;
                     end
                 end
 
@@ -370,7 +409,8 @@ module pe_plse (
                 if (!plse_hold) begin
                     if (inline_ctrl_valid) begin
                         if (inline_ctrl_val[0]) begin
-                            next_crc_val = cfg_crc_init & crc_mask;
+                            next_crc_val  = cfg_crc_init & crc_mask;
+                            crc_was_reset = 1'b1;
                         end
                         next_crc_en = inline_ctrl_val[1];
                         if (inline_ctrl_val[2]) begin
@@ -430,9 +470,11 @@ module pe_plse (
                             accept_en             = 1'b1;
                             accept_bit            = tx_bit_val;
                             accept_is_stuffed     = 1'b0;
-                            accept_total_clks     = eff_div_nz * {11'd0, bt};
+                            accept_bt             = bt;
                         end else if (next_crc_en && !crc_dir) begin
-                            next_crc_val = step_crc_fn(next_crc_val, tx_bit_val, cfg_crc_poly, crc_width, crc_reflect);
+                            next_crc_val = crc_was_reset
+                                ? step_crc_fn(next_crc_val, tx_bit_val, cfg_crc_poly, crc_width, crc_reflect)
+                                : (tx_bit_val ? crc_step_1_w : crc_step_0_w);
                         end
                     end
                 end
@@ -440,14 +482,18 @@ module pe_plse (
 
             // 4. Execute accept_tx_bit (from OUT PINS or stuffed-bit injector)
             if (accept_en) begin
-                next_force_raw      = 1'b0;
-                next_active_tx      = 1'b1;
-                next_cur_raw_bit    = accept_bit;
-                next_bit_total_clks = (accept_total_clks == 16'd0) ? 16'd1 : accept_total_clks;
-                next_bit_phase_cnt  = 16'd0;
+                next_force_raw     = 1'b0;
+                next_active_tx     = 1'b1;
+                next_cur_raw_bit   = accept_bit;
+                next_mul_pending   = 1'b1;
+                next_mul_div       = eff_div_nz;
+                next_mul_bt        = (accept_bt == 5'd0) ? 5'd1 : accept_bt;
+                next_bit_phase_cnt = 16'd0;
 
                 if (!accept_is_stuffed && next_crc_en && !crc_dir) begin
-                    next_crc_val = step_crc_fn(next_crc_val, accept_bit, cfg_crc_poly, crc_width, crc_reflect);
+                    next_crc_val = crc_was_reset
+                        ? step_crc_fn(next_crc_val, accept_bit, cfg_crc_poly, crc_width, crc_reflect)
+                        : (accept_bit ? crc_step_1_w : crc_step_0_w);
                 end
 
                 case (line_mode)
@@ -554,7 +600,7 @@ module pe_plse (
     always_ff @(posedge clk) begin
         if (!rst_n || sw_rst) begin
             crc_en_reg       <= 1'b0;
-            crc_val_out      <= cfg_crc_init & get_crc_mask(crc_width);
+            crc_val_out      <= cfg_crc_init & crc_mask_w;
             nrzi_state       <= 1'b0;
             dm_state         <= 1'b0;
             stuff_cnt        <= 3'd0;
@@ -565,6 +611,9 @@ module pe_plse (
             tx_n             <= diff_out ? 1'b1 : 1'b0;
             bit_phase_cnt    <= 16'd0;
             bit_total_clks   <= 16'd1;
+            mul_pending_q    <= 1'b0;
+            mul_div_q        <= 16'd1;
+            mul_bt_q         <= 5'd1;
             cur_raw_bit      <= 1'b0;
             stuffed_pending  <= 1'b0;
             stuffed_bit_val  <= 1'b0;
@@ -579,7 +628,7 @@ module pe_plse (
             filt_reg_high    <= 5'd0;
             for (fi = 0; fi < 8; fi = fi + 1) filt_hist_low[fi]  <= 4'd0;
             for (fi = 0; fi < 5; fi = fi + 1) filt_hist_high[fi] <= 4'd0;
-        end else begin
+        end else if (ena) begin
             crc_en_reg       <= next_crc_en;
             crc_val_out      <= next_crc_val;
             nrzi_state       <= next_nrzi;
@@ -592,6 +641,9 @@ module pe_plse (
             tx_n             <= next_tx_n;
             bit_phase_cnt    <= next_bit_phase_cnt;
             bit_total_clks   <= next_bit_total_clks;
+            mul_pending_q    <= next_mul_pending;
+            mul_div_q        <= next_mul_div;
+            mul_bt_q         <= next_mul_bt;
             cur_raw_bit      <= next_cur_raw_bit;
             stuffed_pending  <= next_stuffed_pending;
             stuffed_bit_val  <= next_stuffed_bit_val;
@@ -603,7 +655,7 @@ module pe_plse (
             seen_first_bit   <= next_seen_first_bit;
             just_stuffed     <= next_just_stuffed;
 
-            if (ena && core_en) begin
+            if (core_en) begin
                 for (fi = 0; fi < 8; fi = fi + 1) begin
                     filt_hist_low[fi] <= {filt_hist_low[fi][2:0], pin_in_raw[fi]};
                     filt_reg_low[fi]  <= next_filt_low[fi];
@@ -612,6 +664,26 @@ module pe_plse (
                     filt_hist_high[fi] <= {filt_hist_high[fi][2:0], pin_in_raw[19 + fi]};
                     filt_reg_high[fi]  <= next_filt_high[fi];
                 end
+            end
+        end else begin
+            // Preserve synchronous SPI pulse sensitivity even while ena=0 and retire any pending mul
+            mul_pending_q  <= 1'b0;
+            bit_total_clks <= eff_total_clks;
+            if (line_ctrl_wr_pulse) begin
+                nrzi_state     <= 1'b0;
+                dm_state       <= 1'b0;
+                stuff_cnt      <= 3'd0;
+                last_bit       <= 1'b0;
+                last_bit_ticks <= 5'd1;
+                ticks_since_tx <= 5'd0;
+                seen_first_bit <= 1'b0;
+                just_stuffed   <= 1'b0;
+            end
+            if (crc_ctrl_wr_pulse) begin
+                crc_en_reg <= cfg_crc_ctrl[4];
+            end
+            if (crc_reset_pulse) begin
+                crc_val_out <= cfg_crc_init & crc_mask_w;
             end
         end
     end
