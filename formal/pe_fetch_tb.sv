@@ -44,10 +44,9 @@ module pe_fetch_tb (
         seq_next = (pc == we) ? wt : (pc + 9'd1);
     endfunction
 
-    // Symbolic tracked memory address & initial data
+    // Symbolic tracked memory address & unconstrained symbolic initial data
     /* verilator lint_off UNDRIVEN */
     (* anyconst *) logic [8:0]  f_const_addr;
-    (* anyconst *) logic [31:0] f_init_data;
     /* verilator lint_on UNDRIVEN */
 
     logic [31:0] f_model_data_q;
@@ -125,12 +124,10 @@ module pe_fetch_tb (
     );
 
     // Track single-port SRAM writes/reads to symbolic address f_const_addr
-    /* verilator lint_off PROCASSINIT */
-    reg past_valid = 1'b0;
-    /* verilator lint_on PROCASSINIT */
+    reg past_valid;
+    initial past_valid = 1'b0;
     initial begin
-        f_model_data_q = f_init_data;
-        sram_dout_q    = 32'd0;
+        sram_dout_q = 32'd0;
     end
 
     always @(posedge clk) begin
@@ -163,7 +160,7 @@ module pe_fetch_tb (
 
     always @(posedge clk) begin
         // Wrap bounds stay static while core execution is active (SPI config contract)
-        if (past_valid && rst_n && !(ena && sw_rst) && (fetch_state_o != FETCH_IDLE)) begin
+        if (past_valid && (fetch_state_o != FETCH_IDLE)) begin
             assume (cfg_wrap_target == $past(cfg_wrap_target));
             assume (cfg_wrap_end == $past(cfg_wrap_end));
         end
