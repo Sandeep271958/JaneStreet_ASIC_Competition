@@ -1,14 +1,21 @@
 `default_nettype none
 
 /**
- * Protocol Micro-Engine Core (18-bit ISA v2.0).
+ * Protocol Micro-Engine Core v3.1 (24-bit ISA + [31:24] Tags, 512x32 SRAM Fetch).
  *
- * Features:
- *   - 32 x 18-bit synchronous DFF instruction register file with 2-stage balanced read mux
- *   - 16.8 fixed-point fractional clock divider (first-order delta-sigma accumulator)
- *   - 4-bit inline delay counter & concurrent 3-bit Dynamic OE Side-Set [17:15]
- *   - Integrated 16-bit OSR/ISR shifter and 4-word TX/RX FIFOs
- *   - U-PLSE handshaking interface (plse_hold stall, bit-TX strobe, CRC readback)
+ * Upgrades over v2.0 `pe_core.sv` per `docs/ARCHITECTURE.md` §3–§4:
+ *   - Replaces 32x18 DFF IMEM + 32:1 mux with `pe_fetch` driving external
+ *     512x32 IHP SRAM (`RM_IHPSG13_1P_512x32`) + 2-word prefetch Skid FIFO.
+ *   - Implements 32-bit ISA v3.1:
+ *       [31]    odd parity check -> `sram_parity_err_out`
+ *       [26]    `TRACE_MARK`
+ *       [25]    `FAULT_ARM`
+ *       [24]    `BRKPT` (+ `dbg_step` single-step)
+ *       [23:21] 3-bit Dynamic OE Side-Set
+ *       [20:16] 5-bit Inline Delay (0..31 cycles)
+ *       [15:12] 4-bit Opcode (`JMP, WAIT, IN, OUT, PUSH/PULL, MOV, SET, IRQ,
+ *                             ALU, TIME, CDR_SYNC, INJ_CTRL, TRACE_TRIG, NOP`)
+ *       [11:0]  12-bit Operand
  */
 module pe_core #(
     parameter logic [4:0] DEFAULT_OUT_BASE = 5'd10,
@@ -19,24 +26,37 @@ module pe_core #(
     input  wire        ena,
     input  wire        core_en,
     input  wire        sw_rst,
+    input  wire        dbg_step,
 
-    // Program memory write interface (from Host SPI)
+    // Program memory write interface (from Host SPI, active when !core_en)
     input  wire        imem_wr_en,
-    input  wire [4:0]  imem_wr_addr,
-    input  wire [17:0] imem_wr_data,
+    input  wire [8:0]  imem_wr_addr,
+    input  wire [31:0] imem_wr_data,
+
+    // Registered boundary interface to external 512x32 SRAM macro
+    output wire [8:0]  imem_sram_addr,
+    output wire        imem_sram_men,   // Top-level MUST gate .A_MEN(imem_sram_men & ena)
+    output wire        imem_sram_ren,
+    output wire        imem_sram_wen,
+    output wire [31:0] imem_sram_wdata,
+    input  wire [31:0] imem_sram_dout,
 
     // Configuration registers (from Host SPI)
     input  wire [15:0] cfg_div_int,
     input  wire [7:0]  cfg_div_frac,
-    input  wire [15:0] cfg_exec_ctrl,   // [4:0]=wrap_target, [9:5]=wrap_end, [14:10]=jmp_pin, [15]=ss_oe_en
-    input  wire [15:0] cfg_shift_ctrl,  // [4:0]=pull_th, [9:5]=push_th, [10]=autopull, [11]=autopush, [12]=out_dir, [13]=in_dir, [14]=ss_en
+    input  wire [15:0] cfg_wrap_target, // [8:0]=wrap_target, [13:9]=jmp_pin, [14]=ss_oe_en, [15]=cdr_en
+    input  wire [15:0] cfg_wrap_end,    // [8:0]=wrap_end, [15:9]=cdr_phase_offs (signed 7-bit)
+    input  wire [15:0] cfg_shift_ctrl,  // [4:0]=pull_th, [9:5]=push_th, [10]=autopull, [11]=autopush, [12]=out_dir, [13]=in_dir, [14]=ss_en, [15]=rx_destuff_en
     input  wire [15:0] cfg_pin_base,    // [4:0]=out_base, [9:5]=set_base, [14:10]=in_base
     input  wire [15:0] cfg_pin_side,    // [4:0]=ss_pin_a, [9:5]=ss_pin_b, [14:10]=ss_oe_pin
     input  wire [7:0]  cfg_pin_width,   // [3:0]=out_count, [7:4]=set_count
+    input  wire        cfg_chain_out_en,// SYS_CTRL.chain_01 (Core0) / SYS_CTRL.chain_10 (Core1)
 
-    // Host FIFO access
+    // Host & Chain-In FIFO access (every FIFO stays strictly single-writer / single-reader)
     input  wire        host_tx_push,
     input  wire [15:0] host_tx_data,
+    input  wire        chain_rx_push,
+    input  wire [15:0] chain_rx_data,
     input  wire        host_rx_pop,
     output wire [15:0] host_rx_data,
     output wire        tx_fifo_full,
@@ -44,27 +64,44 @@ module pe_core #(
     output wire        rx_fifo_full,
     output wire        rx_fifo_empty,
 
-    // Pin inputs (filtered by U-PLSE) and inter-core IRQ
+    // Zero-host peer PUSH (dir=0, chain=1) output port
+    input  wire        peer_tx_fifo_full,
+    output logic       chain_tx_push,
+    output logic [15:0] chain_tx_wdata,
+
+    // Pin inputs, EXT_TRIG, PAT_MATCH, TIMESTAMP & inter-core IRQ
     input  wire [23:0] pin_in_filt,
+    input  wire        ext_trig_in,
     input  wire [7:0]  irq_flags_in,
+    input  wire [15:0] cfg_timestamp,
     output logic [7:0] irq_set_mask,
     output logic [7:0] irq_clr_mask,
 
-    // U-PLSE interface
+    // U-PLSE & Sideband interfaces
     input  wire        plse_hold,
-    input  wire [15:0] plse_crc_val,
-    input  wire        plse_se0_status,
+    input  wire [31:0] plse_crc_val,
+    input  wire        plse_pat_status,
+    input  wire        cdr_resync_pulse,
     output wire        core_clk_en_out,
     output wire [15:0] last_eff_div_out,
     output logic       plse_tx_bit_valid,
     output logic       plse_tx_bit_val,
-    output logic [3:0] plse_tx_delay,
+    output logic [4:0] plse_tx_delay,
+    output logic       plse_fault_arm,
     output logic       plse_set_bypass_valid,
     output logic [1:0] plse_set_bypass_val,
     output logic       plse_inline_ctrl_valid,
     output logic [4:0] plse_inline_ctrl_val,
+    output logic       xbar_od_lsb_wr,
+    output logic [4:0] xbar_od_lsb_val,
+    output logic       inj_ctrl_valid,
+    output logic [2:0] inj_ctrl_cmd,
+    output logic [8:0] inj_ctrl_arg,
+    output logic       trace_trig_valid,
+    output logic [1:0] trace_trig_cmd,
+    output logic       trace_mark_pulse,
 
-    // Pin drive outputs (both registered state for loopback and combinational next-state for pad FFs)
+    // Pin drive outputs (registered state for loopback and combinational next-state for pad FFs)
     output logic [23:0] pin_out_mask,
     output logic [23:0] pin_out_val,
     output logic [23:0] pin_oe_mask,
@@ -74,69 +111,31 @@ module pe_core #(
     output logic [23:0] next_pin_oe_mask,
     output logic [23:0] next_pin_oe_val,
 
-    // Status
+    // Debug & Status outputs
     output logic        stalled_out,
-    output logic [4:0]  pc_out
+    output wire         fetch_stall_out,
+    output wire  [8:0]  pc_out,
+    output logic        brkpt_hit_out,
+    output logic        sram_parity_err_out,
+    output logic        rx_ovf_out
 );
 
-    // Gate software reset and host access strobes on chip enable (T2.2a)
     wire sw_rst_eff       = ena && sw_rst;
+    wire imem_wr_en_eff   = ena && imem_wr_en;
     wire host_tx_push_eff = ena && host_tx_push;
+    wire chain_rx_eff     = ena && chain_rx_push;
     wire host_rx_pop_eff  = ena && host_rx_pop;
 
     // -----------------------------------------------------------------------
-    // 1. Synchronous 32 x 18-bit Instruction Register File (2-stage read mux)
+    // 1. Decode Configuration Registers
     // -----------------------------------------------------------------------
-    logic [17:0] imem [0:31];
+    wire [8:0] wrap_target = cfg_wrap_target[8:0];
+    wire [4:0] jmp_pin     = cfg_wrap_target[13:9];
+    wire       sideset_oe_en = cfg_wrap_target[14];
+    wire       cdr_en        = cfg_wrap_target[15];
 
-    integer im_i;
-    always_ff @(posedge clk) begin
-        if (!rst_n) begin
-            for (im_i = 0; im_i < 32; im_i = im_i + 1) begin
-                imem[im_i] <= 18'd0;
-            end
-        end else if (ena && imem_wr_en) begin
-            imem[imem_wr_addr] <= imem_wr_data;
-        end
-    end
-
-    // Balanced two-stage 32:1 mux (eight 4:1 stage-1 muxes -> one 8:1 stage-2 mux)
-    logic [17:0] mux_stage1 [0:7];
-    logic [17:0] imem_rdata;
-    genvar g;
-    generate
-        for (g = 0; g < 8; g = g + 1) begin : gen_imem_mux1
-            always_comb begin
-                case (pc_out[1:0])
-                    2'd0: mux_stage1[g] = imem[{g[2:0], 2'd0}];
-                    2'd1: mux_stage1[g] = imem[{g[2:0], 2'd1}];
-                    2'd2: mux_stage1[g] = imem[{g[2:0], 2'd2}];
-                    2'd3: mux_stage1[g] = imem[{g[2:0], 2'd3}];
-                endcase
-            end
-        end
-    endgenerate
-
-    always_comb begin : comb_imem_mux2
-        case (pc_out[4:2])
-            3'd0: imem_rdata = mux_stage1[0];
-            3'd1: imem_rdata = mux_stage1[1];
-            3'd2: imem_rdata = mux_stage1[2];
-            3'd3: imem_rdata = mux_stage1[3];
-            3'd4: imem_rdata = mux_stage1[4];
-            3'd5: imem_rdata = mux_stage1[5];
-            3'd6: imem_rdata = mux_stage1[6];
-            3'd7: imem_rdata = mux_stage1[7];
-        endcase
-    end
-
-    // -----------------------------------------------------------------------
-    // 2. Unpacked Config Signals
-    // -----------------------------------------------------------------------
-    wire [4:0] wrap_target  = cfg_exec_ctrl[4:0];
-    wire [4:0] wrap_end     = cfg_exec_ctrl[9:5];
-    wire [4:0] jmp_pin      = cfg_exec_ctrl[14:10];
-    wire       sideset_oe_en = cfg_exec_ctrl[15];
+    wire [8:0] wrap_end       = cfg_wrap_end[8:0];
+    wire signed [6:0] cdr_trim = $signed(cfg_wrap_end[15:9]);
 
     wire [4:0] pull_thresh  = cfg_shift_ctrl[4:0];
     wire [4:0] push_thresh  = cfg_shift_ctrl[9:5];
@@ -157,20 +156,112 @@ module pe_core #(
     wire [3:0] out_count    = (cfg_pin_width[3:0] == 4'd0) ? 4'd1 : cfg_pin_width[3:0];
     wire [3:0] set_count    = (cfg_pin_width[7:4] == 4'd0) ? 4'd1 : cfg_pin_width[7:4];
 
+    // Signed-trim CDR reload: clamp((DIV_INT >> 1) + trim, 1, DIV_INT)
+    wire [15:0] div_int_eff = (cfg_div_int == 16'd0) ? 16'd1 : cfg_div_int;
+    wire signed [16:0] cdr_sum_signed =
+        $signed({2'b00, div_int_eff[15:1]}) + $signed({{10{cdr_trim[6]}}, cdr_trim});
+    wire [15:0] cdr_reload_clamped =
+        (cdr_sum_signed < 17'sd1) ? 16'd1 :
+        (cdr_sum_signed > $signed({1'b0, div_int_eff})) ? div_int_eff :
+        cdr_sum_signed[15:0];
+    wire [15:0] cdr_reload_m1 = (cdr_reload_clamped > 16'd0) ? (cdr_reload_clamped - 16'd1) : 16'd0;
+
     // -----------------------------------------------------------------------
-    // 3. 16.8 Fixed-Point Fractional Clock Divider
+    // 2. 2-Cycle Registered-Boundary SRAM Fetch & 2-Word Skid FIFO (`pe_fetch`)
+    // -----------------------------------------------------------------------
+    logic        retire_seq;
+    logic        branch_taken;
+    logic [8:0]  branch_target;
+
+    wire         ir_valid;
+    wire [31:0]  ir_word;
+    wire [8:0]   ir_pc;
+    wire         ir_brkpt;
+    wire         ir_fault_arm;
+    wire         ir_trace_mark;
+    wire         ir_parity_err;
+    wire         fetch_stall_raw;
+
+    wire [1:0]   fetch_state_unused;
+    wire [1:0]   skid_occ_unused;
+    wire         sram_rd_s1_unused;
+    wire [8:0]   skid_pc0_unused, skid_pc1_unused, sram_rd_s1_pc_unused;
+    wire [8:0]   prefetch_pc_unused, refill_target_unused, resume_pc_unused;
+`ifdef FORMAL
+    wire [31:0]  skid0_unused, skid1_unused;
+    wire         ir_valid_q_unused;
+`endif
+
+    pe_fetch u_fetch (
+        .clk             (clk),
+        .rst_n           (rst_n),
+        .ena             (ena),
+        .core_en         (core_en),
+        .sw_rst          (sw_rst_eff),
+        .cfg_wrap_target (wrap_target),
+        .cfg_wrap_end    (wrap_end),
+        .imem_wr_en      (imem_wr_en_eff),
+        .imem_wr_addr    (imem_wr_addr),
+        .imem_wr_data    (imem_wr_data),
+        .retire_seq      (ena ? retire_seq : 1'b0),
+        .branch_taken    (ena ? branch_taken : 1'b0),
+        .branch_target   (branch_target),
+        .ir_valid        (ir_valid),
+        .ir_word         (ir_word),
+        .ir_pc           (ir_pc),
+        .ir_brkpt        (ir_brkpt),
+        .ir_fault_arm    (ir_fault_arm),
+        .ir_trace_mark   (ir_trace_mark),
+        .ir_parity_err   (ir_parity_err),
+        .fetch_stall     (fetch_stall_raw),
+        .sram_addr_q     (imem_sram_addr),
+        .sram_men_q      (imem_sram_men),
+        .sram_ren_q      (imem_sram_ren),
+        .sram_wen_q      (imem_sram_wen),
+        .sram_wdata_q    (imem_sram_wdata),
+        .sram_dout       (imem_sram_dout),
+        .fetch_state_o   (fetch_state_unused),
+        .skid_occ_o      (skid_occ_unused),
+        .sram_rd_s1_o    (sram_rd_s1_unused),
+        .skid_pc0_o      (skid_pc0_unused),
+        .skid_pc1_o      (skid_pc1_unused),
+        .sram_rd_s1_pc_o (sram_rd_s1_pc_unused),
+        .prefetch_pc_o   (prefetch_pc_unused),
+        .refill_target_o (refill_target_unused),
+        .resume_pc_o     (resume_pc_unused)
+`ifdef FORMAL
+        ,
+        .skid0_o         (skid0_unused),
+        .skid1_o         (skid1_unused),
+        .ir_valid_q_o    (ir_valid_q_unused)
+`endif
+    );
+
+    assign pc_out = ir_pc;
+
+    // -----------------------------------------------------------------------
+    // 3. 16.8 Fixed-Point Fractional Clock Divider + CDR Reload
     // -----------------------------------------------------------------------
     logic [15:0] div_cnt;
     logic [7:0]  frac_accum;
     logic [15:0] last_eff_div;
 
-    wire [8:0]  div_accum_sum   = {1'b0, frac_accum} + {1'b0, cfg_div_frac};
-    wire [15:0] cur_eff_div     = ((cfg_div_int == 16'd0) ? 16'd1 : cfg_div_int) + {15'd0, div_accum_sum[8]};
-    wire        raw_core_clk_en = core_en && (div_cnt == 16'd0);
-    wire        core_clk_en     = ena && raw_core_clk_en;
+    logic [4:0]  delay_cnt;
+    logic        exec_pending;
+    logic [31:0] exec_instr;
 
+    wire need_ir_now     = (delay_cnt == 5'd0) && !exec_pending;
+    wire fetch_stall     = core_en && (div_cnt == 16'd0) && need_ir_now && !ir_valid;
+    wire raw_core_clk_en = core_en && (div_cnt == 16'd0) && (!need_ir_now || ir_valid);
+
+    wire [8:0]  div_accum_sum = {1'b0, frac_accum} + {1'b0, cfg_div_frac};
+    wire [15:0] cur_eff_div   = div_int_eff + {15'd0, div_accum_sum[8]};
+
+    assign fetch_stall_out  = fetch_stall;
     assign core_clk_en_out  = raw_core_clk_en;
     assign last_eff_div_out = (div_cnt == 16'd0) ? cur_eff_div : last_eff_div;
+
+    logic cdr_sync_reload_now;
 
     always_ff @(posedge clk) begin
         if (!rst_n || sw_rst_eff) begin
@@ -178,7 +269,13 @@ module pe_core #(
             frac_accum   <= 8'd0;
             last_eff_div <= 16'd1;
         end else if (ena && core_en) begin
-            if (div_cnt == 16'd0) begin
+            if ((cdr_en && cdr_resync_pulse) || (raw_core_clk_en && cdr_sync_reload_now)) begin
+                div_cnt      <= cdr_reload_m1;
+                last_eff_div <= cur_eff_div;
+            end else if (fetch_stall) begin
+                // Hold divider at zero while waiting for SRAM refill (REFILL1/2)
+                div_cnt <= 16'd0;
+            end else if (div_cnt == 16'd0) begin
                 frac_accum   <= div_accum_sum[7:0];
                 last_eff_div <= cur_eff_div;
                 div_cnt      <= cur_eff_div - 16'd1;
@@ -189,7 +286,7 @@ module pe_core #(
     end
 
     // -----------------------------------------------------------------------
-    // 4. TX / RX FIFOs and 16-bit OSR / ISR Shifter
+    // 4. TX / RX FIFOs and 16-bit OSR / ISR Shifters
     // -----------------------------------------------------------------------
     logic        raw_tx_pop;
     wire  [15:0] tx_rdata;
@@ -200,15 +297,17 @@ module pe_core #(
     wire         rx_almost_full_unused;
     wire  [2:0]  rx_count_unused;
 
-    wire tx_pop  = ena & raw_tx_pop;
-    wire rx_push = ena & raw_rx_push;
+    wire tx_wr_en   = host_tx_push_eff || chain_rx_eff;
+    wire [15:0] tx_wr_data = chain_rx_eff ? chain_rx_data : host_tx_data;
+    wire tx_pop     = ena && raw_tx_pop;
+    wire rx_push    = ena && raw_rx_push;
 
     pe_fifo #(.WIDTH(16), .DEPTH(4)) u_tx_fifo (
         .clk         (clk),
         .rst_n       (rst_n),
         .sw_rst      (sw_rst_eff),
-        .wr_en       (host_tx_push_eff),
-        .wr_data     (host_tx_data),
+        .wr_en       (tx_wr_en),
+        .wr_data     (tx_wr_data),
         .rd_en       (tx_pop),
         .rd_data     (tx_rdata),
         .full        (tx_fifo_full),
@@ -231,7 +330,7 @@ module pe_core #(
         .count       (rx_count_unused)
     );
 
-    // Helper: bit-reverse 16 bits
+    // Helper functions
     function automatic logic [15:0] bitrev16(input logic [15:0] v);
         integer b;
         for (b = 0; b < 16; b = b + 1) begin
@@ -239,7 +338,6 @@ module pe_core #(
         end
     endfunction
 
-    // Helper: constant mask LUT from pin width (1..15)
     function automatic logic [15:0] width_to_mask16(input logic [3:0] cnt);
         case (cnt)
             4'd1:    width_to_mask16 = 16'h0001;
@@ -260,35 +358,44 @@ module pe_core #(
         endcase
     endfunction
 
-    // Precompute shifted inputs and static write masks in parallel with imem read
     wire [23:0] pins_in_shifted_24 = (in_base < 5'd24) ? (pin_in_filt >> in_base) : 24'd0;
     wire [15:0] pins_in_base16     = pins_in_shifted_24[15:0];
     wire [23:0] out_pin_mask_24    = (out_base < 5'd24) ? ({8'd0, width_to_mask16(out_count)} << out_base) : 24'd0;
     wire [23:0] set_pin_mask_24    = (set_base < 5'd24) ? ({8'd0, width_to_mask16(set_count) & 16'h001F} << set_base) : 24'd0;
 
+    // -----------------------------------------------------------------------
+    // 5. Execution & Status Registers + Instruction Decode (ISA v3.1)
+    // -----------------------------------------------------------------------
     logic [15:0] reg_x;
     logic [15:0] reg_y;
-    logic [3:0]  delay_cnt;
-    logic        exec_pending;
-    logic [17:0] exec_instr;
+    logic [15:0] ts_anchor_q;
     logic        irq_wait_armed;
+    logic        wait_edge_armed_q;
+    logic        prev_wait_val_q;
+    logic        brkpt_step_armed_q;
 
-    // Status word for IN/MOV STATUS
     wire [15:0] status_word = {
-        11'd0,
-        plse_se0_status,
+        8'd0,
+        rx_ovf_out,
+        sram_parity_err_out,
+        brkpt_hit_out,
+        plse_pat_status,
         rx_fifo_full,
         rx_fifo_empty,
         tx_fifo_full,
         tx_fifo_empty
     };
 
-    // Instruction decode signals
-    wire [17:0] active_instr = exec_pending ? exec_instr : imem_rdata;
-    wire [2:0]  inst_side    = active_instr[17:15];
-    wire [3:0]  inst_delay   = active_instr[14:11];
-    wire [2:0]  inst_op      = active_instr[10:8];
-    wire [7:0]  inst_opnd    = active_instr[7:0];
+    wire [23:0] active_instr = exec_pending ? exec_instr[23:0] : ir_word[23:0];
+    wire        act_brkpt    = !exec_pending && ir_brkpt;
+    wire        act_fault    = !exec_pending && ir_fault_arm;
+    wire        act_tmark    = !exec_pending && ir_trace_mark;
+    wire        act_parity   = !exec_pending && ir_parity_err;
+
+    wire [2:0]  inst_side    = active_instr[23:21];
+    wire [4:0]  inst_delay   = active_instr[20:16];
+    wire [3:0]  inst_op      = active_instr[15:12];
+    wire [11:0] inst_opnd    = active_instr[11:0];
     wire [4:0]  eff_in_c     = (inst_opnd[4:0] == 5'd0 || inst_opnd[4:0] > 5'd16) ? 5'd16 : inst_opnd[4:0];
 
     logic        osr_pre_refill_en;
@@ -305,11 +412,11 @@ module pe_core #(
     logic [15:0] isr_load_data;
     logic [4:0]  isr_load_cnt;
 
-    wire osr_commit_shift = ena & raw_osr_commit_shift;
-    wire osr_load_en      = ena & raw_osr_load_en;
-    wire isr_commit_shift = ena & raw_isr_commit_shift;
-    wire isr_clear_en     = ena & raw_isr_clear_en;
-    wire isr_load_en      = ena & raw_isr_load_en;
+    wire osr_commit_shift = ena && raw_osr_commit_shift;
+    wire osr_load_en      = ena && raw_osr_load_en;
+    wire isr_commit_shift = ena && raw_isr_commit_shift;
+    wire isr_clear_en     = ena && raw_isr_clear_en;
+    wire isr_load_en      = ena && raw_isr_load_en;
 
     wire  [15:0] osr;
     wire  [4:0]  osr_count;
@@ -323,19 +430,18 @@ module pe_core #(
     wire  [4:0]  isr_next_cnt;
     wire         isr_full_thresh;
 
-    // Pre-shifter input muxing (separated from comb_execute to eliminate false loops)
     always_comb begin : comb_shifter_inputs
         osr_pre_refill_en = 1'b0;
         osr_shift_cnt     = inst_opnd[4:0];
         isr_shift_cnt     = inst_opnd[4:0];
         isr_in_data       = 16'd0;
 
-        if (raw_core_clk_en && !plse_hold && (delay_cnt == 4'd0)) begin
-            if (inst_op == 3'b011 && autopull && osr_empty_thresh && !tx_fifo_empty) begin
+        if (raw_core_clk_en && !plse_hold && (delay_cnt == 5'd0) && (!act_brkpt || brkpt_step_armed_q)) begin
+            if (inst_op == 4'b0011 && autopull && osr_empty_thresh && !tx_fifo_empty) begin
                 osr_pre_refill_en = 1'b1;
             end
-            if (inst_op == 3'b010) begin
-                case (inst_opnd[7:5])
+            if (inst_op == 4'b0010) begin
+                case (inst_opnd[11:9])
                     3'b000: isr_in_data = pins_in_base16;
                     3'b001: isr_in_data = reg_x;
                     3'b010: isr_in_data = reg_y;
@@ -343,7 +449,7 @@ module pe_core #(
                     3'b100: isr_in_data = isr;
                     3'b101: isr_in_data = osr;
                     3'b110: isr_in_data = status_word;
-                    3'b111: isr_in_data = plse_crc_val;
+                    3'b111: isr_in_data = plse_crc_val[15:0];
                 endcase
             end
         end
@@ -383,52 +489,65 @@ module pe_core #(
     );
 
     // -----------------------------------------------------------------------
-    // 5. Architectural Registers & Decode / Execute Logic
+    // 6. Combinational Instruction Execution Engine (ISA v3.1)
     // -----------------------------------------------------------------------
-    // Next-state control signals
+    logic [4:0]  next_delay;
+    logic [15:0] next_x, next_y, next_ts_anchor;
     logic        next_stalled;
-    logic [4:0]  next_pc;
-    logic [3:0]  next_delay;
-    logic [15:0] next_x;
-    logic [15:0] next_y;
     logic        next_exec_pending;
-    logic [17:0] next_exec_instr;
+    logic [31:0] next_exec_instr;
     logic        next_irq_wait_armed;
+    logic        next_wait_edge_armed;
+    logic        next_prev_wait_val;
+    logic        next_brkpt_hit;
+    logic        next_brkpt_step_armed;
+    logic        next_parity_err;
+    logic        next_rx_ovf;
+    logic        raw_chain_tx_push;
+
+    logic        did_pre_pull;
+    logic [15:0] mov_val;
+    logic        wait_bit_val;
+    logic        cdr_pin_val;
+    logic        edge_hit;
+    logic        taken;
+    logic [2:0]  fidx;
+    logic        pin_wr_to_out, pin_wr_to_oe, pin_wr_use_set;
+    logic [15:0] pin_wr_raw16;
+    logic [23:0] pin_wr_mask_24, pin_wr_val_24;
+    logic [4:0]  pin_wr_base;
+    logic [15:0] alu_a, alu_b, alu_res;
 
     always_comb begin : comb_execute
-        logic [4:0]  fallthrough_pc;
-        logic        did_pre_pull;
-        logic [15:0] mov_val;
-        logic        wait_bit_val;
-        logic        taken;
-        logic [2:0]  fidx;
-        logic        pin_wr_to_out;
-        logic        pin_wr_to_oe;
-        logic        pin_wr_use_set;
-        logic [15:0] pin_wr_raw16;
-        logic [23:0] pin_wr_mask_24;
-        logic [4:0]  pin_wr_base;
-        logic [23:0] pin_wr_val_24;
-
-        fallthrough_pc = (pc_out == wrap_end) ? wrap_target : (pc_out + 5'd1);
-
-        next_stalled        = 1'b0;
-        next_pc             = pc_out;
-        next_delay          = delay_cnt;
-        next_x              = reg_x;
-        next_y              = reg_y;
-        next_exec_pending   = exec_pending;
-        next_exec_instr     = exec_instr;
-        next_irq_wait_armed = irq_wait_armed;
+        next_delay            = delay_cnt;
+        next_x                = reg_x;
+        next_y                = reg_y;
+        next_ts_anchor        = ts_anchor_q;
+        next_stalled          = stalled_out;
+        next_exec_pending     = exec_pending;
+        next_exec_instr       = exec_instr;
+        next_irq_wait_armed   = irq_wait_armed;
+        next_wait_edge_armed  = wait_edge_armed_q;
+        next_prev_wait_val    = prev_wait_val_q;
+        next_brkpt_hit        = brkpt_hit_out;
+        next_brkpt_step_armed = brkpt_step_armed_q;
+        next_parity_err       = sram_parity_err_out;
+        next_rx_ovf           = rx_ovf_out;
 
         next_pin_out_mask = pin_out_mask;
         next_pin_out_val  = pin_out_val;
         next_pin_oe_mask  = pin_oe_mask;
         next_pin_oe_val   = pin_oe_val;
 
+        retire_seq            = 1'b0;
+        branch_taken          = 1'b0;
+        branch_target         = 9'd0;
+
         raw_tx_pop            = 1'b0;
         raw_rx_push           = 1'b0;
         rx_wdata              = isr;
+        raw_chain_tx_push     = 1'b0;
+        chain_tx_wdata        = isr;
         raw_osr_commit_shift  = 1'b0;
         raw_osr_load_en       = 1'b0;
         osr_load_data         = 16'd0;
@@ -445,14 +564,26 @@ module pe_core #(
         plse_tx_bit_valid      = 1'b0;
         plse_tx_bit_val        = 1'b0;
         plse_tx_delay          = inst_delay;
+        plse_fault_arm         = 1'b0;
         plse_set_bypass_valid  = 1'b0;
         plse_set_bypass_val    = 2'b00;
         plse_inline_ctrl_valid = 1'b0;
         plse_inline_ctrl_val   = 5'd0;
+        xbar_od_lsb_wr         = 1'b0;
+        xbar_od_lsb_val        = 5'd0;
+        inj_ctrl_valid         = 1'b0;
+        inj_ctrl_cmd           = 3'd0;
+        inj_ctrl_arg           = 9'd0;
+        trace_trig_valid       = 1'b0;
+        trace_trig_cmd         = 2'd0;
+        trace_mark_pulse       = 1'b0;
+        cdr_sync_reload_now    = 1'b0;
 
         did_pre_pull   = 1'b0;
         mov_val        = 16'd0;
         wait_bit_val   = 1'b0;
+        cdr_pin_val    = 1'b0;
+        edge_hit       = 1'b0;
         taken          = 1'b0;
         fidx           = 3'd0;
         pin_wr_to_out  = 1'b0;
@@ -462,19 +593,29 @@ module pe_core #(
         pin_wr_mask_24 = 24'd0;
         pin_wr_base    = 5'd0;
         pin_wr_val_24  = 24'd0;
+        alu_a          = 16'd0;
+        alu_b          = 16'd0;
+        alu_res        = 16'd0;
 
         if (raw_core_clk_en) begin
             if (plse_hold) begin
                 next_stalled = 1'b1;
-            end else if (delay_cnt != 4'd0) begin
-                next_delay   = delay_cnt - 4'd1;
+            end else if (delay_cnt != 5'd0) begin
+                next_delay   = delay_cnt - 5'd1;
                 next_stalled = 1'b0;
+            end else if (act_brkpt && !brkpt_step_armed_q) begin
+                // Hardware Breakpoint tag [24]: stall prior to execution & assert IRQ
+                next_brkpt_hit = 1'b1;
+                next_stalled   = 1'b1;
             end else begin
-                // Execute phase
-                next_exec_pending = 1'b0;
-                next_pc           = fallthrough_pc;
+                // Execute phase (retires `exec_instr` or `ir_word`)
+                next_stalled = 1'b0;
+                plse_fault_arm = ena && act_fault;
+                if (act_parity) begin
+                    next_parity_err = 1'b1;
+                end
 
-                // 1. Concurrent Side-Set
+                // 1. Concurrent 3-bit Dynamic OE Side-Set [23:21]
                 if (sideset_en) begin
                     if (ss_pin_a < 5'd24) begin
                         next_pin_out_mask[ss_pin_a] = 1'b1;
@@ -496,11 +637,14 @@ module pe_core #(
                     end
                 end
 
-                // 2. Opcode decode & execution
+                // Clear pending inline EXEC override by default once executed
+                next_exec_pending = 1'b0;
+
+                // 2. ISA v3.1 Opcode Execution
                 case (inst_op)
-                    3'b000: begin : op_jmp
+                    4'b0000: begin : op_jmp
                         taken = 1'b0;
-                        case (inst_opnd[7:5])
+                        case (inst_opnd[11:9])
                             3'b000: taken = 1'b1;
                             3'b001: taken = (reg_x == 16'd0);
                             3'b010: begin
@@ -517,23 +661,44 @@ module pe_core #(
                             3'b111: taken = !osr_empty_thresh;
                         endcase
                         if (taken) begin
-                            next_pc = inst_opnd[4:0];
+                            branch_taken  = 1'b1;
+                            branch_target = inst_opnd[8:0];
                         end
                     end
 
-                    3'b001: begin : op_wait
-                        case (inst_opnd[6:5])
-                            2'b00: wait_bit_val = (inst_opnd[4:0] < 5'd24) ? pin_in_filt[inst_opnd[4:0]] : 1'b0;
-                            2'b01: wait_bit_val = (inst_opnd[4:0] < 5'd24) ? pins_in_shifted_24[inst_opnd[4:0]] : 1'b0;
-                            2'b10:   wait_bit_val = irq_flags_in[inst_opnd[2:0]];
+                    4'b0001: begin : op_wait
+                        case (inst_opnd[10:8])
+                            3'b000:  wait_bit_val = (inst_opnd[4:0] < 5'd24) ? pin_in_filt[inst_opnd[4:0]] : 1'b0;
+                            3'b001:  wait_bit_val = (inst_opnd[4:0] < 5'd24) ? pins_in_shifted_24[inst_opnd[4:0]] : 1'b0;
+                            3'b010:  wait_bit_val = irq_flags_in[inst_opnd[2:0]];
+                            3'b011:  wait_bit_val = ext_trig_in;
+                            3'b100:  wait_bit_val = plse_pat_status;
                             default: wait_bit_val = 1'b0;
                         endcase
-                        if (wait_bit_val != inst_opnd[7]) begin
-                            next_stalled = 1'b1;
+                        if (inst_opnd[7]) begin
+                            // Edge wait (pol=1 rising 0->1, pol=0 falling 1->0)
+                            if (!wait_edge_armed_q) begin
+                                next_wait_edge_armed = 1'b1;
+                                next_prev_wait_val   = wait_bit_val;
+                                next_stalled         = 1'b1;
+                            end else begin
+                                edge_hit = inst_opnd[11] ? (!prev_wait_val_q && wait_bit_val)
+                                                         : (prev_wait_val_q && !wait_bit_val);
+                                if (edge_hit) begin
+                                    next_wait_edge_armed = 1'b0;
+                                end else begin
+                                    next_prev_wait_val = wait_bit_val;
+                                    next_stalled       = 1'b1;
+                                end
+                            end
+                        end else begin
+                            if (wait_bit_val != inst_opnd[11]) begin
+                                next_stalled = 1'b1;
+                            end
                         end
                     end
 
-                    3'b010: begin : op_in
+                    4'b0010: begin : op_in
                         if (autopush && isr_full_thresh) begin
                             if (!rx_fifo_full) begin
                                 raw_rx_push      = 1'b1;
@@ -547,7 +712,7 @@ module pe_core #(
                         end
                     end
 
-                    3'b011: begin : op_out
+                    4'b0011: begin : op_out
                         if (osr_pre_refill_en) begin
                             raw_tx_pop   = 1'b1;
                             did_pre_pull = 1'b1;
@@ -557,7 +722,7 @@ module pe_core #(
 
                         if (!next_stalled) begin
                             raw_osr_commit_shift = 1'b1;
-                            case (inst_opnd[7:5])
+                            case (inst_opnd[11:9])
                                 3'b000: begin // PINS
                                     pin_wr_to_out     = 1'b1;
                                     pin_wr_use_set    = 1'b0;
@@ -573,15 +738,18 @@ module pe_core #(
                                     pin_wr_use_set = 1'b0;
                                     pin_wr_raw16   = osr_shifted_val;
                                 end
-                                3'b101: next_pc = osr_shifted_val[4:0];
-                                3'b110: begin
+                                3'b101: begin // PC
+                                    branch_taken  = 1'b1;
+                                    branch_target = osr_shifted_val[8:0];
+                                end
+                                3'b110: begin // ISR
                                     raw_isr_load_en = 1'b1;
                                     isr_load_data   = osr_shifted_val;
                                     isr_load_cnt    = eff_in_c;
                                 end
-                                3'b111: begin
+                                3'b111: begin // EXEC
                                     next_exec_pending = 1'b1;
-                                    next_exec_instr   = {2'b00, osr_shifted_val};
+                                    next_exec_instr   = {16'd0, osr_shifted_val};
                                 end
                             endcase
 
@@ -593,27 +761,40 @@ module pe_core #(
                         end
                     end
 
-                    3'b100: begin : op_push_pull
-                        if (inst_opnd[7] == 1'b0) begin // PUSH
-                            if (inst_opnd[6] && (isr_count < ((push_thresh == 5'd0 || push_thresh > 5'd16) ? 5'd16 : push_thresh))) begin
-                                // IFFULL not met -> no-op
+                    4'b0100: begin : op_push_pull
+                        if (inst_opnd[11] == 1'b0) begin // PUSH ([10]=iffull, [9]=blk, [8]=chain)
+                            if (inst_opnd[10] && (isr_count < ((push_thresh == 5'd0 || push_thresh > 5'd16) ? 5'd16 : push_thresh))) begin
+                                // IFFULL condition not met -> no-op
+                            end else if (inst_opnd[8] && cfg_chain_out_en) begin
+                                // Zero-host chain_out directly into peer TX_FIFO
+                                if (!peer_tx_fifo_full) begin
+                                    raw_chain_tx_push = 1'b1;
+                                    chain_tx_wdata    = isr;
+                                    raw_isr_clear_en  = 1'b1;
+                                end else if (!inst_opnd[9]) begin // noblock (blk==0)
+                                    raw_isr_clear_en = 1'b1;
+                                    next_rx_ovf      = 1'b1;
+                                end else begin
+                                    next_stalled = 1'b1;
+                                end
                             end else if (!rx_fifo_full) begin
                                 raw_rx_push      = 1'b1;
                                 rx_wdata         = isr;
                                 raw_isr_clear_en = 1'b1;
-                            end else if (inst_opnd[5]) begin // NOBLOCK
+                            end else if (!inst_opnd[9]) begin // noblock (blk==0)
                                 raw_isr_clear_en = 1'b1;
+                                next_rx_ovf      = 1'b1;
                             end else begin
                                 next_stalled = 1'b1;
                             end
-                        end else begin // PULL
-                            if (inst_opnd[6] && !osr_empty_thresh) begin
-                                // IFEMPTY not met -> no-op
+                        end else begin // PULL ([10]=ifempty, [9]=blk; [8] reserved 0)
+                            if (inst_opnd[10] && !osr_empty_thresh) begin
+                                // IFEMPTY condition not met -> no-op
                             end else if (!tx_fifo_empty) begin
                                 raw_osr_load_en = 1'b1;
                                 osr_load_data   = tx_rdata;
                                 raw_tx_pop      = 1'b1;
-                            end else if (inst_opnd[5]) begin // NOBLOCK
+                            end else if (!inst_opnd[9]) begin // noblock (blk==0)
                                 raw_osr_load_en = 1'b1;
                                 osr_load_data   = reg_x;
                             end else begin
@@ -622,25 +803,29 @@ module pe_core #(
                         end
                     end
 
-                    3'b101: begin : op_mov
-                        case (inst_opnd[2:0])
-                            3'b000: mov_val = pins_in_base16;
-                            3'b001: mov_val = reg_x;
-                            3'b010: mov_val = reg_y;
-                            3'b011: mov_val = 16'd0;
-                            3'b100: mov_val = status_word;
-                            3'b101: mov_val = isr;
-                            3'b110: mov_val = osr;
-                            3'b111: mov_val = plse_crc_val;
+                    4'b0101: begin : op_mov
+                        case (inst_opnd[3:0])
+                            4'd0:    mov_val = pins_in_base16;
+                            4'd1:    mov_val = reg_x;
+                            4'd2:    mov_val = reg_y;
+                            4'd3:    mov_val = 16'd0;
+                            4'd4:    mov_val = status_word;
+                            4'd5:    mov_val = isr;
+                            4'd6:    mov_val = osr;
+                            4'd7:    mov_val = plse_crc_val[15:0];
+                            4'd8:    mov_val = plse_crc_val[31:16];
+                            4'd9:    mov_val = cfg_timestamp;
+                            default: mov_val = 16'd0;
                         endcase
-                        case (inst_opnd[4:3])
+                        case (inst_opnd[8:7])
                             2'b01:   mov_val = ~mov_val;
                             2'b10:   mov_val = bitrev16(mov_val);
+                            2'b11:   mov_val = {mov_val[7:0], mov_val[15:8]};
                             default: mov_val = mov_val;
                         endcase
                         // MOV Y, Y (op=00) is NOP
-                        if (!(inst_opnd[7:5] == 3'b010 && inst_opnd[4:3] == 2'b00 && inst_opnd[2:0] == 3'b010)) begin
-                            case (inst_opnd[7:5])
+                        if (!(inst_opnd[11:9] == 3'b010 && inst_opnd[8:7] == 2'b00 && inst_opnd[3:0] == 4'd2)) begin
+                            case (inst_opnd[11:9])
                                 3'b000: begin
                                     pin_wr_to_out         = 1'b1;
                                     pin_wr_use_set        = 1'b0;
@@ -652,9 +837,12 @@ module pe_core #(
                                 3'b010: next_y = mov_val;
                                 3'b011: begin
                                     next_exec_pending = 1'b1;
-                                    next_exec_instr   = {2'b00, mov_val};
+                                    next_exec_instr   = {16'd0, mov_val};
                                 end
-                                3'b100: next_pc = mov_val[4:0];
+                                3'b100: begin
+                                    branch_taken  = 1'b1;
+                                    branch_target = mov_val[8:0];
+                                end
                                 3'b101: begin
                                     raw_isr_load_en = 1'b1;
                                     isr_load_data   = mov_val;
@@ -669,8 +857,8 @@ module pe_core #(
                         end
                     end
 
-                    3'b110: begin : op_set
-                        case (inst_opnd[7:5])
+                    4'b0110: begin : op_set
+                        case (inst_opnd[11:9])
                             3'b000: begin // PINS
                                 pin_wr_to_out         = 1'b1;
                                 pin_wr_use_set        = 1'b1;
@@ -685,6 +873,10 @@ module pe_core #(
                                 pin_wr_use_set = 1'b1;
                                 pin_wr_raw16   = {11'd0, inst_opnd[4:0]};
                             end
+                            3'b110: begin // XBAR_OD_LSB
+                                xbar_od_lsb_wr  = ena;
+                                xbar_od_lsb_val = inst_opnd[4:0];
+                            end
                             3'b111: begin // PLSE inline control
                                 plse_inline_ctrl_valid = 1'b1;
                                 plse_inline_ctrl_val   = inst_opnd[4:0];
@@ -693,12 +885,12 @@ module pe_core #(
                         endcase
                     end
 
-                    3'b111: begin : op_irq
+                    4'b0111: begin : op_irq
                         fidx = inst_opnd[2:0];
-                        if (inst_opnd[6]) begin
+                        if (inst_opnd[10]) begin
                             irq_clr_mask[fidx]  = 1'b1;
                             next_irq_wait_armed = 1'b0;
-                        end else if (inst_opnd[7]) begin
+                        end else if (inst_opnd[11]) begin
                             if (!irq_wait_armed) begin
                                 irq_set_mask[fidx]  = 1'b1;
                                 next_irq_wait_armed = 1'b1;
@@ -712,9 +904,106 @@ module pe_core #(
                             irq_set_mask[fidx] = 1'b1;
                         end
                     end
+
+                    4'b1000: begin : op_alu
+                        case (inst_opnd[5:3]) // srcA
+                            3'd0: alu_a = reg_x;
+                            3'd1: alu_a = reg_y;
+                            3'd2: alu_a = osr;
+                            3'd3: alu_a = isr;
+                            3'd4: alu_a = 16'd0;
+                            3'd5: alu_a = plse_crc_val[15:0];
+                            3'd6: alu_a = status_word;
+                            3'd7: alu_a = cfg_timestamp;
+                        endcase
+                        case (inst_opnd[2:0]) // srcB
+                            3'd0: alu_b = reg_x;
+                            3'd1: alu_b = reg_y;
+                            3'd2: alu_b = osr;
+                            3'd3: alu_b = isr;
+                            3'd4: alu_b = 16'd1;
+                            3'd5: alu_b = 16'd2;
+                            3'd6: alu_b = 16'd4;
+                            3'd7: alu_b = 16'd8;
+                        endcase
+                        case (inst_opnd[11:9]) // 8 ops
+                            3'b000: alu_res = alu_a + alu_b;
+                            3'b001: alu_res = alu_a - alu_b;
+                            3'b010: alu_res = alu_a & alu_b;
+                            3'b011: alu_res = alu_a | alu_b;
+                            3'b100: alu_res = alu_a ^ alu_b;
+                            3'b101: alu_res = {alu_a[14:0], 1'b0}; // SHL1
+                            3'b110: alu_res = {1'b0, alu_a[15:1]}; // SHR1
+                            3'b111: alu_res = (alu_a == alu_b) ? 16'h0001 : 16'h0000; // CMP_EQ
+                        endcase
+                        case (inst_opnd[8:6]) // dst
+                            3'b000: next_x = alu_res;
+                            3'b001: next_y = alu_res;
+                            3'b010: begin
+                                raw_osr_load_en = 1'b1;
+                                osr_load_data   = alu_res;
+                            end
+                            3'b011: begin
+                                raw_isr_load_en = 1'b1;
+                                isr_load_data   = alu_res;
+                                isr_load_cnt    = 5'd0;
+                            end
+                            default: ; // NONE
+                        endcase
+                    end
+
+                    4'b1001: begin : op_time
+                        case (inst_opnd[11:10])
+                            2'b00: next_ts_anchor = cfg_timestamp;
+                            2'b01: begin
+                                if ((cfg_timestamp - ts_anchor_q) < reg_x) begin
+                                    next_stalled = 1'b1;
+                                end
+                            end
+                            2'b10: begin
+                                if ((cfg_timestamp - ts_anchor_q) < {6'd0, inst_opnd[9:0]}) begin
+                                    next_stalled = 1'b1;
+                                end
+                            end
+                            2'b11: next_ts_anchor = ts_anchor_q + {6'd0, inst_opnd[9:0]};
+                        endcase
+                    end
+
+                    4'b1010: begin : op_cdr_sync
+                        cdr_pin_val = (inst_opnd[4:0] < 5'd24) ? pin_in_filt[inst_opnd[4:0]] : 1'b0;
+                        if (!wait_edge_armed_q) begin
+                            next_wait_edge_armed = 1'b1;
+                            next_prev_wait_val   = cdr_pin_val;
+                            next_stalled         = 1'b1;
+                        end else begin
+                            edge_hit = inst_opnd[10] ? (prev_wait_val_q != cdr_pin_val) :
+                                       (inst_opnd[11] ? (!prev_wait_val_q && cdr_pin_val)
+                                                      : (prev_wait_val_q && !cdr_pin_val));
+                            if (edge_hit) begin
+                                next_wait_edge_armed = 1'b0;
+                                cdr_sync_reload_now  = 1'b1;
+                            end else begin
+                                next_prev_wait_val = cdr_pin_val;
+                                next_stalled       = 1'b1;
+                            end
+                        end
+                    end
+
+                    4'b1011: begin : op_inj_ctrl
+                        inj_ctrl_valid = ena;
+                        inj_ctrl_cmd   = inst_opnd[11:9];
+                        inj_ctrl_arg   = inst_opnd[8:0];
+                    end
+
+                    4'b1100: begin : op_trace_trig
+                        trace_trig_valid = ena;
+                        trace_trig_cmd   = inst_opnd[11:10];
+                    end
+
+                    default: ; // 1101..1111 NOP
                 endcase
 
-                // Shared 24-pin dynamic write shifter (replaces 5 per-opcode decoders)
+                // Shared 24-pin dynamic write shifter
                 pin_wr_mask_24 = pin_wr_use_set ? set_pin_mask_24 : out_pin_mask_24;
                 pin_wr_base    = pin_wr_use_set ? set_base        : out_base;
                 pin_wr_val_24  = (pin_wr_base < 5'd24) ? (({8'd0, pin_wr_raw16} << pin_wr_base) & pin_wr_mask_24) : 24'd0;
@@ -727,71 +1016,96 @@ module pe_core #(
                     next_pin_oe_val  = (next_pin_oe_val & ~pin_wr_mask_24) | pin_wr_val_24;
                 end
 
+                // Retirement, Trace Marker & Delay Update
                 if (next_stalled) begin
-                    next_pc    = pc_out;
-                    next_delay = 4'd0;
+                    next_delay        = 5'd0;
+                    next_exec_pending = exec_pending;
+                    next_exec_instr   = exec_instr;
                 end else begin
                     next_delay = inst_delay;
+                    if (act_brkpt) begin
+                        next_brkpt_step_armed = 1'b0;
+                    end
+                    if (act_tmark) begin
+                        trace_mark_pulse = ena;
+                    end
+                    if (!branch_taken && !exec_pending) begin
+                        retire_seq = 1'b1;
+                    end
                 end
             end
         end
     end
 
+    assign chain_tx_push = ena && raw_chain_tx_push;
+
     always_ff @(posedge clk) begin
         if (!rst_n || sw_rst_eff) begin
-            pc_out         <= 5'd0;
-            delay_cnt      <= 4'd0;
-            reg_x          <= 16'd0;
-            reg_y          <= 16'd0;
-            exec_pending   <= 1'b0;
-            exec_instr     <= 18'd0;
-            irq_wait_armed <= 1'b0;
-            stalled_out    <= 1'b0;
-            pin_out_mask   <= 24'd0;
-            pin_out_val    <= 24'd0;
-            pin_oe_mask    <= 24'd0;
-            pin_oe_val     <= 24'd0;
-        end else if (core_clk_en) begin
-            pc_out         <= next_pc;
-            delay_cnt      <= next_delay;
-            reg_x          <= next_x;
-            reg_y          <= next_y;
-            exec_pending   <= next_exec_pending;
-            exec_instr     <= next_exec_instr;
-            irq_wait_armed <= next_irq_wait_armed;
-            stalled_out    <= next_stalled;
-            pin_out_mask   <= next_pin_out_mask;
-            pin_out_val    <= next_pin_out_val;
-            pin_oe_mask    <= next_pin_oe_mask;
-            pin_oe_val     <= next_pin_oe_val;
+            delay_cnt           <= 5'd0;
+            reg_x               <= 16'd0;
+            reg_y               <= 16'd0;
+            ts_anchor_q         <= 16'd0;
+            exec_pending        <= 1'b0;
+            exec_instr          <= 32'd0;
+            irq_wait_armed      <= 1'b0;
+            wait_edge_armed_q   <= 1'b0;
+            prev_wait_val_q     <= 1'b0;
+            brkpt_hit_out       <= 1'b0;
+            brkpt_step_armed_q  <= 1'b0;
+            sram_parity_err_out <= 1'b0;
+            rx_ovf_out          <= 1'b0;
+            stalled_out         <= 1'b0;
+            pin_out_mask        <= 24'd0;
+            pin_out_val         <= 24'd0;
+            pin_oe_mask         <= 24'd0;
+            pin_oe_val          <= 24'd0;
+        end else if (ena) begin
+            // Latch host single-step pulse across divider ticks so dbg_step is never missed
+            if (dbg_step) begin
+                brkpt_step_armed_q <= 1'b1;
+                brkpt_hit_out      <= 1'b0;
+            end
+
+            if (raw_core_clk_en) begin
+                delay_cnt           <= next_delay;
+                reg_x               <= next_x;
+                reg_y               <= next_y;
+                ts_anchor_q         <= next_ts_anchor;
+                exec_pending        <= next_exec_pending;
+                exec_instr          <= next_exec_instr;
+                irq_wait_armed      <= next_irq_wait_armed;
+                wait_edge_armed_q   <= next_wait_edge_armed;
+                prev_wait_val_q     <= next_prev_wait_val;
+                if (!dbg_step) begin
+                    brkpt_hit_out      <= next_brkpt_hit;
+                    brkpt_step_armed_q <= next_brkpt_step_armed;
+                end
+                sram_parity_err_out <= next_parity_err;
+                rx_ovf_out          <= next_rx_ovf;
+                stalled_out         <= next_stalled;
+                pin_out_mask        <= next_pin_out_mask;
+                pin_out_val         <= next_pin_out_val;
+                pin_oe_mask         <= next_pin_oe_mask;
+                pin_oe_val          <= next_pin_oe_val;
+            end
         end
     end
 
-    // Suppress unused default parameters and reserved control bit warnings
-    wire _unused_core = &{
+    wire _unused_core_v31 = &{
         DEFAULT_OUT_BASE, DEFAULT_IN_BASE,
         cfg_shift_ctrl[15], cfg_pin_base[15], cfg_pin_side[15],
+        ir_word[31:24], exec_instr[31:24],
         osr_count, isr_next_cnt,
+        fetch_stall_raw,
         tx_almost_full_unused, tx_count_unused,
-        rx_almost_full_unused, rx_count_unused
-    };
-
+        rx_almost_full_unused, rx_count_unused,
+        fetch_state_unused, skid_occ_unused, sram_rd_s1_unused,
+        skid_pc0_unused, skid_pc1_unused, sram_rd_s1_pc_unused,
+        prefetch_pc_unused, refill_target_unused, resume_pc_unused
 `ifdef FORMAL
-    pe_core_formal u_formal_core (
-        .clk          (clk),
-        .rst_n        (rst_n),
-        .ena          (ena),
-        .core_en      (core_en),
-        .sw_rst       (sw_rst_eff),
-        .pc_out       (pc_out),
-        .delay_cnt    (delay_cnt),
-        .exec_pending (exec_pending),
-        .stalled_out  (stalled_out),
-        .plse_hold    (plse_hold),
-        .core_clk_en  (core_clk_en),
-        .next_stalled (ena ? next_stalled : 1'b0)
-    );
+        , skid0_unused, skid1_unused, ir_valid_q_unused
 `endif
+    };
 
 endmodule
 

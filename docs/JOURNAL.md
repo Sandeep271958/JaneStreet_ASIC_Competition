@@ -357,6 +357,22 @@
   - `golden-and-verilator` (`55s`): `0`-warning Verilator lint (Ubuntu 24.04 Verilator 5.020) + `test_golden.py` + `verilator_harness.py` (`21/21`) **ALL PASS**.
   - **Next Milestone:** **`T2.3`** — promote `pe_core_v31` -> `pe_core`, upgrade `pe_crossbar.sv` (`XBAR_OD_MASK`), upgrade `pe_host_spi.sv` to the unified `0x00..0x3F` map (`CMD 10` 4-byte `512×32` loader), and wire all `3 × 512×32` IHP SRAMs into `tt_um_sandeep271958_uplse.v`.
 
+---
+
+### [2026-12-13] - Sprint S2 `T2.3` (`s2/v31-sram-core`): Unified `0x00..0x3F` Host SPI, Generic `XBAR_OD_MASK` & 3× `512×32` Top-Level Integration
+- **Promoted `src/pe_core.sv` & Upgraded `src/pe_crossbar.sv`:**
+  - Replaced legacy 32×18 DFF `pe_core.sv` with ISA v3.1 + `pe_fetch` `src/pe_core.sv`, updating `test/tb_pe_core_v31_sram.sv`, `test/test_t22b_fetch_core.py`, and `.github/workflows/test.yaml`.
+  - Replaced hardcoded `OD_I2C`/`OD_CAN` bits in `src/pe_crossbar.sv` (and `formal/assertions.sv` `pe_crossbar_formal`) with generic 8-bit `xbar_od_mask[7:0]` across `uio[7:0]` and exported 2-FF synchronized `ext_trig_sync` (`ui_in_sync1_q[3]`).
+- **Upgraded `src/pe_host_spi.sv` (`0x00..0x3F` Map):**
+  - Replaced byte parity + 3-byte IMEM loader with `byte_idx` (`0..3`) supporting 8-, 16-, and 32-bit LE registers, `SYS_STATUS` + `C0/C1_DBG_STATUS`, `CORE0/1_MEM_ADDR`, single `CMD 10` 4-byte `512×32` IMEM burst writes, `CMD 11` FIFO + `u_sram_trace` 32-bit streaming (with `trace_need_pop` zero-overread prefetch), `PLSE_FSM_PORT`, `PLSE_PAT_MATCH`, `FAULT_CFG`, `XBAR_OD_MASK` (`Host > C1 > C0`), retired `0x05` (`0`), W1P `dbg_step_c*`, and strict `ena`-gated sideband strobes.
+- **Wired All 3× `RM_IHPSG13_1P_512x32_c2_bm_bist` Macros (`src/tt_um_sandeep271958_uplse.v`, `info.yaml`, `src/config.json`):**
+  - Instantiated `u_sram_imem0`, `u_sram_imem1`, and `u_sram_trace` (`SramClassic` + `MACROS` + `ROUTING_OBSTRUCTIONS` + strict PDN/overlap flags) with `.A_MEN(men_q & ena)`, `A_DLY=1'b1`, `A_BIST_*=0`, 16-bit global `timestamp_q`, mutual `PUSH`-only `chain_out`, generic `PLSE_PAT_MATCH`, and explicit S2 `pe_plse` v2.0 compatibility shim (to be removed in `T3.1`).
+- **Local Verification Results (Executed After Final Edit):**
+  - Verilator 5.051 `-Wall` lint on `tt_um_sandeep271958_uplse` in synthesis blackbox (`src/sram_bb.v`), simulation behavioral SRAM (`-DSIM -DFUNCTIONAL`), and `-DFORMAL --assert` modes: **0 errors, 0 warnings**.
+  - `python3 test/test_t23_top_v31.py`: **ALL 8 TESTS PASS** against real behavioral `3× 512×32` SRAM over Mode 0 SPI (`<= 5.0 MHz`): `0x00..0x3F` R/W sweep, `CMD 10` high SRAM (`256..262`) on both cores, `PUSH(chain=1)` zero-host ALU bridge, `BRKPT` + `dbg_step_c0`, odd-parity error flags, `XBAR_OD_MASK` + `SET XBAR_OD_LSB`, `TRACE_RD_DATA` + `CMD 11` stream + `0xDEAD_BEEF`, and `ena==0`/async `rst_n` recovery.
+  - `python3 test/test_t22b_fetch_core.py`: **ALL 4 TESTS PASS**.
+  - **Next Milestone:** **`T2.4`** — upgrade `assembler/pasm.py`, `test/sim_golden.py`, `formal/pe_formal.sby`, and legacy v2.0 Cocotb/Verilator tests to ISA v3.1 / `0x00..0x3F`.
+
 
 
 

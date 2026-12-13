@@ -33,7 +33,7 @@ RTL_SOURCES = [
     ROOT_DIR / "src" / "pe_fifo.sv",
     ROOT_DIR / "src" / "pe_shifter.sv",
     ROOT_DIR / "src" / "pe_fetch.sv",
-    ROOT_DIR / "src" / "pe_core_v31.sv",
+    ROOT_DIR / "src" / "pe_core.sv",
     ROOT_DIR / "test" / "tb_pe_core_v31_sram.sv",
 ]
 

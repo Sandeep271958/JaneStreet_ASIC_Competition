@@ -14,7 +14,8 @@ module pe_crossbar (
     input  wire        ena,
 
     // Control registers
-    input  wire [7:0]  xbar_ctrl,   // [0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=OD_I2C, [5]=OD_CAN
+    input  wire [7:0]  xbar_ctrl,   // [0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=CHAIN_CLR
+    input  wire [7:0]  xbar_od_mask, // Generic per-pin open-drain mask across uio[7:0]
     input  wire [7:0]  irq_flags,
     input  wire        spi_miso_out,
 
@@ -42,6 +43,7 @@ module pe_crossbar (
     // Internal input buses routed to Core 0 and Core 1 (through U-PLSE deglitch)
     output wire [23:0] c0_pin_in_raw,
     output wire [23:0] c1_pin_in_raw,
+    output wire        ext_trig_sync,
 
     // Registered Tiny Tapeout physical pad outputs
     output wire [7:0]  uo_out,
@@ -70,6 +72,7 @@ module pe_crossbar (
     end
 
     wire [23:0] ext_bus = {ui_in_sync1_q, uo_out, uio_in_sync1_q};
+    assign ext_trig_sync = ui_in_sync1_q[3];
 
     // Internal self-test loopback routing (bypasses external 2-FF sync on peer-driven pins)
     assign c1_pin_in_raw = xbar_ctrl[0] ? ((ext_bus & ~c0_eff_mask) | (c0_eff_val & c0_eff_mask)) : ext_bus;
@@ -95,18 +98,12 @@ module pe_crossbar (
         next_uio_out = comb_val[7:0];
         next_uio_oe  = comb_oe[7:0];
 
-        // Open-drain I2C modulation on uio[0]=SDA, uio[1]=SCL
-        if (xbar_ctrl[4]) begin
-            if (next_uio_out[0]) next_uio_oe[0] = 1'b0;
-            if (next_uio_out[1]) next_uio_oe[1] = 1'b0;
-            next_uio_out[0] = 1'b0;
-            next_uio_out[1] = 1'b0;
-        end
-
-        // Open-drain / dominant-only CAN TX on uio[4]
-        if (xbar_ctrl[5]) begin
-            if (next_uio_out[4]) next_uio_oe[4] = 1'b0;
-            next_uio_out[4] = 1'b0;
+        // Generic per-pin open-drain modulation across uio[7:0]
+        for (int i = 0; i < 8; i = i + 1) begin
+            if (xbar_od_mask[i]) begin
+                if (next_uio_out[i]) next_uio_oe[i] = 1'b0;
+                next_uio_out[i] = 1'b0;
+            end
         end
 
         // BYPASS_PADS suppresses protocol pad toggling during internal self-test
@@ -116,7 +113,7 @@ module pe_crossbar (
         end
     end
 
-    wire _unused_xbar = &{xbar_ctrl[7:6], xbar_ctrl[2], comb_val[23:16], comb_val[8], comb_oe[23:8]};
+    wire _unused_xbar = &{xbar_ctrl[7:4], xbar_ctrl[2], comb_val[23:16], comb_val[8], comb_oe[23:8]};
 
     assign uo_out = {uo_out_r, spi_miso_out};
 
@@ -134,13 +131,14 @@ module pe_crossbar (
 
 `ifdef FORMAL
     pe_crossbar_formal u_formal_crossbar (
-        .clk       (clk),
-        .rst_n     (rst_n),
-        .ena       (ena),
-        .xbar_ctrl (xbar_ctrl),
-        .uo_out    (uo_out),
-        .uio_out   (uio_out),
-        .uio_oe    (uio_oe)
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .ena          (ena),
+        .xbar_ctrl    (xbar_ctrl),
+        .xbar_od_mask (xbar_od_mask),
+        .uo_out       (uo_out),
+        .uio_out      (uio_out),
+        .uio_oe       (uio_oe)
     );
 `endif
 

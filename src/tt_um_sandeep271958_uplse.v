@@ -1,9 +1,11 @@
 `default_nettype none
 
 /**
- * Top-Level Tiny Tapeout Module for Jane Street Protocol Emulator ASIC
+ * Top-Level Tiny Tapeout Module for Jane Street Protocol Emulator ASIC (v3.1).
  * Process: IHP 130nm CMOS5L (ihp-sg13cmos5l)
- * Canvas:  8x4 Tiles (Confirmed Final for March 2027 CMOS5L Shuttle)
+ * Canvas:  8x4 Tiles (1724.16 x 710.64 um, Confirmed Final for March 2027 Shuttle)
+ * Clock:   60.0 MHz (16.667 ns, matched to RP2350 120 MHz / 2 carrier)
+ * Memory:  3 x RM_IHPSG13_1P_512x32_c2_bm_bist (Core0 IMEM, Core1 IMEM, Trace LA)
  */
 module tt_um_sandeep271958_uplse (
     input  wire [7:0] ui_in,    // Dedicated inputs
@@ -17,10 +19,8 @@ module tt_um_sandeep271958_uplse (
 );
 
     // -----------------------------------------------------------------------
-    // 2-FF Async-Assert / Sync-Release Reset Synchronizer (T2.2a)
+    // 1. 2-FF Async-Assert / Sync-Release Reset Synchronizer & Global Timestamp
     // -----------------------------------------------------------------------
-    // Asserts immediately when !rst_n (even without clk); releases synchronously
-    // on posedge clk so reset deassertion is fully timed across the 60 MHz tree.
     (* keep *) logic [1:0] rst_sync_pipe;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -31,8 +31,17 @@ module tt_um_sandeep271958_uplse (
     end
     wire rst_sync_n = rst_sync_pipe[1];
 
+    logic [15:0] timestamp_q;
+    always_ff @(posedge clk) begin
+        if (!rst_sync_n) begin
+            timestamp_q <= 16'd0;
+        end else if (ena) begin
+            timestamp_q <= timestamp_q + 16'd1;
+        end
+    end
+
     // -----------------------------------------------------------------------
-    // Inter-Core IRQ Flags & Synchronization
+    // 2. Inter-Core IRQ Flags
     // -----------------------------------------------------------------------
     logic [7:0] irq_flags;
     wire  [7:0] c0_irq_set, c0_irq_clr;
@@ -52,42 +61,75 @@ module tt_um_sandeep271958_uplse (
     end
 
     // -----------------------------------------------------------------------
-    // Host SPI Slave & Register File
+    // 3. Host SPI Slave & Unified Register File (0x00..0x3F)
     // -----------------------------------------------------------------------
     wire        core0_en, core1_en;
     wire        core0_sw_rst, core1_sw_rst;
+    wire        chain_01, chain_10;
+    wire        dbg_step_c0, dbg_step_c1;
     wire        spi_miso_out;
 
     wire        c0_stalled, c1_stalled;
+    wire        c0_fetch_stall, c1_fetch_stall;
     wire        c0_tx_full, c0_tx_empty, c0_rx_full, c0_rx_empty;
     wire        c1_tx_full, c1_tx_empty, c1_rx_full, c1_rx_empty;
-    wire [4:0]  c0_pc_unused, c1_pc_unused;
+    wire [8:0]  c0_pc, c1_pc;
+    wire        c0_brkpt_hit, c1_brkpt_hit;
+    wire        c0_sram_parity_err, c1_sram_parity_err;
+    wire        c0_rx_ovf, c1_rx_ovf;
     wire [15:0] c0_rx_rdata, c1_rx_rdata;
-    wire [15:0] c0_crc_val, c1_crc_val;
+    wire [31:0] c0_crc_val, c1_crc_val;
+    wire [15:0] c0_crc_val_16, c1_crc_val_16;
+
+    wire        c0_xbar_od_lsb_wr, c1_xbar_od_lsb_wr;
+    wire [4:0]  c0_xbar_od_lsb_val, c1_xbar_od_lsb_val;
+
+    wire [7:0]  trace_ctrl;
+    wire        trace_clr_pulse;
+    wire [15:0] trace_trig_mask;
+    wire [15:0] trace_trig_val;
+    wire [8:0]  trace_rd_addr;
+    wire        trace_rd_addr_wr_pulse;
+    wire        trace_rd_pop;
+    wire [31:0] trace_rd_data;
 
     wire        c0_imem_wr_en, c1_imem_wr_en;
-    wire [4:0]  c0_imem_wr_addr, c1_imem_wr_addr;
-    wire [17:0] c0_imem_wr_data, c1_imem_wr_data;
+    wire [8:0]  c0_imem_wr_addr, c1_imem_wr_addr;
+    wire [31:0] c0_imem_wr_data, c1_imem_wr_data;
+
+    wire        c0_fsm_wr_en, c1_fsm_wr_en;
+    wire [4:0]  c0_fsm_wr_addr, c1_fsm_wr_addr;
+    wire [5:0]  c0_fsm_wr_data, c1_fsm_wr_data;
 
     wire        c0_tx_push, c0_rx_pop, c1_tx_push, c1_rx_pop;
     wire [15:0] c0_tx_wdata, c1_tx_wdata;
 
+    wire [7:0]  xbar_ctrl, xbar_od_mask;
     wire [15:0] c0_div_int, c1_div_int;
     wire [7:0]  c0_div_frac, c1_div_frac;
-    wire [7:0]  c0_plse_line, c1_plse_line;
-    wire        c0_plse_line_wr, c1_plse_line_wr;
-    wire [15:0] c0_plse_poly, c1_plse_poly;
-    wire [15:0] c0_plse_init, c1_plse_init;
+    wire [15:0] c0_wrap_target, c1_wrap_target;
+    wire [15:0] c0_wrap_end, c1_wrap_end;
+    wire [15:0] c0_shift_ctrl, c1_shift_ctrl;
+    wire [15:0] c0_pin_base, c1_pin_base;
+    wire [15:0] c0_pin_side, c1_pin_side;
+    wire [7:0]  c0_pin_width, c1_pin_width;
+    wire [15:0] c0_plse_cfg, c1_plse_cfg;
+    wire        c0_plse_cfg_wr_pulse, c1_plse_cfg_wr_pulse;
+    wire [31:0] c0_plse_poly, c1_plse_poly;
+    wire [31:0] c0_plse_init, c1_plse_init;
     wire [7:0]  c0_plse_ctrl, c1_plse_ctrl;
-    wire        c0_plse_ctrl_wr, c1_plse_ctrl_wr;
+    wire        c0_plse_ctrl_wr_pulse, c1_plse_ctrl_wr_pulse;
     wire        c0_plse_crc_rst, c1_plse_crc_rst;
     wire [7:0]  c0_plse_filt, c1_plse_filt;
-    wire [15:0] xbar_pin_map;
-    wire [7:0]  xbar_ctrl;
-    wire [15:0] c0_exec_ctrl, c0_shift_ctrl, c0_pin_base, c0_pin_side;
-    wire [7:0]  c0_pin_width;
-    wire [15:0] c1_exec_ctrl, c1_shift_ctrl, c1_pin_base, c1_pin_side;
-    wire [7:0]  c1_pin_width;
+    wire [15:0] c0_plse_pat_match, c1_plse_pat_match;
+    wire [15:0] c0_fault_cfg, c1_fault_cfg;
+
+    // S2 Trace LA Status & Arbitration Stub (replaced by pe_trace.sv in S3 T3.4)
+    localparam logic [8:0] TRACE_STUB_WR_PTR    = 9'd0;
+    localparam logic       TRACE_STUB_FULL      = 1'b0;
+    localparam logic       TRACE_STUB_WRAPPED   = 1'b0;
+    localparam logic       TRACE_STUB_ARMED     = 1'b0;
+    localparam logic       TRACE_STUB_TRIGGERED = 1'b0;
 
     pe_host_spi u_host_spi (
         .clk                     (clk),
@@ -99,23 +141,64 @@ module tt_um_sandeep271958_uplse (
         .spi_miso_out            (spi_miso_out),
         .c0_stalled              (c0_stalled),
         .c1_stalled              (c1_stalled),
+        .c0_fetch_stall          (c0_fetch_stall),
+        .c1_fetch_stall          (c1_fetch_stall),
         .c0_tx_full              (c0_tx_full),
         .c0_tx_empty             (c0_tx_empty),
+        .c0_rx_full              (c0_rx_full),
         .c0_rx_empty             (c0_rx_empty),
         .c1_tx_full              (c1_tx_full),
         .c1_tx_empty             (c1_tx_empty),
+        .c1_rx_full              (c1_rx_full),
         .c1_rx_empty             (c1_rx_empty),
+        .c0_pc                   (c0_pc),
+        .c1_pc                   (c1_pc),
+        .c0_brkpt_hit            (c0_brkpt_hit),
+        .c1_brkpt_hit            (c1_brkpt_hit),
+        .c0_stuff_err            (1'b0),
+        .c1_stuff_err            (1'b0),
+        .c0_line_err             (1'b0),
+        .c1_line_err             (1'b0),
+        .c0_sram_parity_err      (c0_sram_parity_err),
+        .c1_sram_parity_err      (c1_sram_parity_err),
+        .c0_rx_ovf               (c0_rx_ovf),
+        .c1_rx_ovf               (c1_rx_ovf),
         .c0_rx_fifo_rdata        (c0_rx_rdata),
         .c1_rx_fifo_rdata        (c1_rx_rdata),
         .irq_flags               (irq_flags),
         .c0_crc_val              (c0_crc_val),
         .c1_crc_val              (c1_crc_val),
+        .c0_xbar_od_lsb_wr       (c0_xbar_od_lsb_wr),
+        .c0_xbar_od_lsb_val      (c0_xbar_od_lsb_val),
+        .c1_xbar_od_lsb_wr       (c1_xbar_od_lsb_wr),
+        .c1_xbar_od_lsb_val      (c1_xbar_od_lsb_val),
+        .trace_wr_ptr            (TRACE_STUB_WR_PTR),
+        .trace_full              (TRACE_STUB_FULL),
+        .trace_wrapped           (TRACE_STUB_WRAPPED),
+        .trace_armed             (TRACE_STUB_ARMED),
+        .trace_triggered         (TRACE_STUB_TRIGGERED),
+        .trace_rd_data           (trace_rd_data),
+        .trace_ctrl              (trace_ctrl),
+        .trace_clr_pulse         (trace_clr_pulse),
+        .trace_trig_mask         (trace_trig_mask),
+        .trace_trig_val          (trace_trig_val),
+        .trace_rd_addr           (trace_rd_addr),
+        .trace_rd_addr_wr_pulse  (trace_rd_addr_wr_pulse),
+        .trace_rd_pop            (trace_rd_pop),
         .c0_imem_wr_en           (c0_imem_wr_en),
         .c0_imem_wr_addr         (c0_imem_wr_addr),
         .c0_imem_wr_data         (c0_imem_wr_data),
         .c1_imem_wr_en           (c1_imem_wr_en),
         .c1_imem_wr_addr         (c1_imem_wr_addr),
         .c1_imem_wr_data         (c1_imem_wr_data),
+        .c0_fsm_wr_en            (c0_fsm_wr_en),
+        .c0_fsm_wr_addr          (c0_fsm_wr_addr),
+        .c0_fsm_wr_data          (c0_fsm_wr_data),
+        .c0_fsm_rdata            (6'd0),
+        .c1_fsm_wr_en            (c1_fsm_wr_en),
+        .c1_fsm_wr_addr          (c1_fsm_wr_addr),
+        .c1_fsm_wr_data          (c1_fsm_wr_data),
+        .c1_fsm_rdata            (6'd0),
         .c0_tx_push              (c0_tx_push),
         .c0_tx_wdata             (c0_tx_wdata),
         .c0_rx_pop               (c0_rx_pop),
@@ -127,45 +210,106 @@ module tt_um_sandeep271958_uplse (
         .core1_en                (core1_en),
         .core0_sw_rst            (core0_sw_rst),
         .core1_sw_rst            (core1_sw_rst),
+        .chain_01                (chain_01),
+        .chain_10                (chain_10),
+        .dbg_step_c0             (dbg_step_c0),
+        .dbg_step_c1             (dbg_step_c1),
+        .xbar_ctrl               (xbar_ctrl),
+        .xbar_od_mask            (xbar_od_mask),
         .c0_div_int              (c0_div_int),
         .c0_div_frac             (c0_div_frac),
-        .c1_div_int              (c1_div_int),
-        .c1_div_frac             (c1_div_frac),
-        .c0_plse_line            (c0_plse_line),
-        .c0_plse_line_wr_pulse   (c0_plse_line_wr),
-        .c0_plse_poly            (c0_plse_poly),
-        .c0_plse_init            (c0_plse_init),
-        .c0_plse_ctrl            (c0_plse_ctrl),
-        .c0_plse_ctrl_wr_pulse   (c0_plse_ctrl_wr),
-        .c0_plse_crc_reset_pulse (c0_plse_crc_rst),
-        .c0_plse_filt            (c0_plse_filt),
-        .c1_plse_line            (c1_plse_line),
-        .c1_plse_line_wr_pulse   (c1_plse_line_wr),
-        .c1_plse_poly            (c1_plse_poly),
-        .c1_plse_init            (c1_plse_init),
-        .c1_plse_ctrl            (c1_plse_ctrl),
-        .c1_plse_ctrl_wr_pulse   (c1_plse_ctrl_wr),
-        .c1_plse_crc_reset_pulse (c1_plse_crc_rst),
-        .c1_plse_filt            (c1_plse_filt),
-        .xbar_pin_map            (xbar_pin_map),
-        .xbar_ctrl               (xbar_ctrl),
-        .c0_exec_ctrl            (c0_exec_ctrl),
+        .c0_wrap_target          (c0_wrap_target),
+        .c0_wrap_end             (c0_wrap_end),
         .c0_shift_ctrl           (c0_shift_ctrl),
         .c0_pin_base             (c0_pin_base),
         .c0_pin_side             (c0_pin_side),
         .c0_pin_width            (c0_pin_width),
-        .c1_exec_ctrl            (c1_exec_ctrl),
+        .c0_plse_cfg             (c0_plse_cfg),
+        .c0_plse_cfg_wr_pulse    (c0_plse_cfg_wr_pulse),
+        .c0_plse_poly            (c0_plse_poly),
+        .c0_plse_init            (c0_plse_init),
+        .c0_plse_ctrl            (c0_plse_ctrl),
+        .c0_plse_ctrl_wr_pulse   (c0_plse_ctrl_wr_pulse),
+        .c0_plse_crc_reset_pulse (c0_plse_crc_rst),
+        .c0_plse_filt            (c0_plse_filt),
+        .c0_plse_pat_match       (c0_plse_pat_match),
+        .c0_fault_cfg            (c0_fault_cfg),
+        .c1_div_int              (c1_div_int),
+        .c1_div_frac             (c1_div_frac),
+        .c1_wrap_target          (c1_wrap_target),
+        .c1_wrap_end             (c1_wrap_end),
         .c1_shift_ctrl           (c1_shift_ctrl),
         .c1_pin_base             (c1_pin_base),
         .c1_pin_side             (c1_pin_side),
-        .c1_pin_width            (c1_pin_width)
+        .c1_pin_width            (c1_pin_width),
+        .c1_plse_cfg             (c1_plse_cfg),
+        .c1_plse_cfg_wr_pulse    (c1_plse_cfg_wr_pulse),
+        .c1_plse_poly            (c1_plse_poly),
+        .c1_plse_init            (c1_plse_init),
+        .c1_plse_ctrl            (c1_plse_ctrl),
+        .c1_plse_ctrl_wr_pulse   (c1_plse_ctrl_wr_pulse),
+        .c1_plse_crc_reset_pulse (c1_plse_crc_rst),
+        .c1_plse_filt            (c1_plse_filt),
+        .c1_plse_pat_match       (c1_plse_pat_match),
+        .c1_fault_cfg            (c1_fault_cfg)
     );
 
     // -----------------------------------------------------------------------
-    // Dual Micro-Engine Cores & Dual U-PLSE Engines
+    // 4. Dual Micro-Engine Cores (v3.1) & Dual 512x32 IMEM SRAM Macros
     // -----------------------------------------------------------------------
+    wire [8:0]  c0_imem_sram_addr, c1_imem_sram_addr;
+    wire        c0_imem_sram_men,  c1_imem_sram_men;
+    wire        c0_imem_sram_ren,  c1_imem_sram_ren;
+    wire        c0_imem_sram_wen,  c1_imem_sram_wen;
+    wire [31:0] c0_imem_sram_wdata, c1_imem_sram_wdata;
+    wire [31:0] c0_imem_sram_dout,  c1_imem_sram_dout;
+
+    (* keep *)
+    RM_IHPSG13_1P_512x32_c2_bm_bist u_sram_imem0 (
+        .A_CLK       (clk),
+        .A_MEN       (c0_imem_sram_men & ena),
+        .A_WEN       (c0_imem_sram_wen),
+        .A_REN       (c0_imem_sram_ren),
+        .A_ADDR      (c0_imem_sram_addr),
+        .A_DIN       (c0_imem_sram_wdata),
+        .A_DLY       (1'b1),
+        .A_DOUT      (c0_imem_sram_dout),
+        .A_BM        (32'hFFFF_FFFF),
+        .A_BIST_CLK  (1'b0),
+        .A_BIST_EN   (1'b0),
+        .A_BIST_MEN  (1'b0),
+        .A_BIST_WEN  (1'b0),
+        .A_BIST_REN  (1'b0),
+        .A_BIST_ADDR (9'd0),
+        .A_BIST_DIN  (32'd0),
+        .A_BIST_BM   (32'd0)
+    );
+
+    (* keep *)
+    RM_IHPSG13_1P_512x32_c2_bm_bist u_sram_imem1 (
+        .A_CLK       (clk),
+        .A_MEN       (c1_imem_sram_men & ena),
+        .A_WEN       (c1_imem_sram_wen),
+        .A_REN       (c1_imem_sram_ren),
+        .A_ADDR      (c1_imem_sram_addr),
+        .A_DIN       (c1_imem_sram_wdata),
+        .A_DLY       (1'b1),
+        .A_DOUT      (c1_imem_sram_dout),
+        .A_BM        (32'hFFFF_FFFF),
+        .A_BIST_CLK  (1'b0),
+        .A_BIST_EN   (1'b0),
+        .A_BIST_MEN  (1'b0),
+        .A_BIST_WEN  (1'b0),
+        .A_BIST_REN  (1'b0),
+        .A_BIST_ADDR (9'd0),
+        .A_BIST_DIN  (32'd0),
+        .A_BIST_BM   (32'd0)
+    );
+
     wire [23:0] c0_pin_in_raw, c1_pin_in_raw;
     wire [23:0] c0_pin_in_filt, c1_pin_in_filt;
+    wire        ext_trig_sync;
+
     wire [23:0] c0_out_mask, c0_out_val, c0_oe_mask, c0_oe_val;
     wire [23:0] c0_next_out_mask, c0_next_out_val, c0_next_oe_mask, c0_next_oe_val;
     wire [23:0] c1_out_mask, c1_out_val, c1_oe_mask, c1_oe_val;
@@ -181,13 +325,40 @@ module tt_um_sandeep271958_uplse (
     wire        c0_plse_hold, c1_plse_hold;
     wire        c0_se0_status, c1_se0_status;
     wire        c0_tx_bit_valid, c0_tx_bit_val, c0_set_bypass_valid, c0_inline_ctrl_valid;
-    wire [3:0]  c0_tx_delay;
+    wire [4:0]  c0_tx_delay;
+    wire        c0_fault_arm;
     wire [1:0]  c0_set_bypass_val;
     wire [4:0]  c0_inline_ctrl_val;
+    wire [2:0]  c0_inj_ctrl_cmd;
+    wire [8:0]  c0_inj_ctrl_arg;
+    wire        c0_inj_ctrl_valid, c0_trace_trig_valid, c0_trace_mark_pulse;
+    wire [1:0]  c0_trace_trig_cmd;
+
     wire        c1_tx_bit_valid, c1_tx_bit_val, c1_set_bypass_valid, c1_inline_ctrl_valid;
-    wire [3:0]  c1_tx_delay;
+    wire [4:0]  c1_tx_delay;
+    wire        c1_fault_arm;
     wire [1:0]  c1_set_bypass_val;
     wire [4:0]  c1_inline_ctrl_val;
+    wire [2:0]  c1_inj_ctrl_cmd;
+    wire [8:0]  c1_inj_ctrl_arg;
+    wire        c1_inj_ctrl_valid, c1_trace_trig_valid, c1_trace_mark_pulse;
+    wire [1:0]  c1_trace_trig_cmd;
+
+    wire        c0_chain_tx_push, c1_chain_tx_push;
+    wire [15:0] c0_chain_tx_wdata, c1_chain_tx_wdata;
+
+    // Generic PLSE_PAT_MATCH over filtered uio[7:0] (falls back to SE0 when mask==0)
+    wire c0_pat_status = (c0_plse_pat_match[7:0] != 8'h00)
+        ? ((c0_pin_in_filt[7:0] & c0_plse_pat_match[7:0]) ==
+           (c0_plse_pat_match[15:8] & c0_plse_pat_match[7:0]))
+        : c0_se0_status;
+    wire c1_pat_status = (c1_plse_pat_match[7:0] != 8'h00)
+        ? ((c1_pin_in_filt[7:0] & c1_plse_pat_match[7:0]) ==
+           (c1_plse_pat_match[15:8] & c1_plse_pat_match[7:0]))
+        : c1_se0_status;
+
+    assign c0_crc_val = {16'd0, c0_crc_val_16};
+    assign c1_crc_val = {16'd0, c1_crc_val_16};
 
     pe_core #(
         .DEFAULT_OUT_BASE (5'd10),
@@ -198,40 +369,66 @@ module tt_um_sandeep271958_uplse (
         .ena                    (ena),
         .core_en                (core0_en),
         .sw_rst                 (core0_sw_rst),
+        .dbg_step               (dbg_step_c0),
         .imem_wr_en             (c0_imem_wr_en),
         .imem_wr_addr           (c0_imem_wr_addr),
         .imem_wr_data           (c0_imem_wr_data),
+        .imem_sram_addr         (c0_imem_sram_addr),
+        .imem_sram_men          (c0_imem_sram_men),
+        .imem_sram_ren          (c0_imem_sram_ren),
+        .imem_sram_wen          (c0_imem_sram_wen),
+        .imem_sram_wdata        (c0_imem_sram_wdata),
+        .imem_sram_dout         (c0_imem_sram_dout),
         .cfg_div_int            (c0_div_int),
         .cfg_div_frac           (c0_div_frac),
-        .cfg_exec_ctrl          (c0_exec_ctrl),
+        .cfg_wrap_target        (c0_wrap_target),
+        .cfg_wrap_end           (c0_wrap_end),
         .cfg_shift_ctrl         (c0_shift_ctrl),
         .cfg_pin_base           (c0_pin_base),
         .cfg_pin_side           (c0_pin_side),
         .cfg_pin_width          (c0_pin_width),
+        .cfg_chain_out_en       (chain_01),
         .host_tx_push           (c0_tx_push),
         .host_tx_data           (c0_tx_wdata),
+        .chain_rx_push          (c1_chain_tx_push),
+        .chain_rx_data          (c1_chain_tx_wdata),
         .host_rx_pop            (c0_rx_pop),
         .host_rx_data           (c0_rx_rdata),
         .tx_fifo_full           (c0_tx_full),
         .tx_fifo_empty          (c0_tx_empty),
         .rx_fifo_full           (c0_rx_full),
         .rx_fifo_empty          (c0_rx_empty),
+        .peer_tx_fifo_full      (c1_tx_full),
+        .chain_tx_push          (c0_chain_tx_push),
+        .chain_tx_wdata         (c0_chain_tx_wdata),
         .pin_in_filt            (c0_pin_in_filt),
+        .ext_trig_in            (ext_trig_sync),
         .irq_flags_in           (irq_flags),
+        .cfg_timestamp          (timestamp_q),
         .irq_set_mask           (c0_irq_set),
         .irq_clr_mask           (c0_irq_clr),
         .plse_hold              (c0_plse_hold),
         .plse_crc_val           (c0_crc_val),
-        .plse_se0_status        (c0_se0_status),
+        .plse_pat_status        (c0_pat_status),
+        .cdr_resync_pulse       (1'b0),
         .core_clk_en_out        (c0_clk_en),
         .last_eff_div_out       (c0_eff_div),
         .plse_tx_bit_valid      (c0_tx_bit_valid),
         .plse_tx_bit_val        (c0_tx_bit_val),
         .plse_tx_delay          (c0_tx_delay),
+        .plse_fault_arm         (c0_fault_arm),
         .plse_set_bypass_valid  (c0_set_bypass_valid),
         .plse_set_bypass_val    (c0_set_bypass_val),
         .plse_inline_ctrl_valid (c0_inline_ctrl_valid),
         .plse_inline_ctrl_val   (c0_inline_ctrl_val),
+        .xbar_od_lsb_wr         (c0_xbar_od_lsb_wr),
+        .xbar_od_lsb_val        (c0_xbar_od_lsb_val),
+        .inj_ctrl_valid         (c0_inj_ctrl_valid),
+        .inj_ctrl_cmd           (c0_inj_ctrl_cmd),
+        .inj_ctrl_arg           (c0_inj_ctrl_arg),
+        .trace_trig_valid       (c0_trace_trig_valid),
+        .trace_trig_cmd         (c0_trace_trig_cmd),
+        .trace_mark_pulse       (c0_trace_mark_pulse),
         .pin_out_mask           (c0_out_mask),
         .pin_out_val            (c0_out_val),
         .pin_oe_mask            (c0_oe_mask),
@@ -241,8 +438,60 @@ module tt_um_sandeep271958_uplse (
         .next_pin_oe_mask       (c0_next_oe_mask),
         .next_pin_oe_val        (c0_next_oe_val),
         .stalled_out            (c0_stalled),
-        .pc_out                 (c0_pc_unused)
+        .fetch_stall_out        (c0_fetch_stall),
+        .pc_out                 (c0_pc),
+        .brkpt_hit_out          (c0_brkpt_hit),
+        .sram_parity_err_out    (c0_sram_parity_err),
+        .rx_ovf_out             (c0_rx_ovf)
     );
+
+    // -----------------------------------------------------------------------
+    // 5. S2 Compatibility Shim Bridging v3.1 Config/Core -> v2.0 pe_plse
+    //    (Replaced by 4-state TX/RX FSM, CDR & CRC-32 pe_plse v3.1 in S3 T3.1)
+    // -----------------------------------------------------------------------
+    function automatic logic [7:0] map_v31_to_v20_line_ctrl(
+        input logic [2:0] mode_bits, // {half_bit_en, init_state[1:0]}
+        input logic [5:0] low_bits   // {diff_out, stuff_pol, stuff_n[2:0], tx_fsm_en}
+    );
+        logic [2:0] mode3;
+        if (!low_bits[0]) begin
+            mode3 = 3'b000; // MODE_DIRECT
+        end else if (!mode_bits[2]) begin
+            case (mode_bits[1:0])
+                2'b00:   mode3 = 3'b001; // MODE_NRZI
+                2'b01:   mode3 = 3'b010; // MODE_NRZI_INV
+                2'b10:   mode3 = 3'b110; // MODE_RZ
+                default: mode3 = 3'b000;
+            endcase
+        end else begin
+            case (mode_bits[1:0])
+                2'b00:   mode3 = 3'b011; // MODE_MANCHESTER_IEEE
+                2'b01:   mode3 = 3'b100; // MODE_MANCHESTER_THOMAS
+                2'b10:   mode3 = 3'b101; // MODE_DIFF_MANCHESTER
+                2'b11:   mode3 = 3'b110; // MODE_RZ
+            endcase
+        end
+        map_v31_to_v20_line_ctrl = {low_bits[5:1], mode3};
+    endfunction
+
+    function automatic logic [7:0] map_v31_to_v20_crc_ctrl(
+        input logic [3:0] high_bits, // crc_ctrl[7:4]
+        input logic [2:0] width_sel  // crc_ctrl[2:0]
+    );
+        logic [3:0] w4;
+        case (width_sel)
+            3'b000:  w4 = 4'd5;
+            3'b001:  w4 = 4'd8;
+            3'b010:  w4 = 4'd15;
+            default: w4 = 4'd0; // CRC-16
+        endcase
+        map_v31_to_v20_crc_ctrl = {high_bits, w4};
+    endfunction
+
+    wire [7:0] c0_s2_line_ctrl = map_v31_to_v20_line_ctrl(c0_plse_cfg[9:7], c0_plse_cfg[5:0]);
+    wire [7:0] c1_s2_line_ctrl = map_v31_to_v20_line_ctrl(c1_plse_cfg[9:7], c1_plse_cfg[5:0]);
+    wire [7:0] c0_s2_crc_ctrl  = map_v31_to_v20_crc_ctrl(c0_plse_ctrl[7:4], c0_plse_ctrl[2:0]);
+    wire [7:0] c1_s2_crc_ctrl  = map_v31_to_v20_crc_ctrl(c1_plse_ctrl[7:4], c1_plse_ctrl[2:0]);
 
     pe_plse u_plse0 (
         .clk                (clk),
@@ -250,19 +499,19 @@ module tt_um_sandeep271958_uplse (
         .ena                (ena),
         .core_en            (core0_en),
         .sw_rst             (core0_sw_rst),
-        .cfg_line_ctrl      (c0_plse_line),
-        .line_ctrl_wr_pulse (c0_plse_line_wr),
-        .cfg_crc_poly       (c0_plse_poly),
-        .cfg_crc_init       (c0_plse_init),
-        .cfg_crc_ctrl       (c0_plse_ctrl),
-        .crc_ctrl_wr_pulse  (c0_plse_ctrl_wr),
+        .cfg_line_ctrl      (c0_s2_line_ctrl),
+        .line_ctrl_wr_pulse (c0_plse_cfg_wr_pulse),
+        .cfg_crc_poly       (c0_plse_poly[15:0]),
+        .cfg_crc_init       (c0_plse_init[15:0]),
+        .cfg_crc_ctrl       (c0_s2_crc_ctrl),
+        .crc_ctrl_wr_pulse  (c0_plse_ctrl_wr_pulse),
         .crc_reset_pulse    (c0_plse_crc_rst),
         .cfg_filt_ctrl      (c0_plse_filt),
         .core_clk_en        (c0_clk_en),
         .last_eff_div       (c0_eff_div),
         .tx_bit_valid       (c0_tx_bit_valid),
         .tx_bit_val         (c0_tx_bit_val),
-        .tx_delay           (c0_tx_delay),
+        .tx_delay           (c0_tx_delay[4] ? 4'd15 : c0_tx_delay[3:0]),
         .set_bypass_valid   (c0_set_bypass_valid),
         .set_bypass_val     (c0_set_bypass_val),
         .inline_ctrl_valid  (c0_inline_ctrl_valid),
@@ -279,7 +528,7 @@ module tt_um_sandeep271958_uplse (
         .core_next_oe_val   (c0_next_oe_val),
         .pin_in_raw         (c0_pin_in_raw),
         .plse_hold          (c0_plse_hold),
-        .crc_val_out        (c0_crc_val),
+        .crc_val_out        (c0_crc_val_16),
         .se0_status_out     (c0_se0_status),
         .pin_in_filt        (c0_pin_in_filt),
         .eff_reg_out_mask   (c0_eff_reg_mask),
@@ -299,40 +548,66 @@ module tt_um_sandeep271958_uplse (
         .ena                    (ena),
         .core_en                (core1_en),
         .sw_rst                 (core1_sw_rst),
+        .dbg_step               (dbg_step_c1),
         .imem_wr_en             (c1_imem_wr_en),
         .imem_wr_addr           (c1_imem_wr_addr),
         .imem_wr_data           (c1_imem_wr_data),
+        .imem_sram_addr         (c1_imem_sram_addr),
+        .imem_sram_men          (c1_imem_sram_men),
+        .imem_sram_ren          (c1_imem_sram_ren),
+        .imem_sram_wen          (c1_imem_sram_wen),
+        .imem_sram_wdata        (c1_imem_sram_wdata),
+        .imem_sram_dout         (c1_imem_sram_dout),
         .cfg_div_int            (c1_div_int),
         .cfg_div_frac           (c1_div_frac),
-        .cfg_exec_ctrl          (c1_exec_ctrl),
+        .cfg_wrap_target        (c1_wrap_target),
+        .cfg_wrap_end           (c1_wrap_end),
         .cfg_shift_ctrl         (c1_shift_ctrl),
         .cfg_pin_base           (c1_pin_base),
         .cfg_pin_side           (c1_pin_side),
         .cfg_pin_width          (c1_pin_width),
+        .cfg_chain_out_en       (chain_10),
         .host_tx_push           (c1_tx_push),
         .host_tx_data           (c1_tx_wdata),
+        .chain_rx_push          (c0_chain_tx_push),
+        .chain_rx_data          (c0_chain_tx_wdata),
         .host_rx_pop            (c1_rx_pop),
         .host_rx_data           (c1_rx_rdata),
         .tx_fifo_full           (c1_tx_full),
         .tx_fifo_empty          (c1_tx_empty),
         .rx_fifo_full           (c1_rx_full),
         .rx_fifo_empty          (c1_rx_empty),
+        .peer_tx_fifo_full      (c0_tx_full),
+        .chain_tx_push          (c1_chain_tx_push),
+        .chain_tx_wdata         (c1_chain_tx_wdata),
         .pin_in_filt            (c1_pin_in_filt),
+        .ext_trig_in            (ext_trig_sync),
         .irq_flags_in           (irq_flags),
+        .cfg_timestamp          (timestamp_q),
         .irq_set_mask           (c1_irq_set),
         .irq_clr_mask           (c1_irq_clr),
         .plse_hold              (c1_plse_hold),
         .plse_crc_val           (c1_crc_val),
-        .plse_se0_status        (c1_se0_status),
+        .plse_pat_status        (c1_pat_status),
+        .cdr_resync_pulse       (1'b0),
         .core_clk_en_out        (c1_clk_en),
         .last_eff_div_out       (c1_eff_div),
         .plse_tx_bit_valid      (c1_tx_bit_valid),
         .plse_tx_bit_val        (c1_tx_bit_val),
         .plse_tx_delay          (c1_tx_delay),
+        .plse_fault_arm         (c1_fault_arm),
         .plse_set_bypass_valid  (c1_set_bypass_valid),
         .plse_set_bypass_val    (c1_set_bypass_val),
         .plse_inline_ctrl_valid (c1_inline_ctrl_valid),
         .plse_inline_ctrl_val   (c1_inline_ctrl_val),
+        .xbar_od_lsb_wr         (c1_xbar_od_lsb_wr),
+        .xbar_od_lsb_val        (c1_xbar_od_lsb_val),
+        .inj_ctrl_valid         (c1_inj_ctrl_valid),
+        .inj_ctrl_cmd           (c1_inj_ctrl_cmd),
+        .inj_ctrl_arg           (c1_inj_ctrl_arg),
+        .trace_trig_valid       (c1_trace_trig_valid),
+        .trace_trig_cmd         (c1_trace_trig_cmd),
+        .trace_mark_pulse       (c1_trace_mark_pulse),
         .pin_out_mask           (c1_out_mask),
         .pin_out_val            (c1_out_val),
         .pin_oe_mask            (c1_oe_mask),
@@ -342,7 +617,11 @@ module tt_um_sandeep271958_uplse (
         .next_pin_oe_mask       (c1_next_oe_mask),
         .next_pin_oe_val        (c1_next_oe_val),
         .stalled_out            (c1_stalled),
-        .pc_out                 (c1_pc_unused)
+        .fetch_stall_out        (c1_fetch_stall),
+        .pc_out                 (c1_pc),
+        .brkpt_hit_out          (c1_brkpt_hit),
+        .sram_parity_err_out    (c1_sram_parity_err),
+        .rx_ovf_out             (c1_rx_ovf)
     );
 
     pe_plse u_plse1 (
@@ -351,19 +630,19 @@ module tt_um_sandeep271958_uplse (
         .ena                (ena),
         .core_en            (core1_en),
         .sw_rst             (core1_sw_rst),
-        .cfg_line_ctrl      (c1_plse_line),
-        .line_ctrl_wr_pulse (c1_plse_line_wr),
-        .cfg_crc_poly       (c1_plse_poly),
-        .cfg_crc_init       (c1_plse_init),
-        .cfg_crc_ctrl       (c1_plse_ctrl),
-        .crc_ctrl_wr_pulse  (c1_plse_ctrl_wr),
+        .cfg_line_ctrl      (c1_s2_line_ctrl),
+        .line_ctrl_wr_pulse (c1_plse_cfg_wr_pulse),
+        .cfg_crc_poly       (c1_plse_poly[15:0]),
+        .cfg_crc_init       (c1_plse_init[15:0]),
+        .cfg_crc_ctrl       (c1_s2_crc_ctrl),
+        .crc_ctrl_wr_pulse  (c1_plse_ctrl_wr_pulse),
         .crc_reset_pulse    (c1_plse_crc_rst),
         .cfg_filt_ctrl      (c1_plse_filt),
         .core_clk_en        (c1_clk_en),
         .last_eff_div       (c1_eff_div),
         .tx_bit_valid       (c1_tx_bit_valid),
         .tx_bit_val         (c1_tx_bit_val),
-        .tx_delay           (c1_tx_delay),
+        .tx_delay           (c1_tx_delay[4] ? 4'd15 : c1_tx_delay[3:0]),
         .set_bypass_valid   (c1_set_bypass_valid),
         .set_bypass_val     (c1_set_bypass_val),
         .inline_ctrl_valid  (c1_inline_ctrl_valid),
@@ -380,7 +659,7 @@ module tt_um_sandeep271958_uplse (
         .core_next_oe_val   (c1_next_oe_val),
         .pin_in_raw         (c1_pin_in_raw),
         .plse_hold          (c1_plse_hold),
-        .crc_val_out        (c1_crc_val),
+        .crc_val_out        (c1_crc_val_16),
         .se0_status_out     (c1_se0_status),
         .pin_in_filt        (c1_pin_in_filt),
         .eff_reg_out_mask   (c1_eff_reg_mask),
@@ -392,13 +671,73 @@ module tt_um_sandeep271958_uplse (
     );
 
     // -----------------------------------------------------------------------
-    // Registered 24-Pin Crossbar
+    // 6. u_sram_trace 512x32 Macro + S2 Registered Host Read Stub (pe_trace in S3)
+    // -----------------------------------------------------------------------
+    logic [8:0]  trace_sram_addr_q;
+    logic        trace_sram_men_q;
+    logic        trace_sram_ren_q;
+    logic        trace_sram_rd_s1_q;
+    logic        trace_rd_pop_q;
+    logic [31:0] trace_rd_buf_q;
+    wire  [31:0] trace_sram_dout;
+
+    always_ff @(posedge clk) begin
+        if (!rst_sync_n) begin
+            trace_sram_addr_q  <= 9'd0;
+            trace_sram_men_q   <= 1'b0;
+            trace_sram_ren_q   <= 1'b0;
+            trace_sram_rd_s1_q <= 1'b0;
+            trace_rd_pop_q     <= 1'b0;
+            trace_rd_buf_q     <= 32'd0;
+        end else if (ena) begin
+            trace_rd_pop_q     <= trace_rd_pop;
+            trace_sram_rd_s1_q <= trace_sram_ren_q;
+            if (trace_sram_rd_s1_q) begin
+                trace_rd_buf_q <= trace_sram_dout;
+            end
+            if ((trace_rd_addr_wr_pulse || trace_rd_pop_q) && !(trace_ctrl[0] && !TRACE_STUB_FULL)) begin
+                trace_sram_addr_q <= trace_rd_addr;
+                trace_sram_men_q  <= 1'b1;
+                trace_sram_ren_q  <= 1'b1;
+            end else begin
+                trace_sram_men_q <= 1'b0;
+                trace_sram_ren_q <= 1'b0;
+            end
+        end
+    end
+
+    assign trace_rd_data = (trace_ctrl[0] && !TRACE_STUB_FULL) ? 32'hDEAD_BEEF : trace_rd_buf_q;
+
+    (* keep *)
+    RM_IHPSG13_1P_512x32_c2_bm_bist u_sram_trace (
+        .A_CLK       (clk),
+        .A_MEN       (trace_sram_men_q & ena),
+        .A_WEN       (1'b0),
+        .A_REN       (trace_sram_ren_q),
+        .A_ADDR      (trace_sram_addr_q),
+        .A_DIN       (32'd0),
+        .A_DLY       (1'b1),
+        .A_DOUT      (trace_sram_dout),
+        .A_BM        (32'hFFFF_FFFF),
+        .A_BIST_CLK  (1'b0),
+        .A_BIST_EN   (1'b0),
+        .A_BIST_MEN  (1'b0),
+        .A_BIST_WEN  (1'b0),
+        .A_BIST_REN  (1'b0),
+        .A_BIST_ADDR (9'd0),
+        .A_BIST_DIN  (32'd0),
+        .A_BIST_BM   (32'd0)
+    );
+
+    // -----------------------------------------------------------------------
+    // 7. Registered 24-Pin Crossbar
     // -----------------------------------------------------------------------
     pe_crossbar u_crossbar (
         .clk              (clk),
         .rst_n            (rst_sync_n),
         .ena              (ena),
         .xbar_ctrl        (xbar_ctrl),
+        .xbar_od_mask     (xbar_od_mask),
         .irq_flags        (next_core_irq_flags),
         .spi_miso_out     (spi_miso_out),
         .ui_in            (ui_in),
@@ -417,13 +756,27 @@ module tt_um_sandeep271958_uplse (
         .c1_next_oe_val   (c1_eff_next_oe_val),
         .c0_pin_in_raw    (c0_pin_in_raw),
         .c1_pin_in_raw    (c1_pin_in_raw),
+        .ext_trig_sync    (ext_trig_sync),
         .uo_out           (uo_out),
         .uio_out          (uio_out),
         .uio_oe           (uio_oe)
     );
 
     wire _unused_m2 = &{
-        c0_rx_full, c1_rx_full, c0_pc_unused, c1_pc_unused, xbar_pin_map
+        c0_plse_cfg[15:10], c0_plse_cfg[6],
+        c1_plse_cfg[15:10], c1_plse_cfg[6],
+        c0_plse_poly[31:16], c1_plse_poly[31:16],
+        c0_plse_init[31:16], c1_plse_init[31:16],
+        c0_plse_ctrl[3], c1_plse_ctrl[3],
+        c0_fault_cfg, c1_fault_cfg,
+        c0_fsm_wr_en, c0_fsm_wr_addr, c0_fsm_wr_data,
+        c1_fsm_wr_en, c1_fsm_wr_addr, c1_fsm_wr_data,
+        c0_fault_arm, c1_fault_arm,
+        c0_inj_ctrl_valid, c0_inj_ctrl_cmd, c0_inj_ctrl_arg,
+        c1_inj_ctrl_valid, c1_inj_ctrl_cmd, c1_inj_ctrl_arg,
+        c0_trace_trig_valid, c0_trace_trig_cmd, c0_trace_mark_pulse,
+        c1_trace_trig_valid, c1_trace_trig_cmd, c1_trace_mark_pulse,
+        trace_ctrl[7:1], trace_clr_pulse, trace_trig_mask, trace_trig_val
     };
 
 `ifdef FORMAL

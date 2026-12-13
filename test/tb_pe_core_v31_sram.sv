@@ -112,7 +112,7 @@ module tb_pe_core_v31_sram (
     wire [23:0] next_pin_out_mask_unused, next_pin_out_val_unused;
     wire [23:0] next_pin_oe_mask_unused, next_pin_oe_val_unused;
 
-    pe_core_v31 #(
+    pe_core #(
         .DEFAULT_OUT_BASE (5'd10),
         .DEFAULT_IN_BASE  (5'd0)
     ) u_core (

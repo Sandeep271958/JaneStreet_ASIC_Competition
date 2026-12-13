@@ -190,6 +190,7 @@ module pe_crossbar_formal (
     input wire       rst_n,
     input wire       ena,
     input wire [7:0] xbar_ctrl,
+    input wire [7:0] xbar_od_mask,
     input wire [7:0] uo_out,
     input wire [7:0] uio_out,
     input wire [7:0] uio_oe
@@ -209,15 +210,11 @@ module pe_crossbar_formal (
                 assert (uio_out == 8'h00);
                 assert (uio_oe == 8'h00);
             end else if ($past(ena)) begin
-                // Invariant 5a: Open-drain I2C mode never actively drives SDA/SCL high
-                if ($past(xbar_ctrl[4] && !xbar_ctrl[3])) begin
-                    assert (uio_out[1:0] == 2'b00);
+                // Invariant 5a: Generic open-drain mask never actively drives masked uio pins high
+                if ($past(!xbar_ctrl[3])) begin
+                    assert ((uio_out & $past(xbar_od_mask)) == 8'h00);
                 end
-                // Invariant 5b: Open-drain CAN mode only drives dominant 0 on uio[4]
-                if ($past(xbar_ctrl[5] && !xbar_ctrl[3])) begin
-                    assert (uio_out[4] == 1'b0);
-                end
-                // Invariant 5c: BYPASS_PADS suppresses external bidirectional & AUX drivers
+                // Invariant 5b: BYPASS_PADS suppresses external bidirectional & AUX drivers
                 if ($past(xbar_ctrl[3])) begin
                     assert (uio_oe == 8'h00);
                     assert (uo_out[7:2] == 6'd0);
@@ -225,12 +222,11 @@ module pe_crossbar_formal (
             end
         end
 
-        cover (xbar_ctrl[4] && !uio_oe[0]);
-        cover (xbar_ctrl[5] && !uio_oe[4]);
+        cover ((xbar_od_mask != 8'h00) && ((~uio_oe & xbar_od_mask) != 8'h00));
         cover (xbar_ctrl[0] || xbar_ctrl[1]);
     end
 
-    wire _unused_f_xbar = &{xbar_ctrl[7:6], xbar_ctrl[2], uo_out[0]};
+    wire _unused_f_xbar = &{xbar_ctrl[7:4], xbar_ctrl[2], uo_out[0]};
 endmodule
 
 module pe_top_formal (

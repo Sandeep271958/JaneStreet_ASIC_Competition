@@ -37,8 +37,8 @@ jobs:
             --top-module RM_IHPSG13_1P_512x32_c2_bm_bist \
             test/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
             test/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
-          verilator --lint-only -Wall -Wno-DECLFILENAME -Isrc --top-module pe_core_v31 \
-            src/pe_fifo.sv src/pe_shifter.sv src/pe_fetch.sv src/pe_core_v31.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -Isrc --top-module pe_core \
+            src/pe_fifo.sv src/pe_shifter.sv src/pe_fetch.sv src/pe_core.sv
           verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_fetch_tb \
             src/pe_fetch.sv formal/pe_fetch_tb.sv
 

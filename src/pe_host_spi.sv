@@ -1,14 +1,17 @@
 `default_nettype none
 
 /**
- * Host SPI Slave Interface & Memory-Mapped Control Register File.
+ * Host SPI Slave Interface & Unified Memory-Mapped Register File (v3.1, 0x00..0x3F).
  *
  * SPI Mode 0 with 2-FF CDC synchronizers on all async inputs (max <= 5.0 MHz, f_clk/12 @ 60 MHz):
  *   Byte 0: [CMD[7:6] | ADDR[5:0]]
- *     CMD 00: Read register (little-endian)
- *     CMD 01: Write register (little-endian: 1 byte for 8b regs, 2 bytes for 16b regs)
- *     CMD 10: Burst write 32x18 instruction memory (3 bytes/word, ADDR[5]=core_id, ADDR[4:0]=start_addr)
- *     CMD 11: Streaming FIFO write (2 bytes/word)
+ *     CMD 00: Read register (1, 2, or 4 bytes little-endian)
+ *     CMD 01: Write register (1, 2, or 4 bytes little-endian)
+ *     CMD 10: Burst write 512x32 IMEM (4 bytes/word LE from CORE*_MEM_ADDR[8:0],
+ *             auto-incrementing; ADDR[5]=0 -> Core 0, ADDR[5]=1 -> Core 1)
+ *     CMD 11: Burst streaming (ADDR[1:0]=00 -> C0 TX_FIFO 16b,
+ *                              ADDR[1:0]=01 -> C1 TX_FIFO 16b,
+ *                              ADDR[1:0]=10 -> TRACE_RD_DATA 32b)
  */
 module pe_host_spi (
     input  wire        clk,
@@ -21,28 +24,75 @@ module pe_host_spi (
     input  wire        spi_mosi,
     output wire        spi_miso_out,
 
-    // Live system status & readback inputs
+    // Live core, FIFO & error status inputs
     input  wire        c0_stalled,
     input  wire        c1_stalled,
+    input  wire        c0_fetch_stall,
+    input  wire        c1_fetch_stall,
     input  wire        c0_tx_full,
     input  wire        c0_tx_empty,
+    input  wire        c0_rx_full,
     input  wire        c0_rx_empty,
     input  wire        c1_tx_full,
     input  wire        c1_tx_empty,
+    input  wire        c1_rx_full,
     input  wire        c1_rx_empty,
+    input  wire [8:0]  c0_pc,
+    input  wire [8:0]  c1_pc,
+    input  wire        c0_brkpt_hit,
+    input  wire        c1_brkpt_hit,
+    input  wire        c0_stuff_err,
+    input  wire        c1_stuff_err,
+    input  wire        c0_line_err,
+    input  wire        c1_line_err,
+    input  wire        c0_sram_parity_err,
+    input  wire        c1_sram_parity_err,
+    input  wire        c0_rx_ovf,
+    input  wire        c1_rx_ovf,
     input  wire [15:0] c0_rx_fifo_rdata,
     input  wire [15:0] c1_rx_fifo_rdata,
     input  wire [7:0]  irq_flags,
-    input  wire [15:0] c0_crc_val,
-    input  wire [15:0] c1_crc_val,
+    input  wire [31:0] c0_crc_val,
+    input  wire [31:0] c1_crc_val,
 
-    // Program memory write ports
+    // Core SET XBAR_OD_LSB sideband updates
+    input  wire        c0_xbar_od_lsb_wr,
+    input  wire [4:0]  c0_xbar_od_lsb_val,
+    input  wire        c1_xbar_od_lsb_wr,
+    input  wire [4:0]  c1_xbar_od_lsb_val,
+
+    // Trace LA status & readback (pe_trace / u_sram_trace)
+    input  wire [8:0]  trace_wr_ptr,
+    input  wire        trace_full,
+    input  wire        trace_wrapped,
+    input  wire        trace_armed,
+    input  wire        trace_triggered,
+    input  wire [31:0] trace_rd_data,
+    output logic [7:0] trace_ctrl,
+    output logic       trace_clr_pulse,
+    output logic [15:0] trace_trig_mask,
+    output logic [15:0] trace_trig_val,
+    output logic [8:0] trace_rd_addr,
+    output logic       trace_rd_addr_wr_pulse,
+    output logic       trace_rd_pop,
+
+    // Program memory write ports (512x32)
     output logic        c0_imem_wr_en,
-    output logic [4:0]  c0_imem_wr_addr,
-    output logic [17:0] c0_imem_wr_data,
+    output logic [8:0]  c0_imem_wr_addr,
+    output logic [31:0] c0_imem_wr_data,
     output logic        c1_imem_wr_en,
-    output logic [4:0]  c1_imem_wr_addr,
-    output logic [17:0] c1_imem_wr_data,
+    output logic [8:0]  c1_imem_wr_addr,
+    output logic [31:0] c1_imem_wr_data,
+
+    // U-PLSE 4-state FSM LUT port
+    output logic        c0_fsm_wr_en,
+    output logic [4:0]  c0_fsm_wr_addr,
+    output logic [5:0]  c0_fsm_wr_data,
+    input  wire  [5:0]  c0_fsm_rdata,
+    output logic        c1_fsm_wr_en,
+    output logic [4:0]  c1_fsm_wr_addr,
+    output logic [5:0]  c1_fsm_wr_data,
+    input  wire  [5:0]  c1_fsm_rdata,
 
     // FIFO host access pulses
     output logic        c0_tx_push,
@@ -52,155 +102,286 @@ module pe_host_spi (
     output logic [15:0] c1_tx_wdata,
     output logic        c1_rx_pop,
 
-    // IRQ clear pulse
+    // IRQ clear pulse & global/crossbar controls
     output logic [7:0]  irq_host_clr_mask,
-
-    // Control registers
     output logic        core0_en,
     output logic        core1_en,
     output logic        core0_sw_rst,
     output logic        core1_sw_rst,
+    output logic        chain_01,
+    output logic        chain_10,
+    output logic        dbg_step_c0,
+    output logic        dbg_step_c1,
+    output logic [7:0]  xbar_ctrl,
+    output logic [7:0]  xbar_od_mask,
+
+    // Per-core control registers
     output logic [15:0] c0_div_int,
     output logic [7:0]  c0_div_frac,
-    output logic [15:0] c1_div_int,
-    output logic [7:0]  c1_div_frac,
-    output logic [7:0]  c0_plse_line,
-    output logic        c0_plse_line_wr_pulse,
-    output logic [15:0] c0_plse_poly,
-    output logic [15:0] c0_plse_init,
-    output logic [7:0]  c0_plse_ctrl,
-    output logic        c0_plse_ctrl_wr_pulse,
-    output logic        c0_plse_crc_reset_pulse,
-    output logic [7:0]  c0_plse_filt,
-    output logic [7:0]  c1_plse_line,
-    output logic        c1_plse_line_wr_pulse,
-    output logic [15:0] c1_plse_poly,
-    output logic [15:0] c1_plse_init,
-    output logic [7:0]  c1_plse_ctrl,
-    output logic        c1_plse_ctrl_wr_pulse,
-    output logic        c1_plse_crc_reset_pulse,
-    output logic [7:0]  c1_plse_filt,
-    output logic [15:0] xbar_pin_map,
-    output logic [7:0]  xbar_ctrl,
-    output logic [15:0] c0_exec_ctrl,
+    output logic [15:0] c0_wrap_target,
+    output logic [15:0] c0_wrap_end,
     output logic [15:0] c0_shift_ctrl,
     output logic [15:0] c0_pin_base,
     output logic [15:0] c0_pin_side,
     output logic [7:0]  c0_pin_width,
-    output logic [15:0] c1_exec_ctrl,
+    output logic [15:0] c0_plse_cfg,
+    output logic        c0_plse_cfg_wr_pulse,
+    output logic [31:0] c0_plse_poly,
+    output logic [31:0] c0_plse_init,
+    output logic [7:0]  c0_plse_ctrl,
+    output logic        c0_plse_ctrl_wr_pulse,
+    output logic        c0_plse_crc_reset_pulse,
+    output logic [7:0]  c0_plse_filt,
+    output logic [15:0] c0_plse_pat_match,
+    output logic [15:0] c0_fault_cfg,
+
+    output logic [15:0] c1_div_int,
+    output logic [7:0]  c1_div_frac,
+    output logic [15:0] c1_wrap_target,
+    output logic [15:0] c1_wrap_end,
     output logic [15:0] c1_shift_ctrl,
     output logic [15:0] c1_pin_base,
     output logic [15:0] c1_pin_side,
-    output logic [7:0]  c1_pin_width
+    output logic [7:0]  c1_pin_width,
+    output logic [15:0] c1_plse_cfg,
+    output logic        c1_plse_cfg_wr_pulse,
+    output logic [31:0] c1_plse_poly,
+    output logic [31:0] c1_plse_init,
+    output logic [7:0]  c1_plse_ctrl,
+    output logic        c1_plse_ctrl_wr_pulse,
+    output logic        c1_plse_crc_reset_pulse,
+    output logic [7:0]  c1_plse_filt,
+    output logic [15:0] c1_plse_pat_match,
+    output logic [15:0] c1_fault_cfg
 );
 
+    // Unified Collision-Free Register Map (0x00..0x3F)
     localparam logic [5:0]
+        // Global, Crossbar, Trace & Debug (0x00..0x0F)
         REG_SYS_CTRL        = 6'h00,
         REG_SYS_STATUS      = 6'h01,
-        REG_CORE0_DIV_INT   = 6'h02,
-        REG_CORE0_DIV_FRAC  = 6'h03,
-        REG_CORE1_DIV_INT   = 6'h04,
-        REG_CORE1_DIV_FRAC  = 6'h05,
-        REG_CORE0_PLSE_LINE = 6'h06,
-        REG_CORE0_PLSE_POLY = 6'h07,
-        REG_CORE0_PLSE_INIT = 6'h08,
-        REG_CORE0_PLSE_CTRL = 6'h09,
-        REG_CORE0_PLSE_FILT = 6'h0A,
-        REG_CORE1_PLSE_LINE = 6'h0B,
-        REG_CORE1_PLSE_POLY = 6'h0C,
-        REG_CORE1_PLSE_INIT = 6'h0D,
-        REG_CORE1_PLSE_CTRL = 6'h0E,
-        REG_CORE1_PLSE_FILT = 6'h0F,
-        REG_XBAR_PIN_MAP    = 6'h10,
-        REG_XBAR_CTRL       = 6'h11,
-        REG_CORE0_TX_FIFO   = 6'h12,
-        REG_CORE0_RX_FIFO   = 6'h13,
-        REG_CORE1_TX_FIFO   = 6'h14,
-        REG_CORE1_RX_FIFO   = 6'h15,
-        REG_CORE0_EXEC_CTRL = 6'h16,
-        REG_CORE0_SHIFT_CTL = 6'h17,
-        REG_CORE0_PIN_BASE  = 6'h18,
-        REG_CORE0_PIN_SIDE  = 6'h19,
-        REG_CORE0_PIN_WIDTH = 6'h1A,
-        REG_CORE1_EXEC_CTRL = 6'h1B,
-        REG_CORE1_SHIFT_CTL = 6'h1C,
-        REG_CORE1_PIN_BASE  = 6'h1D,
-        REG_CORE1_PIN_SIDE  = 6'h1E,
-        REG_CORE1_PIN_WIDTH = 6'h1F,
-        REG_IRQ_FLAGS       = 6'h20,
-        REG_CORE0_CRC_VAL   = 6'h21,
-        REG_CORE1_CRC_VAL   = 6'h22;
+        REG_IRQ_FLAGS       = 6'h02,
+        REG_XBAR_CTRL       = 6'h03,
+        REG_XBAR_OD_MASK    = 6'h04,
+        REG_XBAR_PIN_MAP    = 6'h05, // Retired (RO 16'h0000)
+        REG_TRACE_CTRL      = 6'h06,
+        REG_TRACE_STATUS    = 6'h07,
+        REG_TRACE_TRIG_MASK = 6'h08,
+        REG_TRACE_TRIG_VAL  = 6'h09,
+        REG_TRACE_RD_ADDR   = 6'h0A,
+        REG_TRACE_RD_DATA   = 6'h0B,
+        REG_C0_DBG_STATUS   = 6'h0C,
+        REG_C1_DBG_STATUS   = 6'h0D,
+        REG_CORE0_MEM_ADDR  = 6'h0E,
+        REG_CORE1_MEM_ADDR  = 6'h0F,
 
-    wire [7:0] sys_status = {
+        // Core 0 Bank (0x10..0x22)
+        REG_C0_DIV_INT      = 6'h10,
+        REG_C0_DIV_FRAC     = 6'h11,
+        REG_C0_WRAP_TARGET  = 6'h12,
+        REG_C0_WRAP_END     = 6'h13,
+        REG_C0_SHIFT_CTRL   = 6'h14,
+        REG_C0_PIN_BASE     = 6'h15,
+        REG_C0_PIN_SIDE     = 6'h16,
+        REG_C0_PIN_WIDTH    = 6'h17,
+        REG_C0_PLSE_CFG     = 6'h18,
+        REG_C0_CRC_POLY     = 6'h19,
+        REG_C0_CRC_INIT     = 6'h1A,
+        REG_C0_CRC_CTRL     = 6'h1B,
+        REG_C0_CRC_VAL      = 6'h1C,
+        REG_C0_PLSE_FILT    = 6'h1D,
+        REG_C0_PAT_MATCH    = 6'h1E,
+        REG_C0_FSM_PORT     = 6'h1F,
+        REG_C0_FAULT_CFG    = 6'h20,
+        REG_C0_TX_FIFO      = 6'h21,
+        REG_C0_RX_FIFO      = 6'h22,
+
+        // Core 1 Bank (0x28..0x3A)
+        REG_C1_DIV_INT      = 6'h28,
+        REG_C1_DIV_FRAC     = 6'h29,
+        REG_C1_WRAP_TARGET  = 6'h2A,
+        REG_C1_WRAP_END     = 6'h2B,
+        REG_C1_SHIFT_CTRL   = 6'h2C,
+        REG_C1_PIN_BASE     = 6'h2D,
+        REG_C1_PIN_SIDE     = 6'h2E,
+        REG_C1_PIN_WIDTH    = 6'h2F,
+        REG_C1_PLSE_CFG     = 6'h30,
+        REG_C1_CRC_POLY     = 6'h31,
+        REG_C1_CRC_INIT     = 6'h32,
+        REG_C1_CRC_CTRL     = 6'h33,
+        REG_C1_CRC_VAL      = 6'h34,
+        REG_C1_PLSE_FILT    = 6'h35,
+        REG_C1_PAT_MATCH    = 6'h36,
+        REG_C1_FSM_PORT     = 6'h37,
+        REG_C1_FAULT_CFG    = 6'h38,
+        REG_C1_TX_FIFO      = 6'h39,
+        REG_C1_RX_FIFO      = 6'h3A;
+
+    logic [8:0] c0_mem_addr;
+    logic [8:0] c1_mem_addr;
+
+    wire any_core_err = c0_stuff_err | c1_stuff_err |
+                        c0_line_err  | c1_line_err  |
+                        c0_sram_parity_err | c1_sram_parity_err |
+                        c0_rx_ovf    | c1_rx_ovf;
+
+    wire [15:0] sys_status_16 = {
+        any_core_err,
+        trace_wrapped,
+        trace_full,
+        trace_armed,
+        c1_rx_full,
         c1_rx_empty,
-        c1_tx_empty,
         c1_tx_full,
+        c1_tx_empty,
+        c0_rx_full,
         c0_rx_empty,
-        c0_tx_empty,
         c0_tx_full,
+        c0_tx_empty,
+        c1_stalled,
+        c0_stalled,
         (core1_en && !c1_stalled),
         (core0_en && !c0_stalled)
     };
 
-    function automatic logic is_reg_16bit(input logic [5:0] a);
+    wire [15:0] trace_status_16 = {
+        3'b000,
+        trace_triggered,
+        trace_armed,
+        trace_wrapped,
+        trace_full,
+        trace_wr_ptr
+    };
+
+    wire [15:0] c0_dbg_status_16 = {
+        1'b0,
+        c0_fetch_stall,
+        c0_rx_ovf,
+        c0_sram_parity_err,
+        c0_line_err,
+        c0_stuff_err,
+        c0_brkpt_hit,
+        c0_pc
+    };
+
+    wire [15:0] c1_dbg_status_16 = {
+        1'b0,
+        c1_fetch_stall,
+        c1_rx_ovf,
+        c1_sram_parity_err,
+        c1_line_err,
+        c1_stuff_err,
+        c1_brkpt_hit,
+        c1_pc
+    };
+
+    // Returns last byte index (0 = 1-byte/8b, 1 = 2-byte/16b, 3 = 4-byte/32b)
+    function automatic logic [1:0] reg_max_byte_idx(input logic [5:0] a);
         case (a)
-            REG_CORE0_DIV_INT,
-            REG_CORE1_DIV_INT,
-            REG_CORE0_PLSE_POLY,
-            REG_CORE0_PLSE_INIT,
-            REG_CORE1_PLSE_POLY,
-            REG_CORE1_PLSE_INIT,
+            REG_TRACE_RD_DATA,
+            REG_C0_CRC_POLY,
+            REG_C0_CRC_INIT,
+            REG_C0_CRC_VAL,
+            REG_C1_CRC_POLY,
+            REG_C1_CRC_INIT,
+            REG_C1_CRC_VAL:      reg_max_byte_idx = 2'd3;
+
+            REG_SYS_STATUS,
             REG_XBAR_PIN_MAP,
-            REG_CORE0_TX_FIFO,
-            REG_CORE1_TX_FIFO,
-            REG_CORE0_EXEC_CTRL,
-            REG_CORE0_SHIFT_CTL,
-            REG_CORE0_PIN_BASE,
-            REG_CORE0_PIN_SIDE,
-            REG_CORE1_EXEC_CTRL,
-            REG_CORE1_SHIFT_CTL,
-            REG_CORE1_PIN_BASE,
-            REG_CORE1_PIN_SIDE: is_reg_16bit = 1'b1;
-            default:            is_reg_16bit = 1'b0;
+            REG_TRACE_STATUS,
+            REG_TRACE_TRIG_MASK,
+            REG_TRACE_TRIG_VAL,
+            REG_TRACE_RD_ADDR,
+            REG_C0_DBG_STATUS,
+            REG_C1_DBG_STATUS,
+            REG_CORE0_MEM_ADDR,
+            REG_CORE1_MEM_ADDR,
+            REG_C0_DIV_INT,
+            REG_C0_WRAP_TARGET,
+            REG_C0_WRAP_END,
+            REG_C0_SHIFT_CTRL,
+            REG_C0_PIN_BASE,
+            REG_C0_PIN_SIDE,
+            REG_C0_PLSE_CFG,
+            REG_C0_PAT_MATCH,
+            REG_C0_FSM_PORT,
+            REG_C0_FAULT_CFG,
+            REG_C0_TX_FIFO,
+            REG_C0_RX_FIFO,
+            REG_C1_DIV_INT,
+            REG_C1_WRAP_TARGET,
+            REG_C1_WRAP_END,
+            REG_C1_SHIFT_CTRL,
+            REG_C1_PIN_BASE,
+            REG_C1_PIN_SIDE,
+            REG_C1_PLSE_CFG,
+            REG_C1_PAT_MATCH,
+            REG_C1_FSM_PORT,
+            REG_C1_FAULT_CFG,
+            REG_C1_TX_FIFO,
+            REG_C1_RX_FIFO:      reg_max_byte_idx = 2'd1;
+
+            default:             reg_max_byte_idx = 2'd0;
         endcase
     endfunction
 
-    function automatic logic [15:0] read_reg_mux(input logic [5:0] a);
+    function automatic logic [31:0] read_reg_mux(input logic [5:0] a);
         case (a)
-            REG_SYS_CTRL:        read_reg_mux = {14'd0, core1_en, core0_en};
-            REG_SYS_STATUS:      read_reg_mux = {8'd0, sys_status};
-            REG_CORE0_DIV_INT:   read_reg_mux = c0_div_int;
-            REG_CORE0_DIV_FRAC:  read_reg_mux = {8'd0, c0_div_frac};
-            REG_CORE1_DIV_INT:   read_reg_mux = c1_div_int;
-            REG_CORE1_DIV_FRAC:  read_reg_mux = {8'd0, c1_div_frac};
-            REG_CORE0_PLSE_LINE: read_reg_mux = {8'd0, c0_plse_line};
-            REG_CORE0_PLSE_POLY: read_reg_mux = c0_plse_poly;
-            REG_CORE0_PLSE_INIT: read_reg_mux = c0_plse_init;
-            REG_CORE0_PLSE_CTRL: read_reg_mux = {8'd0, c0_plse_ctrl & 8'hBF};
-            REG_CORE0_PLSE_FILT: read_reg_mux = {8'd0, c0_plse_filt};
-            REG_CORE1_PLSE_LINE: read_reg_mux = {8'd0, c1_plse_line};
-            REG_CORE1_PLSE_POLY: read_reg_mux = c1_plse_poly;
-            REG_CORE1_PLSE_INIT: read_reg_mux = c1_plse_init;
-            REG_CORE1_PLSE_CTRL: read_reg_mux = {8'd0, c1_plse_ctrl & 8'hBF};
-            REG_CORE1_PLSE_FILT: read_reg_mux = {8'd0, c1_plse_filt};
-            REG_XBAR_PIN_MAP:    read_reg_mux = xbar_pin_map;
-            REG_XBAR_CTRL:       read_reg_mux = {8'd0, xbar_ctrl};
-            REG_CORE0_RX_FIFO:   read_reg_mux = c0_rx_fifo_rdata;
-            REG_CORE1_RX_FIFO:   read_reg_mux = c1_rx_fifo_rdata;
-            REG_CORE0_EXEC_CTRL: read_reg_mux = c0_exec_ctrl;
-            REG_CORE0_SHIFT_CTL: read_reg_mux = c0_shift_ctrl;
-            REG_CORE0_PIN_BASE:  read_reg_mux = c0_pin_base;
-            REG_CORE0_PIN_SIDE:  read_reg_mux = c0_pin_side;
-            REG_CORE0_PIN_WIDTH: read_reg_mux = {8'd0, c0_pin_width};
-            REG_CORE1_EXEC_CTRL: read_reg_mux = c1_exec_ctrl;
-            REG_CORE1_SHIFT_CTL: read_reg_mux = c1_shift_ctrl;
-            REG_CORE1_PIN_BASE:  read_reg_mux = c1_pin_base;
-            REG_CORE1_PIN_SIDE:  read_reg_mux = c1_pin_side;
-            REG_CORE1_PIN_WIDTH: read_reg_mux = {8'd0, c1_pin_width};
-            REG_IRQ_FLAGS:       read_reg_mux = {8'd0, irq_flags};
-            REG_CORE0_CRC_VAL:   read_reg_mux = c0_crc_val;
-            REG_CORE1_CRC_VAL:   read_reg_mux = c1_crc_val;
-            default:             read_reg_mux = 16'd0;
+            REG_SYS_CTRL:        read_reg_mux = {26'd0, chain_10, chain_01, 2'b00, core1_en, core0_en};
+            REG_SYS_STATUS:      read_reg_mux = {16'd0, sys_status_16};
+            REG_IRQ_FLAGS:       read_reg_mux = {24'd0, irq_flags};
+            REG_XBAR_CTRL:       read_reg_mux = {24'd0, xbar_ctrl};
+            REG_XBAR_OD_MASK:    read_reg_mux = {24'd0, xbar_od_mask};
+            REG_XBAR_PIN_MAP:    read_reg_mux = 32'd0;
+            REG_TRACE_CTRL:      read_reg_mux = {24'd0, trace_ctrl};
+            REG_TRACE_STATUS:    read_reg_mux = {16'd0, trace_status_16};
+            REG_TRACE_TRIG_MASK: read_reg_mux = {16'd0, trace_trig_mask};
+            REG_TRACE_TRIG_VAL:  read_reg_mux = {16'd0, trace_trig_val};
+            REG_TRACE_RD_ADDR:   read_reg_mux = {23'd0, trace_rd_addr};
+            REG_TRACE_RD_DATA:   read_reg_mux = trace_rd_data;
+            REG_C0_DBG_STATUS:   read_reg_mux = {16'd0, c0_dbg_status_16};
+            REG_C1_DBG_STATUS:   read_reg_mux = {16'd0, c1_dbg_status_16};
+            REG_CORE0_MEM_ADDR:  read_reg_mux = {23'd0, c0_mem_addr};
+            REG_CORE1_MEM_ADDR:  read_reg_mux = {23'd0, c1_mem_addr};
+
+            REG_C0_DIV_INT:      read_reg_mux = {16'd0, c0_div_int};
+            REG_C0_DIV_FRAC:     read_reg_mux = {24'd0, c0_div_frac};
+            REG_C0_WRAP_TARGET:  read_reg_mux = {16'd0, c0_wrap_target};
+            REG_C0_WRAP_END:     read_reg_mux = {16'd0, c0_wrap_end};
+            REG_C0_SHIFT_CTRL:   read_reg_mux = {16'd0, c0_shift_ctrl};
+            REG_C0_PIN_BASE:     read_reg_mux = {16'd0, c0_pin_base};
+            REG_C0_PIN_SIDE:     read_reg_mux = {16'd0, c0_pin_side};
+            REG_C0_PIN_WIDTH:    read_reg_mux = {24'd0, c0_pin_width};
+            REG_C0_PLSE_CFG:     read_reg_mux = {16'd0, c0_plse_cfg};
+            REG_C0_CRC_POLY:     read_reg_mux = c0_plse_poly;
+            REG_C0_CRC_INIT:     read_reg_mux = c0_plse_init;
+            REG_C0_CRC_CTRL:     read_reg_mux = {24'd0, c0_plse_ctrl & 8'hBF};
+            REG_C0_CRC_VAL:      read_reg_mux = c0_crc_val;
+            REG_C0_PLSE_FILT:    read_reg_mux = {24'd0, c0_plse_filt};
+            REG_C0_PAT_MATCH:    read_reg_mux = {16'd0, c0_plse_pat_match};
+            REG_C0_FSM_PORT:     read_reg_mux = {26'd0, c0_fsm_rdata};
+            REG_C0_FAULT_CFG:    read_reg_mux = {16'd0, c0_fault_cfg};
+            REG_C0_RX_FIFO:      read_reg_mux = {16'd0, c0_rx_fifo_rdata};
+
+            REG_C1_DIV_INT:      read_reg_mux = {16'd0, c1_div_int};
+            REG_C1_DIV_FRAC:     read_reg_mux = {24'd0, c1_div_frac};
+            REG_C1_WRAP_TARGET:  read_reg_mux = {16'd0, c1_wrap_target};
+            REG_C1_WRAP_END:     read_reg_mux = {16'd0, c1_wrap_end};
+            REG_C1_SHIFT_CTRL:   read_reg_mux = {16'd0, c1_shift_ctrl};
+            REG_C1_PIN_BASE:     read_reg_mux = {16'd0, c1_pin_base};
+            REG_C1_PIN_SIDE:     read_reg_mux = {16'd0, c1_pin_side};
+            REG_C1_PIN_WIDTH:    read_reg_mux = {24'd0, c1_pin_width};
+            REG_C1_PLSE_CFG:     read_reg_mux = {16'd0, c1_plse_cfg};
+            REG_C1_CRC_POLY:     read_reg_mux = c1_plse_poly;
+            REG_C1_CRC_INIT:     read_reg_mux = c1_plse_init;
+            REG_C1_CRC_CTRL:     read_reg_mux = {24'd0, c1_plse_ctrl & 8'hBF};
+            REG_C1_CRC_VAL:      read_reg_mux = c1_crc_val;
+            REG_C1_PLSE_FILT:    read_reg_mux = {24'd0, c1_plse_filt};
+            REG_C1_PAT_MATCH:    read_reg_mux = {16'd0, c1_plse_pat_match};
+            REG_C1_FSM_PORT:     read_reg_mux = {26'd0, c1_fsm_rdata};
+            REG_C1_FAULT_CFG:    read_reg_mux = {16'd0, c1_fault_cfg};
+            REG_C1_RX_FIFO:      read_reg_mux = {16'd0, c1_rx_fifo_rdata};
+            default:             read_reg_mux = 32'd0;
         endcase
     endfunction
 
@@ -212,14 +393,13 @@ module pe_host_spi (
     logic        prev_sclk;
     logic [2:0]  bit_cnt;
     logic        header_done;
-    logic        byte_parity;   // tracks idx[0] for 16-bit transfers
-    logic [1:0]  imem_phase;    // 0, 1, 2 for 3-byte 18-bit imem words
-    logic [4:0]  imem_ptr;
+    logic [1:0]  byte_idx;      // 0..3 little-endian payload byte index
+    logic        trace_need_pop;
     logic [7:0]  mosi_shift;
     logic [7:0]  miso_shift;
     logic [1:0]  spi_cmd;
     logic [5:0]  spi_addr;
-    logic [15:0] word_buf;
+    logic [31:0] word_buf;
     logic        miso_bit_reg;
 
     wire cs_n_s = cs_n_sync_q[1];
@@ -234,7 +414,7 @@ module pe_host_spi (
     logic [7:0]  next_miso_shift;
     logic        reg_wr_commit;
     logic [5:0]  reg_wr_addr;
-    logic [15:0] reg_wr_data;
+    logic [31:0] reg_wr_data;
 
     always_comb begin : comb_spi
         logic [7:0] mosi_next_byte;
@@ -247,11 +427,18 @@ module pe_host_spi (
         reg_wr_data     = word_buf;
 
         c0_imem_wr_en   = 1'b0;
-        c0_imem_wr_addr = imem_ptr;
-        c0_imem_wr_data = 18'd0;
+        c0_imem_wr_addr = c0_mem_addr;
+        c0_imem_wr_data = 32'd0;
         c1_imem_wr_en   = 1'b0;
-        c1_imem_wr_addr = imem_ptr;
-        c1_imem_wr_data = 18'd0;
+        c1_imem_wr_addr = c1_mem_addr;
+        c1_imem_wr_data = 32'd0;
+
+        c0_fsm_wr_en    = 1'b0;
+        c0_fsm_wr_addr  = c0_mem_addr[4:0];
+        c0_fsm_wr_data  = 6'd0;
+        c1_fsm_wr_en    = 1'b0;
+        c1_fsm_wr_addr  = c1_mem_addr[4:0];
+        c1_fsm_wr_data  = 6'd0;
 
         c0_tx_push      = 1'b0;
         c0_tx_wdata     = 16'd0;
@@ -259,10 +446,13 @@ module pe_host_spi (
         c1_tx_push      = 1'b0;
         c1_tx_wdata     = 16'd0;
         c1_rx_pop       = 1'b0;
+        trace_rd_pop    = 1'b0;
 
-        core0_sw_rst            = 1'b0;
-        core1_sw_rst            = 1'b0;
-        irq_host_clr_mask       = 8'h00;
+        core0_sw_rst      = 1'b0;
+        core1_sw_rst      = 1'b0;
+        dbg_step_c0       = 1'b0;
+        dbg_step_c1       = 1'b0;
+        irq_host_clr_mask = 8'h00;
 
         mosi_next_byte = {mosi_shift[6:0], mosi_s};
         tmp_miso       = miso_shift;
@@ -271,55 +461,72 @@ module pe_host_spi (
             next_miso_bit = 1'b0;
         end else begin
             if (prev_cs_n) begin
-                tmp_miso      = sys_status;
-                next_miso_bit = sys_status[7];
+                tmp_miso      = sys_status_16[7:0];
+                next_miso_bit = sys_status_16[7];
             end
 
-            if (ena && rising_sclk && bit_cnt == 3'd7) begin
-                if (!header_done) begin
-                    if (mosi_next_byte[7:6] == 2'b00) begin
-                        if (mosi_next_byte[5:0] == REG_CORE0_RX_FIFO && !c0_rx_empty) begin
-                            c0_rx_pop = 1'b1;
-                        end else if (mosi_next_byte[5:0] == REG_CORE1_RX_FIFO && !c1_rx_empty) begin
-                            c1_rx_pop = 1'b1;
+            if (ena && rising_sclk) begin
+                if (header_done && bit_cnt == 3'd0 && spi_cmd == 2'b11 && spi_addr[1:0] == 2'b10 &&
+                    trace_need_pop && !(trace_ctrl[0] && !trace_full)) begin
+                    trace_rd_pop = 1'b1;
+                end
+                if (bit_cnt == 3'd7) begin
+                    if (!header_done) begin
+                        if (mosi_next_byte[7:6] == 2'b00) begin
+                            if (mosi_next_byte[5:0] == REG_C0_RX_FIFO && !c0_rx_empty) begin
+                                c0_rx_pop = 1'b1;
+                            end else if (mosi_next_byte[5:0] == REG_C1_RX_FIFO && !c1_rx_empty) begin
+                                c1_rx_pop = 1'b1;
+                            end else if (mosi_next_byte[5:0] == REG_TRACE_RD_DATA && !(trace_ctrl[0] && !trace_full)) begin
+                                trace_rd_pop = 1'b1;
+                            end
+                        end else if (mosi_next_byte[7:6] == 2'b11 && mosi_next_byte[1:0] == 2'b10 && !(trace_ctrl[0] && !trace_full)) begin
+                            trace_rd_pop = 1'b1;
                         end
-                    end
-                end else begin
-                    if (spi_cmd == 2'b01) begin
-                        if (!is_reg_16bit(spi_addr)) begin
-                            reg_wr_commit = 1'b1;
-                            reg_wr_data   = {8'd0, mosi_next_byte};
-                        end else if (byte_parity == 1'b0) begin
-                            reg_wr_commit = 1'b1;
-                            reg_wr_data   = {mosi_next_byte, word_buf[7:0]};
+                    end else begin
+                        if (spi_cmd == 2'b01) begin
+                            if (byte_idx == reg_max_byte_idx(spi_addr)) begin
+                                reg_wr_commit = 1'b1;
+                                case (byte_idx)
+                                    2'd0: reg_wr_data = {24'd0, mosi_next_byte};
+                                    2'd1: reg_wr_data = {16'd0, mosi_next_byte, word_buf[7:0]};
+                                    2'd2: reg_wr_data = {8'd0,  mosi_next_byte, word_buf[15:0]};
+                                    2'd3: reg_wr_data = {mosi_next_byte, word_buf[23:0]};
+                                endcase
+                            end
+                        end else if (spi_cmd == 2'b10 && byte_idx == 2'd3) begin
+                            if (spi_addr[5] == 1'b0) begin
+                                c0_imem_wr_en   = 1'b1;
+                                c0_imem_wr_addr = c0_mem_addr;
+                                c0_imem_wr_data = {mosi_next_byte, word_buf[23:0]};
+                            end else begin
+                                c1_imem_wr_en   = 1'b1;
+                                c1_imem_wr_addr = c1_mem_addr;
+                                c1_imem_wr_data = {mosi_next_byte, word_buf[23:0]};
+                            end
+                        end else if (spi_cmd == 2'b11) begin
+                            if (spi_addr[1:0] == 2'b00 && byte_idx == 2'd1) begin
+                                c0_tx_push  = 1'b1;
+                                c0_tx_wdata = {mosi_next_byte, word_buf[7:0]};
+                            end else if (spi_addr[1:0] == 2'b01 && byte_idx == 2'd1) begin
+                                c1_tx_push  = 1'b1;
+                                c1_tx_wdata = {mosi_next_byte, word_buf[7:0]};
+                            end
                         end
-                    end else if (spi_cmd == 2'b10 && imem_phase == 2'd2) begin
-                        if (spi_addr[5] == 1'b0) begin
-                            c0_imem_wr_en   = 1'b1;
-                            c0_imem_wr_addr = imem_ptr;
-                            c0_imem_wr_data = {mosi_next_byte[1:0], word_buf};
-                        end else begin
-                            c1_imem_wr_en   = 1'b1;
-                            c1_imem_wr_addr = imem_ptr;
-                            c1_imem_wr_data = {mosi_next_byte[1:0], word_buf};
-                        end
-                    end else if (spi_cmd == 2'b11 && byte_parity == 1'b0) begin
-                        reg_wr_commit = 1'b1;
-                        reg_wr_data   = {mosi_next_byte, word_buf[7:0]};
                     end
                 end
             end
 
             if (falling_sclk) begin
-                if (bit_cnt == 3'd0 && header_done) begin
-                    if (spi_cmd == 2'b00) begin
-                        // byte_parity == 1 right after byte 0 header (odd byte_idx) -> LSB
-                        tmp_miso      = byte_parity ? word_buf[7:0] : word_buf[15:8];
-                        next_miso_bit = tmp_miso[7];
-                    end else begin
-                        tmp_miso      = {tmp_miso[6:0], 1'b0};
-                        next_miso_bit = tmp_miso[7];
-                    end
+                if (bit_cnt == 3'd0 && header_done &&
+                    (spi_cmd == 2'b00 || (spi_cmd == 2'b11 && spi_addr[1:0] == 2'b10))) begin
+                    case (byte_idx)
+                        2'd0: tmp_miso = word_buf[7:0];
+                        2'd1: tmp_miso = word_buf[15:8];
+                        2'd2: tmp_miso = word_buf[23:16];
+                        2'd3: tmp_miso = word_buf[31:24];
+                    endcase
+                    next_miso_bit = tmp_miso[7];
                 end else begin
                     tmp_miso      = {tmp_miso[6:0], 1'b0};
                     next_miso_bit = tmp_miso[7];
@@ -330,78 +537,113 @@ module pe_host_spi (
         next_miso_shift = tmp_miso;
 
         if (ena && reg_wr_commit) begin
-            if (reg_wr_addr == REG_CORE0_TX_FIFO) begin
-                c0_tx_push  = 1'b1;
-                c0_tx_wdata = reg_wr_data;
-            end else if (reg_wr_addr == REG_CORE1_TX_FIFO) begin
-                c1_tx_push  = 1'b1;
-                c1_tx_wdata = reg_wr_data;
-            end else if (reg_wr_addr == REG_SYS_CTRL) begin
-                core0_sw_rst = reg_wr_data[2];
-                core1_sw_rst = reg_wr_data[3];
-            end else if (reg_wr_addr == REG_IRQ_FLAGS) begin
-                irq_host_clr_mask = reg_wr_data[7:0];
-            end
+            case (reg_wr_addr)
+                REG_C0_TX_FIFO: begin
+                    c0_tx_push  = 1'b1;
+                    c0_tx_wdata = reg_wr_data[15:0];
+                end
+                REG_C1_TX_FIFO: begin
+                    c1_tx_push  = 1'b1;
+                    c1_tx_wdata = reg_wr_data[15:0];
+                end
+                REG_C0_FSM_PORT: begin
+                    c0_fsm_wr_en   = 1'b1;
+                    c0_fsm_wr_addr = c0_mem_addr[4:0];
+                    c0_fsm_wr_data = reg_wr_data[5:0];
+                end
+                REG_C1_FSM_PORT: begin
+                    c1_fsm_wr_en   = 1'b1;
+                    c1_fsm_wr_addr = c1_mem_addr[4:0];
+                    c1_fsm_wr_data = reg_wr_data[5:0];
+                end
+                REG_SYS_CTRL: begin
+                    core0_sw_rst = reg_wr_data[2];
+                    core1_sw_rst = reg_wr_data[3];
+                    dbg_step_c0  = reg_wr_data[6];
+                    dbg_step_c1  = reg_wr_data[7];
+                end
+                REG_IRQ_FLAGS: begin
+                    irq_host_clr_mask = reg_wr_data[7:0];
+                end
+                default: ;
+            endcase
         end
     end
 
     // Registered MISO output drives uo_out[0] directly (bypasses secondary crossbar flop)
     assign spi_miso_out = miso_bit_reg;
-    wire _unused_spi_msb = mosi_shift[7];
+    wire _unused_spi = &{mosi_shift[7], c0_mem_addr[8:5], c1_mem_addr[8:5]};
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            cs_n_sync_q <= 2'b11;
-            sclk_sync_q <= 2'b00;
-            mosi_sync_q <= 2'b00;
-            prev_cs_n   <= 1'b1;
-            prev_sclk   <= 1'b0;
-            bit_cnt     <= 3'd0;
-            header_done <= 1'b0;
-            byte_parity <= 1'b0;
-            imem_phase  <= 2'd0;
-            imem_ptr    <= 5'd0;
-            mosi_shift  <= 8'd0;
-            miso_shift  <= 8'd0;
-            spi_cmd     <= 2'd0;
-            spi_addr    <= 6'd0;
-            word_buf    <= 16'd0;
-            miso_bit_reg <= 1'b0;
+            cs_n_sync_q             <= 2'b11;
+            sclk_sync_q             <= 2'b00;
+            mosi_sync_q             <= 2'b00;
+            prev_cs_n               <= 1'b1;
+            prev_sclk               <= 1'b0;
+            bit_cnt                 <= 3'd0;
+            header_done             <= 1'b0;
+            byte_idx                <= 2'd0;
+            trace_need_pop          <= 1'b0;
+            mosi_shift              <= 8'd0;
+            miso_shift              <= 8'd0;
+            spi_cmd                 <= 2'd0;
+            spi_addr                <= 6'd0;
+            word_buf                <= 32'd0;
+            miso_bit_reg            <= 1'b0;
 
-            core0_en      <= 1'b0;
-            core1_en      <= 1'b0;
-            c0_div_int    <= 16'd1;
-            c0_div_frac   <= 8'd0;
-            c1_div_int    <= 16'd1;
-            c1_div_frac   <= 8'd0;
-            c0_plse_line  <= 8'd0;
-            c0_plse_line_wr_pulse   <= 1'b0;
-            c0_plse_poly  <= 16'h8005;
-            c0_plse_init  <= 16'hFFFF;
-            c0_plse_ctrl  <= 8'h00;
+            core0_en                <= 1'b0;
+            core1_en                <= 1'b0;
+            chain_01                <= 1'b0;
+            chain_10                <= 1'b0;
+            xbar_ctrl               <= 8'h00;
+            xbar_od_mask            <= 8'h00;
+            trace_ctrl              <= 8'h00;
+            trace_clr_pulse         <= 1'b0;
+            trace_trig_mask         <= 16'hFFFF;
+            trace_trig_val          <= 16'h0000;
+            trace_rd_addr           <= 9'd0;
+            trace_rd_addr_wr_pulse  <= 1'b0;
+            c0_mem_addr             <= 9'd0;
+            c1_mem_addr             <= 9'd0;
+
+            c0_div_int              <= 16'd1;
+            c0_div_frac             <= 8'd0;
+            c0_wrap_target          <= 16'h0000;
+            c0_wrap_end             <= 16'h001F;
+            c0_shift_ctrl           <= 16'h1210;
+            c0_pin_base             <= 16'h014A;
+            c0_pin_side             <= 16'h03FF;
+            c0_pin_width            <= 8'h11;
+            c0_plse_cfg             <= 16'h0000;
+            c0_plse_cfg_wr_pulse    <= 1'b0;
+            c0_plse_poly            <= 32'h0000_8005;
+            c0_plse_init            <= 32'h0000_FFFF;
+            c0_plse_ctrl            <= 8'h03;
             c0_plse_ctrl_wr_pulse   <= 1'b0;
             c0_plse_crc_reset_pulse <= 1'b0;
-            c0_plse_filt  <= 8'h00;
-            c1_plse_line  <= 8'd0;
-            c1_plse_line_wr_pulse   <= 1'b0;
-            c1_plse_poly  <= 16'h8005;
-            c1_plse_init  <= 16'hFFFF;
-            c1_plse_ctrl  <= 8'h00;
+            c0_plse_filt            <= 8'h00;
+            c0_plse_pat_match       <= 16'h0000;
+            c0_fault_cfg            <= 16'h0000;
+
+            c1_div_int              <= 16'd1;
+            c1_div_frac             <= 8'd0;
+            c1_wrap_target          <= 16'h0000;
+            c1_wrap_end             <= 16'h001F;
+            c1_shift_ctrl           <= 16'h1210;
+            c1_pin_base             <= 16'h1D8C;
+            c1_pin_side             <= 16'h03FF;
+            c1_pin_width            <= 8'h11;
+            c1_plse_cfg             <= 16'h0000;
+            c1_plse_cfg_wr_pulse    <= 1'b0;
+            c1_plse_poly            <= 32'h0000_8005;
+            c1_plse_init            <= 32'h0000_FFFF;
+            c1_plse_ctrl            <= 8'h03;
             c1_plse_ctrl_wr_pulse   <= 1'b0;
             c1_plse_crc_reset_pulse <= 1'b0;
-            c1_plse_filt  <= 8'h00;
-            xbar_pin_map  <= 16'h0000;
-            xbar_ctrl     <= 8'h00;
-            c0_exec_ctrl  <= 16'h03E0;
-            c0_shift_ctrl <= 16'h1210;
-            c0_pin_base   <= 16'h014A;
-            c0_pin_side   <= 16'h03FF;
-            c0_pin_width  <= 8'h11;
-            c1_exec_ctrl  <= 16'h03E0;
-            c1_shift_ctrl <= 16'h1210;
-            c1_pin_base   <= 16'h1D8C;
-            c1_pin_side   <= 16'h03FF;
-            c1_pin_width  <= 8'h11;
+            c1_plse_filt            <= 8'h00;
+            c1_plse_pat_match       <= 16'h0000;
+            c1_fault_cfg            <= 16'h0000;
         end else if (ena) begin
             cs_n_sync_q             <= {cs_n_sync_q[0], spi_cs_n};
             sclk_sync_q             <= {sclk_sync_q[0], spi_sclk};
@@ -410,58 +652,114 @@ module pe_host_spi (
             prev_sclk               <= sclk_s;
             miso_bit_reg            <= next_miso_bit;
             miso_shift              <= next_miso_shift;
-            c0_plse_line_wr_pulse   <= 1'b0;
-            c1_plse_line_wr_pulse   <= 1'b0;
+
+            trace_clr_pulse         <= 1'b0;
+            trace_rd_addr_wr_pulse  <= 1'b0;
+            c0_plse_cfg_wr_pulse    <= 1'b0;
+            c1_plse_cfg_wr_pulse    <= 1'b0;
             c0_plse_ctrl_wr_pulse   <= 1'b0;
             c1_plse_ctrl_wr_pulse   <= 1'b0;
             c0_plse_crc_reset_pulse <= 1'b0;
             c1_plse_crc_reset_pulse <= 1'b0;
 
+            // Core SET XBAR_OD_LSB sideband (Host SPI write below takes precedence)
+            if (c0_xbar_od_lsb_wr) begin
+                xbar_od_mask[4:0] <= c0_xbar_od_lsb_val;
+            end
+            if (c1_xbar_od_lsb_wr) begin
+                xbar_od_mask[4:0] <= c1_xbar_od_lsb_val;
+            end
+
             if (cs_n_s) begin
-                bit_cnt     <= 3'd0;
-                header_done <= 1'b0;
-                byte_parity <= 1'b0;
-                imem_phase  <= 2'd0;
-                word_buf    <= 16'd0;
+                bit_cnt        <= 3'd0;
+                header_done    <= 1'b0;
+                byte_idx       <= 2'd0;
+                trace_need_pop <= 1'b0;
+                word_buf       <= 32'd0;
             end else begin
                 if (prev_cs_n) begin
-                    bit_cnt     <= 3'd0;
-                    header_done <= 1'b0;
-                    byte_parity <= 1'b0;
-                    imem_phase  <= 2'd0;
+                    bit_cnt        <= 3'd0;
+                    header_done    <= 1'b0;
+                    byte_idx       <= 2'd0;
+                    trace_need_pop <= 1'b0;
                 end else if (rising_sclk) begin
                     logic [7:0] mosi_byte;
                     mosi_byte  = {mosi_shift[6:0], mosi_s};
                     mosi_shift <= mosi_byte;
 
+                    if (header_done && bit_cnt == 3'd0 && spi_cmd == 2'b11 && spi_addr[1:0] == 2'b10 && trace_need_pop) begin
+                        trace_need_pop <= 1'b0;
+                        if (!(trace_ctrl[0] && !trace_full)) begin
+                            trace_rd_addr <= trace_rd_addr + 9'd1;
+                        end
+                    end
+
                     if (bit_cnt == 3'd7) begin
                         bit_cnt <= 3'd0;
                         if (!header_done) begin
                             header_done <= 1'b1;
-                            byte_parity <= 1'b1; // Next byte is idx=1 (odd)
+                            byte_idx    <= 2'd0;
                             spi_cmd     <= mosi_byte[7:6];
                             spi_addr    <= mosi_byte[5:0];
-                            imem_phase  <= 2'd0;
-                            imem_ptr    <= mosi_byte[4:0];
                             if (mosi_byte[7:6] == 2'b00) begin
                                 word_buf <= read_reg_mux(mosi_byte[5:0]);
+                                if (mosi_byte[5:0] == REG_TRACE_RD_DATA && !(trace_ctrl[0] && !trace_full)) begin
+                                    trace_rd_addr <= trace_rd_addr + 9'd1;
+                                end
+                            end else if (mosi_byte[7:6] == 2'b11 && mosi_byte[1:0] == 2'b10) begin
+                                word_buf <= trace_rd_data;
+                                if (!(trace_ctrl[0] && !trace_full)) begin
+                                    trace_rd_addr <= trace_rd_addr + 9'd1;
+                                end
                             end
                         end else begin
-                            byte_parity <= ~byte_parity;
-                            if (spi_cmd == 2'b01 && is_reg_16bit(spi_addr) && byte_parity == 1'b1) begin
-                                word_buf[7:0] <= mosi_byte;
-                            end else if (spi_cmd == 2'b11 && byte_parity == 1'b1) begin
-                                word_buf[7:0] <= mosi_byte;
-                            end else if (spi_cmd == 2'b10) begin
-                                if (imem_phase == 2'd0) begin
-                                    word_buf[7:0] <= mosi_byte;
-                                    imem_phase    <= 2'd1;
-                                end else if (imem_phase == 2'd1) begin
-                                    word_buf[15:8] <= mosi_byte;
-                                    imem_phase     <= 2'd2;
+                            if (spi_cmd == 2'b00) begin
+                                byte_idx <= byte_idx + 2'd1;
+                            end else if (spi_cmd == 2'b01) begin
+                                if (byte_idx == reg_max_byte_idx(spi_addr)) begin
+                                    byte_idx <= 2'd0;
                                 end else begin
-                                    imem_phase <= 2'd0;
-                                    imem_ptr   <= imem_ptr + 5'd1;
+                                    case (byte_idx)
+                                        2'd0: word_buf[7:0]   <= mosi_byte;
+                                        2'd1: word_buf[15:8]  <= mosi_byte;
+                                        2'd2: word_buf[23:16] <= mosi_byte;
+                                        default: ;
+                                    endcase
+                                    byte_idx <= byte_idx + 2'd1;
+                                end
+                            end else if (spi_cmd == 2'b10) begin
+                                if (byte_idx == 2'd3) begin
+                                    byte_idx <= 2'd0;
+                                    if (spi_addr[5] == 1'b0) begin
+                                        c0_mem_addr <= c0_mem_addr + 9'd1;
+                                    end else begin
+                                        c1_mem_addr <= c1_mem_addr + 9'd1;
+                                    end
+                                end else begin
+                                    case (byte_idx)
+                                        2'd0: word_buf[7:0]   <= mosi_byte;
+                                        2'd1: word_buf[15:8]  <= mosi_byte;
+                                        2'd2: word_buf[23:16] <= mosi_byte;
+                                        default: ;
+                                    endcase
+                                    byte_idx <= byte_idx + 2'd1;
+                                end
+                            end else if (spi_cmd == 2'b11) begin
+                                if (spi_addr[1:0] == 2'b10) begin
+                                    if (byte_idx == 2'd3) begin
+                                        byte_idx       <= 2'd0;
+                                        word_buf       <= trace_rd_data;
+                                        trace_need_pop <= 1'b1;
+                                    end else begin
+                                        byte_idx <= byte_idx + 2'd1;
+                                    end
+                                end else begin
+                                    if (byte_idx == 2'd1) begin
+                                        byte_idx <= 2'd0;
+                                    end else begin
+                                        word_buf[7:0] <= mosi_byte;
+                                        byte_idx      <= 2'd1;
+                                    end
                                 end
                             end
                         end
@@ -472,58 +770,82 @@ module pe_host_spi (
             end
 
             // Register write execution
-            if (ena && reg_wr_commit) begin
+            if (reg_wr_commit) begin
                 case (reg_wr_addr)
                     REG_SYS_CTRL: begin
-                        core0_en     <= reg_wr_data[0];
-                        core1_en     <= reg_wr_data[1];
+                        core0_en <= reg_wr_data[0];
+                        core1_en <= reg_wr_data[1];
+                        chain_01 <= reg_wr_data[4];
+                        chain_10 <= reg_wr_data[5];
                     end
-                    REG_CORE0_DIV_INT:   c0_div_int   <= (reg_wr_data == 16'd0) ? 16'd1 : reg_wr_data;
-                    REG_CORE0_DIV_FRAC:  c0_div_frac  <= reg_wr_data[7:0];
-                    REG_CORE1_DIV_INT:   c1_div_int   <= (reg_wr_data == 16'd0) ? 16'd1 : reg_wr_data;
-                    REG_CORE1_DIV_FRAC:  c1_div_frac  <= reg_wr_data[7:0];
-                    REG_CORE0_PLSE_LINE: begin
-                        c0_plse_line          <= reg_wr_data[7:0];
-                        c0_plse_line_wr_pulse <= 1'b1;
+                    REG_XBAR_CTRL:       xbar_ctrl    <= reg_wr_data[7:0];
+                    REG_XBAR_OD_MASK:    xbar_od_mask <= reg_wr_data[7:0];
+                    REG_TRACE_CTRL: begin
+                        trace_ctrl      <= reg_wr_data[7:0] & 8'h3B;
+                        trace_clr_pulse <= reg_wr_data[2];
                     end
-                    REG_CORE0_PLSE_POLY: c0_plse_poly <= reg_wr_data;
-                    REG_CORE0_PLSE_INIT: begin
+                    REG_TRACE_TRIG_MASK: trace_trig_mask <= reg_wr_data[15:0];
+                    REG_TRACE_TRIG_VAL:  trace_trig_val  <= reg_wr_data[15:0];
+                    REG_TRACE_RD_ADDR: begin
+                        trace_rd_addr          <= reg_wr_data[8:0];
+                        trace_rd_addr_wr_pulse <= 1'b1;
+                    end
+                    REG_CORE0_MEM_ADDR:  c0_mem_addr <= reg_wr_data[8:0];
+                    REG_CORE1_MEM_ADDR:  c1_mem_addr <= reg_wr_data[8:0];
+
+                    REG_C0_DIV_INT:      c0_div_int    <= (reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0];
+                    REG_C0_DIV_FRAC:     c0_div_frac   <= reg_wr_data[7:0];
+                    REG_C0_WRAP_TARGET:  c0_wrap_target<= reg_wr_data[15:0];
+                    REG_C0_WRAP_END:     c0_wrap_end   <= reg_wr_data[15:0];
+                    REG_C0_SHIFT_CTRL:   c0_shift_ctrl <= reg_wr_data[15:0];
+                    REG_C0_PIN_BASE:     c0_pin_base   <= reg_wr_data[15:0];
+                    REG_C0_PIN_SIDE:     c0_pin_side   <= reg_wr_data[15:0];
+                    REG_C0_PIN_WIDTH:    c0_pin_width  <= reg_wr_data[7:0];
+                    REG_C0_PLSE_CFG: begin
+                        c0_plse_cfg          <= reg_wr_data[15:0];
+                        c0_plse_cfg_wr_pulse <= 1'b1;
+                    end
+                    REG_C0_CRC_POLY:     c0_plse_poly  <= reg_wr_data;
+                    REG_C0_CRC_INIT: begin
                         c0_plse_init            <= reg_wr_data;
                         c0_plse_crc_reset_pulse <= 1'b1;
                     end
-                    REG_CORE0_PLSE_CTRL: begin
+                    REG_C0_CRC_CTRL: begin
                         c0_plse_ctrl            <= reg_wr_data[7:0] & 8'hBF;
                         c0_plse_ctrl_wr_pulse   <= 1'b1;
                         c0_plse_crc_reset_pulse <= reg_wr_data[6];
                     end
-                    REG_CORE0_PLSE_FILT: c0_plse_filt <= reg_wr_data[7:0];
-                    REG_CORE1_PLSE_LINE: begin
-                        c1_plse_line          <= reg_wr_data[7:0];
-                        c1_plse_line_wr_pulse <= 1'b1;
+                    REG_C0_PLSE_FILT:    c0_plse_filt      <= reg_wr_data[7:0];
+                    REG_C0_PAT_MATCH:    c0_plse_pat_match <= reg_wr_data[15:0];
+                    REG_C0_FSM_PORT:     c0_mem_addr       <= c0_mem_addr + 9'd1;
+                    REG_C0_FAULT_CFG:    c0_fault_cfg      <= reg_wr_data[15:0];
+
+                    REG_C1_DIV_INT:      c1_div_int    <= (reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0];
+                    REG_C1_DIV_FRAC:     c1_div_frac   <= reg_wr_data[7:0];
+                    REG_C1_WRAP_TARGET:  c1_wrap_target<= reg_wr_data[15:0];
+                    REG_C1_WRAP_END:     c1_wrap_end   <= reg_wr_data[15:0];
+                    REG_C1_SHIFT_CTRL:   c1_shift_ctrl <= reg_wr_data[15:0];
+                    REG_C1_PIN_BASE:     c1_pin_base   <= reg_wr_data[15:0];
+                    REG_C1_PIN_SIDE:     c1_pin_side   <= reg_wr_data[15:0];
+                    REG_C1_PIN_WIDTH:    c1_pin_width  <= reg_wr_data[7:0];
+                    REG_C1_PLSE_CFG: begin
+                        c1_plse_cfg          <= reg_wr_data[15:0];
+                        c1_plse_cfg_wr_pulse <= 1'b1;
                     end
-                    REG_CORE1_PLSE_POLY: c1_plse_poly <= reg_wr_data;
-                    REG_CORE1_PLSE_INIT: begin
+                    REG_C1_CRC_POLY:     c1_plse_poly  <= reg_wr_data;
+                    REG_C1_CRC_INIT: begin
                         c1_plse_init            <= reg_wr_data;
                         c1_plse_crc_reset_pulse <= 1'b1;
                     end
-                    REG_CORE1_PLSE_CTRL: begin
+                    REG_C1_CRC_CTRL: begin
                         c1_plse_ctrl            <= reg_wr_data[7:0] & 8'hBF;
                         c1_plse_ctrl_wr_pulse   <= 1'b1;
                         c1_plse_crc_reset_pulse <= reg_wr_data[6];
                     end
-                    REG_CORE1_PLSE_FILT: c1_plse_filt  <= reg_wr_data[7:0];
-                    REG_XBAR_PIN_MAP:    xbar_pin_map  <= reg_wr_data;
-                    REG_XBAR_CTRL:       xbar_ctrl     <= reg_wr_data[7:0];
-                    REG_CORE0_EXEC_CTRL: c0_exec_ctrl  <= reg_wr_data;
-                    REG_CORE0_SHIFT_CTL: c0_shift_ctrl <= reg_wr_data;
-                    REG_CORE0_PIN_BASE:  c0_pin_base   <= reg_wr_data;
-                    REG_CORE0_PIN_SIDE:  c0_pin_side   <= reg_wr_data;
-                    REG_CORE0_PIN_WIDTH: c0_pin_width  <= reg_wr_data[7:0];
-                    REG_CORE1_EXEC_CTRL: c1_exec_ctrl  <= reg_wr_data;
-                    REG_CORE1_SHIFT_CTL: c1_shift_ctrl <= reg_wr_data;
-                    REG_CORE1_PIN_BASE:  c1_pin_base   <= reg_wr_data;
-                    REG_CORE1_PIN_SIDE:  c1_pin_side   <= reg_wr_data;
-                    REG_CORE1_PIN_WIDTH: c1_pin_width  <= reg_wr_data[7:0];
+                    REG_C1_PLSE_FILT:    c1_plse_filt      <= reg_wr_data[7:0];
+                    REG_C1_PAT_MATCH:    c1_plse_pat_match <= reg_wr_data[15:0];
+                    REG_C1_FSM_PORT:     c1_mem_addr       <= c1_mem_addr + 9'd1;
+                    REG_C1_FAULT_CFG:    c1_fault_cfg      <= reg_wr_data[15:0];
                     default: ;
                 endcase
             end
