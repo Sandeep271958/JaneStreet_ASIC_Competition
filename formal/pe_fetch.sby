@@ -1,0 +1,21 @@
+[tasks]
+fetch_prove
+fetch_cover
+
+[options]
+fetch_prove: mode prove
+fetch_prove: depth 10
+fetch_cover: mode cover
+fetch_cover: depth 20
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal -DFORMAL pe_fetch.sv
+read -formal -DFORMAL pe_fetch_tb.sv
+prep -top pe_fetch_tb
+
+[files]
+src/pe_fetch.sv
+formal/pe_fetch_tb.sv

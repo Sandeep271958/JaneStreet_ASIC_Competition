@@ -335,6 +335,24 @@
   - **`docs` (`49099283706`):** **PASS (`33s`)**.
   - **Next Milestone:** Start **`T2.2b`** on isolated branch `s2/v31-sram-core` (`pe_fetch.sv` + `pe_core_v31.sv` + SymbiYosys `mode prove`).
 
+---
+
+### [2026-12-13] - Sprint S2 `T2.2b` (`s2/v31-sram-core`): `pe_fetch.sv`, `pe_core_v31.sv`, & Unbounded `mode prove` Formal
+- **Implemented `src/pe_fetch.sv` (4-State, 2-Cycle SRAM Fetch + 2-Word Skid FIFO):**
+  - Strictly registers all SRAM inputs (`sram_addr_q`, `sram_men_q`, `sram_ren_q`, `sram_wen_q`, `sram_wdata_q`) and routes `A_DOUT[31:0]` directly into flip-flops (`ir_q`, `skid0_q`, `skid1_q`) with zero combinational logic before capture, respecting IHP's `0.064 pF` pin-cap limit and `.A_MEN(sram_men_q & ena)` safety contract.
+  - Enforces exact 2-stage credit conservation (`skid_occ_q + sram_ren_q + sram_rd_s1_q == 2` in `FETCH_RUN`), sustaining `60 MIPS` (`0` bubbles) on sequential/`.wrap` loops (`0..511`), `0` protocol-tick bubbles on taken branches whenever `DIV_INT >= 3` (`DIV_INT=2 && delay>=1`, `DIV_INT=1 && delay>=2`), and zero dropped words under arbitrary stalls/`ena==0` freezes.
+- **Added Unbounded `k-induction` Formal Proof (`formal/pe_fetch_tb.sv`, `formal/pe_fetch.sby`):**
+  - Proves credit conservation, PC chain continuity across all 4 reachable `(skid_occ, sram_rd_s1, sram_ren)` tuples, end-to-end symbolic `512×32` SRAM data integrity (`* anyconst *`), and strict `ena==0` freeze via SymbiYosys `mode prove` (`smtbmc bitwuzla`), plus meaningful `cover` witnesses (`skid_occ==2`, `.wrap`, branch refill, `BRKPT`/`TRACE_MARK`/`FAULT_ARM`/`parity`).
+- **Implemented `src/pe_core_v31.sv` (Full 32-Bit ISA v3.1 Micro-Engine Core):**
+  - Decodes `[31:24]` hardware tags (`[31]` odd parity -> `sram_parity_err_out`, `[26]` `TRACE_MARK`, `[25]` `FAULT_ARM`, `[24]` `BRKPT` + `dbg_step` single-step), `[23:21]` 3-bit Dynamic OE Side-Set, `[20:16]` 5-bit Delay (`0..31`), and all 13 opcodes (`JMP` 9-bit, `WAIT` level/edge + `EXT_TRIG`/`PAT_MATCH`, `IN`, `OUT`, `PUSH`/`PULL` w/ single-writer `chain_out` + `rx_ovf`, `MOV` w/ `ByteSwap`/`CRC_HI`/`TIMESTAMP`, `SET XBAR_OD_LSB`, `IRQ`, `ALU` 8 ops w/ `SHL1`/`SHR1`/`CMP_EQ`, wrap-safe `TIME`, signed-trim `CDR_SYNC`, `INJ_CTRL`, `TRACE_TRIG`).
+- **Verified Against Real `RM_IHPSG13_1P_512x32_c2_bm_bist` Behavioral SRAM (`test/test_t22b_fetch_core.py`):**
+  - `test_1_zero_bubble_60mips_seq_and_wrap`: **PASS** (high SRAM `300..315`, `64` consecutive cycles at `0` bubbles).
+  - `test_2_branch_bubble_matrix`: **PASS** (`10/10` exact cycle-accurate bubble cases across `DIV_INT=3/2/1`, `delay=0/1/2`, `JMP`, `OUT PC`, `MOV PC`).
+  - `test_3_randomized_stalls_ena_freeze_and_exec`: **PASS** (`11,500` cycles, `941` `ena==0` freezes, `387` inline `EXEC`s, `0` mismatches).
+  - `test_4_isa_v31_opcodes_tags_and_parity`: **PASS** (`ALU`, `TIME` across `0xFFF8 -> 0x0008` 16-bit wrap, `WAIT` edge + `EXT_TRIG`/`PAT_MATCH`, `PUSH chain=1`, `MOV ByteSwap`/`CRC_HI`/`TIMESTAMP`, `SET XBAR_OD_LSB`, `CDR_SYNC`, `INJ_CTRL`, `TRACE_TRIG`, `BRKPT` + `dbg_step`, `TRACE_MARK`, odd-parity error).
+  - Baseline regression (`test_golden.py` `13/13 OK`, `verilator_harness.py` `21/21 PASS`, Verilator `-Wall` lint `0` warnings): **ALL PASS**.
+
+
 
 
 
