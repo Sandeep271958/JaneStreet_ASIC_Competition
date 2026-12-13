@@ -373,6 +373,26 @@
   - `python3 test/test_t22b_fetch_core.py`: **ALL 4 TESTS PASS**.
   - **Next Milestone:** **`T2.4`** — upgrade `assembler/pasm.py`, `test/sim_golden.py`, `formal/pe_formal.sby`, and legacy v2.0 Cocotb/Verilator tests to ISA v3.1 / `0x00..0x3F`.
 
+---
+
+### [2026-12-13] - Sprint S2 `T2.4` (`s2/v31-sram-core`): Toolchain, Golden Model, Formal & Full Differential Regression Port + Empirical RTL Bug Caught
+- **Assembler (`assembler/pasm.py`) & `.pasm` Programs:**
+  - Upgraded to 32-bit ISA v3.1 (`MAX_PROGRAM_WORDS = 512`), odd parity calculation/verification (`bit [31]`), inline modifier tags (`@BRKPT`, `@FAULT`, `@TRACE`), 5-bit `[0..31]` delays, 9-bit `JMP`/`.wrap` addressing, `PUSH`/`PULL` `[9]=blk` + `CHAIN`, and all 13 opcodes (`ALU`, `TIME`, `CDR_SYNC`, `INJ_CTRL`, `TRACE_TRIG`).
+  - Implemented `AssembledProgram.analyze_bubbles(div_int)` & CLI `--check-bubbles --div-int` Static 2-Cycle SRAM Bubble Analyzer; updated 5 legacy `.pasm` comments and verified all 12 programs in `assembler/programs/*.pasm` assemble cleanly with zero bubbles at `DIV_INT=3`.
+- **Golden Reference (`test/sim_golden.py`) & Verification Suites (`test/*.py`, `test/Makefile`, `.github/workflows/test.yaml`):**
+  - Rewrote `sim_golden.py` for v3.1 (`FetchModel` 4-state + 2-word Skid FIFO, 32-bit `CoreModel` w/ tags & parity, 54-entry `0x00..0x3F` `RegAddr`, LE multi-byte SPI + `CMD 10/11`, `u_sram_trace` S2 stub, `XBAR_OD_MASK`, and cycle-exact pre-edge `word_buf` & `sw_rst` crossbar snapshots).
+  - Upgraded `test/verilator_harness.py`, `test/Makefile` (both RTL and `GATES=yes` GLS include `sram_model/*.v`), `test_golden.py`, `test_core.py`, `test_plse.py`, `test_uart.py`, `test_spi.py`, `test_i2c.py`, `test_usb.py`, and `test_protocols.py` to v3.1.
+- **Real RTL Bug Caught by Differential Co-Simulation (`src/tt_um_sandeep271958_uplse.v:491-492`):**
+  - During `T2.3`, all `0x00..0x3F` Host SPI register read/write unit tests passed, masking a bit-slice ordering bug in the S2 `pe_plse` shim (`map_v31_to_v20_line_ctrl`): `c*_plse_cfg[9:7]` passed `{init_state[1:0], half_bit_en}` instead of `{c*_plse_cfg[7], c*_plse_cfg[9:8]}`, swapping `NRZI_INV` ↔ `RZ` and `MANCHESTER_IEEE` ↔ `NRZI_INV` on silicon. Caught immediately by `test_all_line_modes_differential` & `test_can_and_eth_tx_differential` and fixed in `2a66613`.
+- **Formal Spec Upgrade (`formal/assertions.sv`, `formal/pe_formal.sby`, `src/sram_bb.v`):**
+  - Updated `pe_core_formal` for 9-bit `pc_out`, 5-bit `delay_cnt`, `brkpt_hit_out`, `sram_parity_err_out`, `rx_ovf_out`, and `ena==0` freeze invariants.
+  - Added `` `ifndef FORMAL `` blackbox guard & `` `ifdef YOSYS `` `(* anyseq *)` whitebox SRAM stub in `src/sram_bb.v` (leaving synthesis unchanged while clearing Yosys `top_bmc` blackbox error in `423983b`).
+- **Verification Results (`s2/v31-sram-core` `423983b`, `test` CI `49119414525`, `docs` CI `49119414597`, auto `gds` `49119414602` cancelled):**
+  - Local: strict Verilator 5.051 lint (`synth` & `-DFORMAL --assert`, `0` warnings), `test_golden.py` (`13/13 OK`), `test_t22b_fetch_core.py` (`4/4 PASS`), `test_t23_top_v31.py` (`8/8 PASS`), `verilator_harness.py` (**`21/21 PASS`**, `225,042+` randomized cycles, `0` mismatches).
+  - Remote CI (`49119414525` & `49119414597`): `golden-and-verilator` (`35s`), `formal-symbiyosys` (`33s`: `pe_formal.sby` `9/9` incl. `top_bmc` + `pe_fetch.sby` unbounded `fetch_prove`/`fetch_cover`), `cocotb-rtl` (`2m20s`: `test_t22b`, `test_t23`, and all `21/21` Cocotb SV2012 suites), and `docs` **ALL PASS**.
+  - **Next Milestone:** **`T2.5`** — Clean-Room Cross-Agent Golden Model (`test/clean_golden.py` authored strictly from `docs/ARCHITECTURE.md`) + `100k+` random cycle diff + SRAM `X`-init / power-down reload tests + initialize `docs/AI_VERIFICATION_LOG.md`.
+
+
 
 
 

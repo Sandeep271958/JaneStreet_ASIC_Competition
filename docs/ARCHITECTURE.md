@@ -208,7 +208,7 @@ Bit:  31..27 |  26  |  25  |  24  | 23 22 21 | 20 19 18 17 16 | 15 14 13 12 | 11
 | `1100` | **TRACE_TRIG** | `[11:10]=cmd(2b), [9:0]=rsv` | `00=emit_marker, 01=arm_la, 10=trigger_now, 11=stop_la` |
 | `1101..1111` | **NOP / RSV** | — | Treated as `NOP` (still executes Side-Set & Delay) |
 
-*(Every 5-bit `IN`/`OUT` count strictly spans `1..16` bits (`0` encodes `16`), matching the 16-bit `OSR`/`ISR` datapath.)*
+*(Every 5-bit `IN`/`OUT` count strictly spans `1..16` bits (`0` encodes `16`), matching the 16-bit `OSR`/`ISR` datapath. `assembler/pasm.py` supports inline `@BRKPT`, `@FAULT`, and `@TRACE` modifier tags plus `--check-bubbles --div-int N` static 2-cycle branch bubble analysis.)*
 
 ---
 
@@ -321,7 +321,7 @@ Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,
 | `0x02` | `IRQ_FLAGS` | 8b | R/W1C | `[7:0]` inter-core / breakpoint IRQ flags (write 1 to clear) |
 | `0x03` | `XBAR_CTRL` | 8b | R/W | `[0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=CHAIN_CLR` |
 | `0x04` | `XBAR_OD_MASK` | 8b | R/W | `[7:0]` generic open-drain mask across `uio[7:0]` |
-| `0x05` | `XBAR_PIN_MAP` | 16b | R/W | Dynamic pin routing / priority override |
+| `0x05` | `XBAR_PIN_MAP` | 16b | RO | Retired in v3.1 (reads `0x0000`; replaced by generic `XBAR_OD_MASK`) |
 | `0x06` | `TRACE_CTRL` | 8b | R/W | `[0]=en, [1]=arm, [2]=clr, [3]=wrap_en, [5:4]=trig_mode` |
 | `0x07` | `TRACE_STATUS` | 16b | RO | `[8:0]=wr_ptr, [9]=full, [10]=wrapped, [11]=armed, [12]=triggered, [15:13]=rsv` |
 | `0x08` | `TRACE_TRIG_MASK` | 16b | R/W | Pin-change mask across `trace_bus[15:0]` |
