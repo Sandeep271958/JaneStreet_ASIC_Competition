@@ -2342,6 +2342,8 @@ class ProtocolEmulatorGolden:
         c1_en_now = self.core_en[1]
         c0_tx_full_now = len(self.cores[0].tx_fifo) >= 4
         c1_tx_full_now = len(self.cores[1].tx_fifo) >= 4
+        pre_c0_brkpt = self.cores[0].brkpt_hit
+        pre_c1_brkpt = self.cores[1].brkpt_hit
 
         # Step both cores (commit chain_rx via second micro-phase if chain_push fired)
         # First compute actions with chain_rx=False; if Core A pushed chain into Core B's TX FIFO, push it cleanly!
@@ -2408,7 +2410,7 @@ class ProtocolEmulatorGolden:
         comb_oe = (oe0 & (oe_mask0 | m0) & ~m1) | (oe1 & (oe_mask1 | m1))
 
         new_uo = (comb_val >> 8) & 0xFC
-        if next_core_irq != 0:
+        if next_core_irq != 0 or pre_c0_brkpt or pre_c1_brkpt:
             new_uo |= 0x02
         new_uo |= comb["next_miso_bit"] & 0x01
 

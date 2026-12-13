@@ -535,11 +535,13 @@ def test_4_brkpt_and_dbg_step(dut: TopV31Dut) -> None:
     dbg = dut.reg_read(REG_C0_DBG_STATUS, 2)
     assert (dbg & 0x1FF) == 1, f"Expected halt at PC=1, got PC={dbg & 0x1FF}"
     assert (dbg >> 9) & 1 == 1, f"Expected brkpt_hit=1 in C0_DBG_STATUS=0x{dbg:04X}"
+    assert ((dut.state().uo_out >> 1) & 1) == 1, "Expected STATUS_IRQ (uo_out[1]) high on @BRKPT halt"
 
     # Single-step 1 instruction via SYS_CTRL.dbg_step_c0 (bit 6 W1P)
     dut.reg_write(REG_SYS_CTRL, 0x41, 1)
     dut.step_idle(30)
 
+    assert ((dut.state().uo_out >> 1) & 1) == 0, "Expected STATUS_IRQ (uo_out[1]) cleared after dbg_step_c0"
     got = dut.reg_read(REG_C0_RX_FIFO, 2)
     assert got == 10, f"Expected single-stepped X=9 + 1 = 10, got {got}"
     assert dut.reg_read(REG_SYS_CTRL, 1) == 0x01, "dbg_step_c0 W1P bit must self-clear on readback"

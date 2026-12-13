@@ -645,9 +645,80 @@ async def run_test_t22a_reset_sync_and_ena_freeze(adapter: DutAdapter) -> None:
     assert div_rb == 1, f"Expected CORE0_DIV_INT reset default 1, got {div_rb}"
 
 
+async def run_test_sram_x_init_and_deselection_reload(adapter: DutAdapter) -> None:
+    """
+    T2.5 Gate (RTL + GLS 'X'-safe):
+      1. Speculatively prefetching unwritten/X SRAM words after a JMP/wrap boundary must NOT
+         corrupt pad outputs, assert sram_parity_err, or trigger spurious BRKPTs.
+      2. Deselection (ena==0) -> rst_n reset -> full Host SPI IMEM/register reload resumes cleanly.
+    """
+    golden = ProtocolEmulatorGolden()
+    cyc = await _reset_both(adapter, golden)
+
+    # Leave addresses 1..2 unwritten (genuine 'X in GATES=yes Icarus GLS, unique garbage in Verilator)
+    # and addresses 6..7 unwritten after wrap_end=5; load only 0 and 4..5!
+    jmp_word = pasm.assemble(".origin 0\nJMP 4").addr_map[0]
+    body_words = pasm.assemble(
+        """
+        .origin 4
+        .wrap_target
+            SET PINS, 1 [1]
+            SET PINS, 0 [1]
+        .wrap
+        """
+    ).to_contiguous_words()
+    cyc = await _spi_load_program(adapter, golden, [jmp_word], 0, 0, cyc)
+    cyc = await _spi_load_program(adapter, golden, body_words, 0, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(4), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(5), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (10 << 5) | 10, 2, cyc)
+
+    for div_int in (1, 2, 3):
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, div_int, 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
+        for _ in range(30):
+            await _step_both(adapter, golden, cyc, ui_in=0x01, ena=1)
+            cyc += 1
+        dbg0, cyc = await _spi_read_reg(adapter, golden, RegAddr.C0_DBG_STATUS, 2, cyc)
+        sys_st, cyc = await _spi_read_reg(adapter, golden, RegAddr.SYS_STATUS, 2, cyc)
+        assert ((dbg0 >> 12) & 1) == 0, f"Spurious parity error on unwritten SRAM prefetch: 0x{dbg0:04X}"
+        assert ((dbg0 >> 9) & 1) == 0, f"Spurious BRKPT on unwritten SRAM prefetch: 0x{dbg0:04X}"
+        assert ((sys_st >> 15) & 1) == 0, f"Unexpected any_core_err: 0x{sys_st:04X}"
+
+    # Simulate deselection ena==0 freeze followed by full RP2350 reset & IMEM/register reload
+    for _ in range(6):
+        await _step_both(adapter, golden, cyc, ui_in=0xAD, uio_in=0x55, ena=0)
+        cyc += 1
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
+    reload_prog = pasm.assemble(
+        """
+        .origin 0
+        .wrap_target
+            PULL BLOCK
+            OUT  ISR, 16
+            PUSH BLOCK
+        .wrap
+        """
+    )
+    cyc = await _spi_load_program(adapter, golden, reload_prog.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(0), 2, cyc)
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(len(reload_prog.addr_map) - 1), 2, cyc
+    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xBEEF, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(20):
+        await _step_both(adapter, golden, cyc)
+        cyc += 1
+    rx_reload, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_RX_FIFO, 2, cyc)
+    assert rx_reload == 0xBEEF, f"Expected 0xBEEF after deselection reload, got 0x{rx_reload:04X}"
+
+
 NATIVE_VERILATOR_TESTS = [
     ("test_host_spi_and_registers", run_test_host_spi_and_registers),
     ("test_t22a_reset_sync_and_ena_freeze", run_test_t22a_reset_sync_and_ena_freeze),
+    ("test_sram_x_init_and_deselection_reload", run_test_sram_x_init_and_deselection_reload),
     ("test_uart_tx_differential", run_test_uart_tx_differential),
     ("test_spi_and_i2c_differential", run_test_spi_and_i2c_differential),
     ("test_dual_core_loopback_and_irq", run_test_dual_core_loopback_and_irq),
@@ -673,6 +744,10 @@ if HAS_COCOTB:
     @cocotb.test()
     async def test_t22a_reset_sync_and_ena_freeze(dut) -> None:
         await run_test_t22a_reset_sync_and_ena_freeze(await start_cocotb_dut(dut))
+
+    @cocotb.test()
+    async def test_sram_x_init_and_deselection_reload(dut) -> None:
+        await run_test_sram_x_init_and_deselection_reload(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_uart_tx_differential(dut) -> None:

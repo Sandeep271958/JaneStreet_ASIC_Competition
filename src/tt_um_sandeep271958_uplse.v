@@ -739,6 +739,7 @@ module tt_um_sandeep271958_uplse (
         .xbar_ctrl        (xbar_ctrl),
         .xbar_od_mask     (xbar_od_mask),
         .irq_flags        (next_core_irq_flags),
+        .alert_irq        (c0_brkpt_hit | c1_brkpt_hit | TRACE_STUB_FULL),
         .spi_miso_out     (spi_miso_out),
         .ui_in            (ui_in),
         .uio_in           (uio_in),

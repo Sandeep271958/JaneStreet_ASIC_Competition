@@ -361,7 +361,7 @@ module pe_host_spi (
             REG_C0_PAT_MATCH:    read_reg_mux = {16'd0, c0_plse_pat_match};
             REG_C0_FSM_PORT:     read_reg_mux = {26'd0, c0_fsm_rdata};
             REG_C0_FAULT_CFG:    read_reg_mux = {16'd0, c0_fault_cfg};
-            REG_C0_RX_FIFO:      read_reg_mux = {16'd0, c0_rx_fifo_rdata};
+            REG_C0_RX_FIFO:      read_reg_mux = {16'd0, c0_rx_empty ? 16'd0 : c0_rx_fifo_rdata};
 
             REG_C1_DIV_INT:      read_reg_mux = {16'd0, c1_div_int};
             REG_C1_DIV_FRAC:     read_reg_mux = {24'd0, c1_div_frac};
@@ -380,7 +380,7 @@ module pe_host_spi (
             REG_C1_PAT_MATCH:    read_reg_mux = {16'd0, c1_plse_pat_match};
             REG_C1_FSM_PORT:     read_reg_mux = {26'd0, c1_fsm_rdata};
             REG_C1_FAULT_CFG:    read_reg_mux = {16'd0, c1_fault_cfg};
-            REG_C1_RX_FIFO:      read_reg_mux = {16'd0, c1_rx_fifo_rdata};
+            REG_C1_RX_FIFO:      read_reg_mux = {16'd0, c1_rx_empty ? 16'd0 : c1_rx_fifo_rdata};
             default:             read_reg_mux = 32'd0;
         endcase
     endfunction

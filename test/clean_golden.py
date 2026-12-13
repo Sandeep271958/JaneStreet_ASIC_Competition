@@ -1,0 +1,1879 @@
+"""Clean-room cycle-accurate golden behavioral model for U-PLSE v3.1 (Sprint S2).
+
+Authored strictly from docs/ARCHITECTURE.md (including Section 7.4) without
+inspecting any other repository source, test, assembler, or formal files.
+Standard library only.
+"""
+
+from collections import deque
+from dataclasses import dataclass, field
+
+
+# ---------------------------------------------------------------------------
+# Constants from docs/ARCHITECTURE.md
+# ---------------------------------------------------------------------------
+
+IMEM_DEPTH = 512
+TRACE_DEPTH = 512
+FIFO_DEPTH = 4
+SKID_DEPTH = 2
+NUM_PINS = 24
+TRACE_BUSY_SENTINEL = 0xDEAD_BEEF
+
+# Fetch FSM states
+FETCH_IDLE = 0
+FETCH_REFILL1 = 1
+FETCH_REFILL2 = 2
+FETCH_RUN = 3
+
+# ISA v3.1 Opcodes ([15:12])
+OP_JMP = 0b0000
+OP_WAIT = 0b0001
+OP_IN = 0b0010
+OP_OUT = 0b0011
+OP_PUSH_PULL = 0b0100
+OP_MOV = 0b0101
+OP_SET = 0b0110
+OP_IRQ = 0b0111
+OP_ALU = 0b1000
+OP_TIME = 0b1001
+OP_CDR_SYNC = 0b1010
+OP_INJ_CTRL = 0b1011
+OP_TRACE_TRIG = 0b1100
+
+# CRC width enum in Sprint S2 (width_sel=100 reserved for S3 pe_plse)
+CRC_WIDTHS = {
+    0: 5,
+    1: 8,
+    2: 15,
+    3: 16,
+}
+
+
+def _bitrev16(val: int) -> int:
+    val &= 0xFFFF
+    out = 0
+    for i in range(16):
+        if (val >> i) & 1:
+            out |= 1 << (15 - i)
+    return out
+
+
+def _bitrev_n(val: int, width: int) -> int:
+    out = 0
+    for i in range(width):
+        if (val >> i) & 1:
+            out |= 1 << (width - 1 - i)
+    return out
+
+
+def _sign_ext7(val: int) -> int:
+    val &= 0x7F
+    return val - 128 if (val & 0x40) else val
+
+
+def _odd_parity_ok(word32: int) -> bool:
+    """Return True iff [31:0] has odd parity (bit[31] is odd parity over [30:0])."""
+    return ((word32 & 0xFFFF_FFFF).bit_count() & 1) == 1
+
+
+@dataclass
+class CoreState:
+    """Per-core architectural, fetch-pipeline, FIFO, and config registers."""
+
+    core_id: int
+
+    # Config registers (preserved across sw_rst, reset on rst_n=0 to Section 7.4.1 defaults)
+    div_int: int = 1
+    div_frac: int = 0
+    wrap_target: int = 0
+    jmp_pin: int = 0
+    ss_oe_en: int = 0
+    cdr_en: int = 0
+    wrap_end: int = 0x001F
+    cdr_phase_offs: int = 0
+    shift_ctrl: int = 0x1210
+    pin_base: int = 0x014A
+    pin_side: int = 0x03FF
+    pin_width: int = 0x11
+    plse_cfg: int = 0
+    plse_crc_poly: int = 0x0000_8005
+    plse_crc_init: int = 0x0000_FFFF
+    plse_crc_ctrl: int = 0x03
+    plse_crc_val: int = 0x0000_FFFF
+    plse_filt: int = 0
+    plse_pat_match: int = 0
+    fault_cfg: int = 0
+    plse_fsm_lut: list[int] = field(default_factory=lambda: [0] * 24)
+
+    # Core execution registers (cleared on sw_rst and rst_n=0)
+    x: int = 0
+    y: int = 0
+    osr: int = 0
+    isr: int = 0
+    osr_shift_cnt: int = 16
+    isr_shift_cnt: int = 0
+    anchor: int = 0
+
+    div_cnt: int = 0
+    frac_acc: int = 0
+    delay_cnt: int = 0
+    exec_pending: bool = False
+    exec_ir: int = 0
+
+    # Fetch FSM + Registered SRAM + 2-word Skid FIFO
+    fetch_state: int = FETCH_IDLE
+    exec_pc: int = 0
+    resume_pc_q: int = 0
+    sram_addr_q: int = 0
+    sram_ren_q: int = 0
+    sram_rd_s1_q: int = 0
+    sram_dout_q: int = 0
+    sram_wen_q: int = 0
+    sram_wdata_q: int = 0
+    sram_men_q: int = 0
+    skid_fifo: deque[int] = field(default_factory=lambda: deque(maxlen=SKID_DEPTH))
+    ir_q: int = 0
+    ir_valid_q: bool = False
+    ir_parity_checked_q: bool = False
+
+    # FIFOs (4 x 16-bit)
+    tx_fifo: deque[int] = field(default_factory=lambda: deque(maxlen=FIFO_DEPTH))
+    rx_fifo: deque[int] = field(default_factory=lambda: deque(maxlen=FIFO_DEPTH))
+
+    # Pin outputs and ownership masks driven by this core (24-bit crossbar space)
+    out_pins: int = 0
+    out_mask: int = 0
+    oe_pins: int = 0
+    oe_mask: int = 0
+
+    # Debug, Stall, & Fault state
+    brkpt_hit: bool = False
+    dbg_step_allow: bool = False
+    stalled_out: bool = False
+    stuff_err: bool = False
+    line_err: bool = False
+    sram_parity_err: bool = False
+    rx_ovf: bool = False
+    fault_armed: bool = False
+    fault_flip_pending: bool = False
+
+    # Edge-wait / IRQ-wait arming state
+    wait_edge_armed_q: bool = False
+    wait_edge_prev_q: int = 0
+    irq_wait_armed: bool = False
+    side_set_applied_for_ir: bool = False
+
+    def reset_config_regs(self) -> None:
+        self.div_int = 1
+        self.div_frac = 0
+        self.wrap_target = 0
+        self.jmp_pin = 0
+        self.ss_oe_en = 0
+        self.cdr_en = 0
+        self.wrap_end = 0x001F
+        self.cdr_phase_offs = 0
+        self.shift_ctrl = 0x1210
+        self.pin_base = 0x014A if self.core_id == 0 else 0x1D8C
+        self.pin_side = 0x03FF
+        self.pin_width = 0x11
+        self.plse_cfg = 0
+        self.plse_crc_poly = 0x0000_8005
+        self.plse_crc_init = 0x0000_FFFF
+        self.plse_crc_ctrl = 0x03
+        self.plse_crc_val = 0x0000_FFFF
+        self.plse_filt = 0
+        self.plse_pat_match = 0
+        self.fault_cfg = 0
+        self.plse_fsm_lut = [0] * 24
+
+    def reset_exec_state(self) -> None:
+        self.x = 0
+        self.y = 0
+        self.osr = 0
+        self.isr = 0
+        self.osr_shift_cnt = self.pull_th_eff
+        self.isr_shift_cnt = 0
+        self.anchor = 0
+        self.div_cnt = 0
+        self.frac_acc = 0
+        self.delay_cnt = 0
+        self.exec_pending = False
+        self.exec_ir = 0
+        self.fetch_state = FETCH_IDLE
+        self.exec_pc = 0
+        self.resume_pc_q = 0
+        self.sram_addr_q = 0
+        self.sram_ren_q = 0
+        self.sram_rd_s1_q = 0
+        self.sram_dout_q = 0
+        self.sram_wen_q = 0
+        self.sram_wdata_q = 0
+        self.sram_men_q = 0
+        self.skid_fifo.clear()
+        self.ir_q = 0
+        self.ir_valid_q = False
+        self.ir_parity_checked_q = False
+        self.tx_fifo.clear()
+        self.rx_fifo.clear()
+        self.out_pins = 0
+        self.out_mask = 0
+        self.oe_pins = 0
+        self.oe_mask = 0
+        self.brkpt_hit = False
+        self.dbg_step_allow = False
+        self.stalled_out = False
+        self.stuff_err = False
+        self.line_err = False
+        self.sram_parity_err = False
+        self.rx_ovf = False
+        self.fault_armed = False
+        self.fault_flip_pending = False
+        self.wait_edge_armed_q = False
+        self.wait_edge_prev_q = 0
+        self.irq_wait_armed = False
+        self.side_set_applied_for_ir = False
+        crc_w = CRC_WIDTHS.get(self.plse_crc_ctrl & 0x7, 16)
+        self.plse_crc_val = self.plse_crc_init & ((1 << crc_w) - 1)
+
+    def reset_all(self) -> None:
+        self.reset_config_regs()
+        self.reset_exec_state()
+
+    def seq_next(self, pc: int) -> int:
+        pc &= 0x1FF
+        if pc == (self.wrap_end & 0x1FF):
+            return self.wrap_target & 0x1FF
+        return (pc + 1) & 0x1FF
+
+    # Shift control field helpers
+    @property
+    def pull_th_eff(self) -> int:
+        th = self.shift_ctrl & 0x1F
+        return 16 if (th == 0 or th > 16) else th
+
+    @property
+    def push_th_eff(self) -> int:
+        th = (self.shift_ctrl >> 5) & 0x1F
+        return 16 if (th == 0 or th > 16) else th
+
+    @property
+    def autopull(self) -> bool:
+        return bool((self.shift_ctrl >> 10) & 1)
+
+    @property
+    def autopush(self) -> bool:
+        return bool((self.shift_ctrl >> 11) & 1)
+
+    @property
+    def out_dir(self) -> int:
+        return (self.shift_ctrl >> 12) & 1
+
+    @property
+    def in_dir(self) -> int:
+        return (self.shift_ctrl >> 13) & 1
+
+    @property
+    def ss_en(self) -> bool:
+        return bool((self.shift_ctrl >> 14) & 1)
+
+    @property
+    def rx_destuff_en(self) -> bool:
+        return bool((self.shift_ctrl >> 15) & 1)
+
+    @property
+    def out_base(self) -> int:
+        return self.pin_base & 0x1F
+
+    @property
+    def set_base(self) -> int:
+        return (self.pin_base >> 5) & 0x1F
+
+    @property
+    def in_base(self) -> int:
+        return (self.pin_base >> 10) & 0x1F
+
+    @property
+    def ss_pin_a(self) -> int:
+        return self.pin_side & 0x1F
+
+    @property
+    def ss_pin_b(self) -> int:
+        return (self.pin_side >> 5) & 0x1F
+
+    @property
+    def ss_oe_pin(self) -> int:
+        return (self.pin_side >> 10) & 0x1F
+
+    @property
+    def out_count(self) -> int:
+        cnt = self.pin_width & 0xF
+        return 1 if cnt == 0 else cnt
+
+    @property
+    def set_count(self) -> int:
+        cnt = (self.pin_width >> 4) & 0xF
+        return 1 if cnt == 0 else cnt
+
+    def fetch_stall_flag(self, core_en: bool) -> int:
+        return (
+            1
+            if (
+                core_en
+                and self.div_cnt == 0
+                and self.delay_cnt == 0
+                and (not self.exec_pending)
+                and (not self.ir_valid_q)
+            )
+            else 0
+        )
+
+    def dbg_status(self, core_en: bool) -> int:
+        return (
+            (self.exec_pc & 0x1FF)
+            | ((1 if self.brkpt_hit else 0) << 9)
+            | ((1 if self.stuff_err else 0) << 10)
+            | ((1 if self.line_err else 0) << 11)
+            | ((1 if self.sram_parity_err else 0) << 12)
+            | ((1 if self.rx_ovf else 0) << 13)
+            | (self.fetch_stall_flag(core_en) << 14)
+        )
+
+    def has_err(self) -> bool:
+        return self.stuff_err or self.line_err or self.sram_parity_err or self.rx_ovf
+
+
+class CleanEmulatorModel:
+    """Clean-room cycle-accurate behavioral model of U-PLSE v3.1 (Sprint S2)."""
+
+    def __init__(self) -> None:
+        self.imem: list[list[int]] = [[0] * IMEM_DEPTH, [0] * IMEM_DEPTH]
+        self.trace_sram: list[int] = [0] * TRACE_DEPTH
+        self.cores: list[CoreState] = [CoreState(0), CoreState(1)]
+        self.reset()
+
+    def reset(self) -> None:
+        """Assert hardware reset state (rst_sync_ff=0, sequential FFs reset; SRAM arrays retained)."""
+        self.rst_sync_ff = 0
+        self._apply_hw_reset_state()
+
+    def _apply_hw_reset_state(self) -> None:
+        # External 2-FF input synchronizers
+        self.ext_ui_sync0 = 0
+        self.ext_ui_sync1 = 0
+        self.ext_uio_sync0 = 0
+        self.ext_uio_sync1 = 0
+
+        # Host SPI 2-FF CDC synchronizers & edge-detect FFs
+        self.cs_n_sync0 = 1
+        self.cs_n_sync1 = 1
+        self.cs_n_prev = 1
+        self.sclk_sync0 = 0
+        self.sclk_sync1 = 0
+        self.sclk_prev = 0
+        self.mosi_sync0 = 0
+        self.mosi_sync1 = 0
+
+        # Host SPI protocol state
+        self.spi_bit_cnt = 0
+        self.spi_byte_cnt = 0
+        self.spi_rx_shift = 0
+        self.spi_cmd = 0
+        self.spi_addr = 0
+        self.spi_rdata = 0
+        self.spi_wbuf = 0
+        self.spi_miso_shift = 0
+        self.spi_trace_pending = False
+        self.spi_trace_inc_pending = False
+        self.miso_out_q = 0
+
+        # Trace SRAM registered read interface
+        self.trace_sram_ren_q = 0
+        self.trace_sram_rd_s1_q = 0
+        self.trace_sram_addr_q = 0
+        self.trace_sram_dout_q = 0
+
+        # Global control, status, crossbar, trace registers (Section 7.4.1)
+        self.c0_en = False
+        self.c1_en = False
+        self.chain_01 = False
+        self.chain_10 = False
+        self.irq_flags = 0
+        self.xbar_ctrl = 0
+        self.xbar_od_mask = 0
+        self.trace_ctrl = 0
+        self.trace_wr_ptr = 0
+        self.trace_full = False
+        self.trace_wrapped = False
+        self.trace_armed = False
+        self.trace_triggered = False
+        self.trace_trig_mask = 0xFFFF
+        self.trace_trig_val = 0
+        self.trace_rd_addr = 0
+        self.core_mem_addr = [0, 0]
+
+        # Global 16-bit timestamp
+        self.timestamp = 0
+
+        # Registered pad outputs
+        self.uo_out = 0
+        self.uio_out = 0
+        self.uio_oe = 0
+
+        for core in self.cores:
+            core.reset_all()
+
+    # ------------------------------------------------------------------
+    # Read-only inspection getters
+    # ------------------------------------------------------------------
+    def get_pc(self, core_id: int) -> int:
+        if core_id not in (0, 1):
+            raise ValueError(f"Invalid core_id: {core_id}")
+        return self.cores[core_id].exec_pc & 0x1FF
+
+    def get_sys_status(self) -> int:
+        c0 = self.cores[0]
+        c1 = self.cores[1]
+        c0_stall = 1 if c0.stalled_out else 0
+        c1_stall = 1 if c1.stalled_out else 0
+        c0_run = 1 if (self.c0_en and not c0_stall) else 0
+        c1_run = 1 if (self.c1_en and not c1_stall) else 0
+
+        c0_tx_empty = 1 if len(c0.tx_fifo) == 0 else 0
+        c0_tx_full = 1 if len(c0.tx_fifo) == FIFO_DEPTH else 0
+        c0_rx_empty = 1 if len(c0.rx_fifo) == 0 else 0
+        c0_rx_full = 1 if len(c0.rx_fifo) == FIFO_DEPTH else 0
+
+        c1_tx_empty = 1 if len(c1.tx_fifo) == 0 else 0
+        c1_tx_full = 1 if len(c1.tx_fifo) == FIFO_DEPTH else 0
+        c1_rx_empty = 1 if len(c1.rx_fifo) == 0 else 0
+        c1_rx_full = 1 if len(c1.rx_fifo) == FIFO_DEPTH else 0
+
+        any_err = 1 if (c0.has_err() or c1.has_err()) else 0
+        return (
+            c0_run
+            | (c1_run << 1)
+            | (c0_stall << 2)
+            | (c1_stall << 3)
+            | (c0_tx_empty << 4)
+            | (c0_tx_full << 5)
+            | (c0_rx_empty << 6)
+            | (c0_rx_full << 7)
+            | (c1_tx_empty << 8)
+            | (c1_tx_full << 9)
+            | (c1_rx_empty << 10)
+            | (c1_rx_full << 11)
+            | ((1 if self.trace_armed else 0) << 12)
+            | ((1 if self.trace_full else 0) << 13)
+            | ((1 if self.trace_wrapped else 0) << 14)
+            | (any_err << 15)
+        )
+
+    def get_dbg_status(self, core_id: int) -> int:
+        if core_id not in (0, 1):
+            raise ValueError(f"Invalid core_id: {core_id}")
+        en = self.c0_en if core_id == 0 else self.c1_en
+        return self.cores[core_id].dbg_status(en)
+
+    # ------------------------------------------------------------------
+    # Single rising-edge simulation step
+    # ------------------------------------------------------------------
+    def step(
+        self,
+        ui_in: int = 0x01,
+        uio_in: int = 0x00,
+        rst_n: int = 1,
+        ena: int = 1,
+    ) -> tuple[int, int, int]:
+        ui_in &= 0xFF
+        uio_in &= 0xFF
+        rst_n &= 1
+        ena &= 1
+
+        # Async-assert reset (independent of ena)
+        if rst_n == 0:
+            self.reset()
+            return (self.uo_out, self.uio_out, self.uio_oe)
+
+        # Section 7.4.1: rst_sync_pipe shifts on every posedge clk independent of ena
+        rst_sync_n = (self.rst_sync_ff >> 1) & 1
+        self.rst_sync_ff = ((self.rst_sync_ff << 1) | 1) & 0x3
+
+        # Under ena == 0, all functional flops and SRAM .A_MEN freeze
+        if ena == 0:
+            return (self.uo_out, self.uio_out, self.uio_oe)
+
+        if rst_sync_n == 0:
+            self._apply_hw_reset_state()
+            return (self.uo_out, self.uio_out, self.uio_oe)
+
+        return self._step_active(ui_in, uio_in)
+
+    def _step_active(self, ui_in: int, uio_in: int) -> tuple[int, int, int]:
+        # Capture pre-edge FF values
+        prev_ext_ui_sync0 = self.ext_ui_sync0
+        prev_ext_ui_sync1 = self.ext_ui_sync1
+        prev_ext_uio_sync0 = self.ext_uio_sync0
+        prev_ext_uio_sync1 = self.ext_uio_sync1
+
+        prev_cs_n_sync0 = self.cs_n_sync0
+        prev_cs_n_sync1 = self.cs_n_sync1
+        prev_cs_n_prev = self.cs_n_prev
+        prev_sclk_sync0 = self.sclk_sync0
+        prev_sclk_sync1 = self.sclk_sync1
+        prev_sclk_prev = self.sclk_prev
+        prev_mosi_sync0 = self.mosi_sync0
+        prev_mosi_sync1 = self.mosi_sync1
+
+        # Snapshot pre-edge crossbar inputs (for registered pe_crossbar & LOOPBACK_01/10)
+        c0_pre = self.cores[0]
+        c1_pre = self.cores[1]
+        pre_c0_out, pre_c0_omask = c0_pre.out_pins, c0_pre.out_mask
+        pre_c0_oe, pre_c0_oemask = c0_pre.oe_pins, c0_pre.oe_mask
+        pre_c1_out, pre_c1_omask = c1_pre.out_pins, c1_pre.out_mask
+        pre_c1_oe, pre_c1_oemask = c1_pre.oe_pins, c1_pre.oe_mask
+        pre_irq_flags = self.irq_flags
+        pre_c0_brkpt = c0_pre.brkpt_hit
+        pre_c1_brkpt = c1_pre.brkpt_hit
+        pre_trace_full = self.trace_full
+        pre_xbar_ctrl = self.xbar_ctrl
+        pre_xbar_od_mask = self.xbar_od_mask
+
+        # Update 2-FF synchronizers (SPEC-24: all 8 bits of ui_in and uio_in)
+        self.ext_ui_sync0 = ui_in & 0xFF
+        self.ext_ui_sync1 = prev_ext_ui_sync0
+        self.ext_uio_sync0 = uio_in
+        self.ext_uio_sync1 = prev_ext_uio_sync0
+
+        self.cs_n_sync0 = ui_in & 1
+        self.cs_n_sync1 = prev_cs_n_sync0
+        self.cs_n_prev = prev_cs_n_sync1
+
+        self.sclk_sync0 = (ui_in >> 1) & 1
+        self.sclk_sync1 = prev_sclk_sync0
+        self.sclk_prev = prev_sclk_sync1
+
+        self.mosi_sync0 = (ui_in >> 2) & 1
+        self.mosi_sync1 = prev_mosi_sync0
+
+        # --------------------------------------------------------------
+        # Trace SRAM registered boundary (A_ADDR -> A_DOUT on ren_q)
+        # --------------------------------------------------------------
+        if self.trace_sram_ren_q:
+            self.trace_sram_dout_q = self.trace_sram[self.trace_sram_addr_q & 0x1FF] & 0xFFFF_FFFF
+        self.trace_sram_rd_s1_q = self.trace_sram_ren_q
+        self.trace_sram_ren_q = 0
+
+        # --------------------------------------------------------------
+        # Host SPI Slave (combinational strobes fire on Cycle T;
+        # registered CSR writes are staged in events["reg_wr"] for T+1)
+        # --------------------------------------------------------------
+        host_events = self._step_host_spi(
+            cs_n=prev_cs_n_sync1,
+            cs_n_prev=prev_cs_n_prev,
+            sclk=prev_sclk_sync1,
+            sclk_prev=prev_sclk_prev,
+            mosi=prev_mosi_sync1,
+        )
+
+        # --------------------------------------------------------------
+        # Core 0 & Core 1 execution + Fetch FSM
+        # --------------------------------------------------------------
+        sw_rst = [host_events["c0_sw_rst"], host_events["c1_sw_rst"]]
+        dbg_step = [host_events["c0_dbg_step"], host_events["c1_dbg_step"]]
+        imem_wr = host_events["imem_wr"]  # None or (core_id, addr, word32)
+        host_tx_push = host_events["tx_push"]  # None or (core_id, word16)
+        host_irq_clr = host_events["irq_host_clr"]  # uint8 mask
+
+        # Commit pending registered SRAM IMEM write before core read/step
+        for cid in (0, 1):
+            core = self.cores[cid]
+            if core.sram_wen_q and core.sram_men_q:
+                self.imem[cid][core.sram_addr_q & 0x1FF] = core.sram_wdata_q & 0xFFFF_FFFF
+            core.sram_wen_q = 0
+
+        # Build synchronized input pin buses (using registered eff_reg_val/mask for loopback)
+        pin_bus_c0 = self._build_core_pin_bus(
+            0, prev_ext_ui_sync1, prev_ext_uio_sync1, pre_c1_out, pre_c1_omask, pre_xbar_ctrl
+        )
+        pin_bus_c1 = self._build_core_pin_bus(
+            1, prev_ext_ui_sync1, prev_ext_uio_sync1, pre_c0_out, pre_c0_omask, pre_xbar_ctrl
+        )
+        pin_buses = [pin_bus_c0, pin_bus_c1]
+
+        chain_pushes: list[tuple[int, int]] = []
+        od_lsb_writes: list[int | None] = [None, None]
+        irq_sets = 0
+        irq_clrs = 0
+        pre_tx_full = [
+            len(self.cores[0].tx_fifo) >= FIFO_DEPTH,
+            len(self.cores[1].tx_fifo) >= FIFO_DEPTH,
+        ]
+
+        for cid in (0, 1):
+            core = self.cores[cid]
+            core_en = self.c0_en if cid == 0 else self.c1_en
+
+            if sw_rst[cid]:
+                core.reset_exec_state()
+                continue
+
+            # Host IMEM write takes priority on single-port SRAM
+            if imem_wr is not None and imem_wr[0] == cid:
+                _, waddr, wdata = imem_wr
+                core.sram_addr_q = waddr & 0x1FF
+                core.sram_wdata_q = wdata & 0xFFFF_FFFF
+                core.sram_wen_q = 1
+                core.sram_men_q = 1
+                core.sram_ren_q = 0
+                core.sram_rd_s1_q = 0
+                continue
+
+            if not core_en:
+                # Section 7.4.2: pause state, preserve PC in resume_pc_q, return pe_fetch to FETCH_IDLE
+                core.resume_pc_q = core.exec_pc & 0x1FF
+                core.fetch_state = FETCH_IDLE
+                core.sram_ren_q = 0
+                core.sram_rd_s1_q = 0
+                core.sram_men_q = 0
+                core.skid_fifo.clear()
+                core.ir_valid_q = False
+                core.ir_parity_checked_q = False
+                continue
+
+            c_sets, c_clrs, c_chain, c_od = self._step_core(
+                cid, pin_buses[cid], pre_peer_tx_full=pre_tx_full[1 - cid]
+            )
+            irq_sets |= c_sets
+            irq_clrs |= c_clrs
+            if c_chain is not None:
+                chain_pushes.append(c_chain)
+            od_lsb_writes[cid] = c_od
+
+            # Section 7.4.2 (SPEC-18): dbg_step_c* W1P clears brkpt_hit and latches
+            # dbg_step_allow at posedge T (independent of div_cnt), so the halted
+            # @BRKPT instruction executes starting on the next core_clk_en >= T+1.
+            if dbg_step[cid]:
+                core.brkpt_hit = False
+                core.dbg_step_allow = True
+
+        # Apply IRQ flag updates (core set/clr + combinational host W1C on Cycle T)
+        next_core_irq_flags = (pre_irq_flags | irq_sets) & ~irq_clrs
+        self.irq_flags = next_core_irq_flags & ~(host_irq_clr & 0xFF)
+
+        # Core XBAR_OD_LSB writes (Host SPI XBAR_OD_MASK write applied below in priority order)
+        if od_lsb_writes[1] is not None:
+            self.xbar_od_mask = (self.xbar_od_mask & 0xE0) | (od_lsb_writes[1] & 0x1F)
+        elif od_lsb_writes[0] is not None:
+            self.xbar_od_mask = (self.xbar_od_mask & 0xE0) | (od_lsb_writes[0] & 0x1F)
+
+        # Section 7.4.4 (SPEC-22): Execute host_rx_pop at posedge T after cores evaluate pre-edge rx_fifo_full
+        rx_pop_cid = host_events["rx_pop"]
+        if rx_pop_cid is not None and not sw_rst[rx_pop_cid] and len(self.cores[rx_pop_cid].rx_fifo) > 0:
+            self.cores[rx_pop_cid].rx_fifo.popleft()
+
+        # Section 7.4.4: On TX_FIFO collision (host_tx_push && chain_rx_push), chain_rx wins
+        chain_targets: set[int] = set()
+        for t_cid, t_val in chain_pushes:
+            chain_targets.add(t_cid)
+            if len(self.cores[t_cid].tx_fifo) < FIFO_DEPTH:
+                self.cores[t_cid].tx_fifo.append(t_val & 0xFFFF)
+        if host_tx_push is not None:
+            t_cid, t_val = host_tx_push
+            if t_cid not in chain_targets and len(self.cores[t_cid].tx_fifo) < FIFO_DEPTH:
+                self.cores[t_cid].tx_fifo.append(t_val & 0xFFFF)
+
+        # --------------------------------------------------------------
+        # Section 7.4.4 (SPEC-14): Registered pe_crossbar from post-step next_*
+        # core outputs (pre-reset on sw_rst), pre-edge xbar_ctrl/od_mask,
+        # and next_core_irq_flags (before host W1C) + direct HOST_MISO.
+        # --------------------------------------------------------------
+        xb_c0_out = pre_c0_out if sw_rst[0] else c0_pre.out_pins
+        xb_c0_omask = pre_c0_omask if sw_rst[0] else c0_pre.out_mask
+        xb_c0_oe = pre_c0_oe if sw_rst[0] else c0_pre.oe_pins
+        xb_c0_oemask = pre_c0_oemask if sw_rst[0] else c0_pre.oe_mask
+
+        xb_c1_out = pre_c1_out if sw_rst[1] else c1_pre.out_pins
+        xb_c1_omask = pre_c1_omask if sw_rst[1] else c1_pre.out_mask
+        xb_c1_oe = pre_c1_oe if sw_rst[1] else c1_pre.oe_pins
+        xb_c1_oemask = pre_c1_oemask if sw_rst[1] else c1_pre.oe_mask
+
+        self._update_crossbar_outputs(
+            c0_out=xb_c0_out,
+            c0_omask=xb_c0_omask,
+            c0_oe=xb_c0_oe,
+            c0_oemask=xb_c0_oemask,
+            c1_out=xb_c1_out,
+            c1_omask=xb_c1_omask,
+            c1_oe=xb_c1_oe,
+            c1_oemask=xb_c1_oemask,
+            next_core_irq_flags=next_core_irq_flags,
+            c0_brkpt=pre_c0_brkpt,
+            c1_brkpt=pre_c1_brkpt,
+            trace_full=pre_trace_full,
+            xbar_ctrl=pre_xbar_ctrl,
+            xbar_od_mask=pre_xbar_od_mask,
+        )
+
+        # --------------------------------------------------------------
+        # Section 7.4.2 (SPEC-17): Commit registered Host SPI CSR writes
+        # at posedge T so they take effect starting on Cycle T+1.
+        # --------------------------------------------------------------
+        for reg_addr, reg_val in host_events["reg_wr"]:
+            self._commit_registered_csr_write(reg_addr, reg_val)
+        for inc_cid in host_events["mem_addr_inc"]:
+            self.core_mem_addr[inc_cid] = (self.core_mem_addr[inc_cid] + 1) & 0x1FF
+
+        # Section 7.4.3 (SPEC-19): Global 16-bit timestamp increments at posedge T
+        # after cores observe pre-edge timestamp_q.
+        self.timestamp = (self.timestamp + 1) & 0xFFFF
+
+        return (self.uo_out, self.uio_out, self.uio_oe)
+
+    # ------------------------------------------------------------------
+    # Host SPI Slave + Register File (0x00..0x3F)
+    # ------------------------------------------------------------------
+    def _step_host_spi(
+        self,
+        cs_n: int,
+        cs_n_prev: int,
+        sclk: int,
+        sclk_prev: int,
+        mosi: int,
+    ) -> dict:
+        events: dict = {
+            "c0_sw_rst": False,
+            "c1_sw_rst": False,
+            "c0_dbg_step": False,
+            "c1_dbg_step": False,
+            "imem_wr": None,
+            "tx_push": None,
+            "rx_pop": None,
+            "irq_host_clr": 0,
+            "reg_wr": [],
+            "mem_addr_inc": [],
+        }
+
+        # Complete Trace SRAM read into spi_rdata once dout_q is valid
+        if self.spi_trace_pending and self.trace_sram_rd_s1_q:
+            self.spi_rdata = self.trace_sram_dout_q & 0xFFFF_FFFF
+            self.spi_trace_pending = False
+            if self.spi_trace_inc_pending:
+                self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
+                self.spi_trace_inc_pending = False
+
+        if cs_n == 1:
+            self.spi_bit_cnt = 0
+            self.spi_byte_cnt = 0
+            self.spi_rx_shift = 0
+            self.spi_wbuf = 0
+            self.miso_out_q = 0
+            return events
+
+        # Section 7.4.2: On cs_n_s falling edge, miso_shift loads SYS_STATUS[7:0] & outputs bit[7]
+        if cs_n_prev == 1 and cs_n == 0:
+            self.spi_bit_cnt = 0
+            self.spi_byte_cnt = 0
+            self.spi_rx_shift = 0
+            self.spi_wbuf = 0
+            self.spi_miso_shift = self.get_sys_status() & 0xFF
+            self.miso_out_q = (self.spi_miso_shift >> 7) & 1
+
+        sclk_rising = (sclk == 1) and (sclk_prev == 0)
+        sclk_falling = (sclk == 0) and (sclk_prev == 1)
+
+        if sclk_rising:
+            rx_byte = ((self.spi_rx_shift << 1) | mosi) & 0xFF
+            self.spi_rx_shift = rx_byte
+
+            if self.spi_bit_cnt == 7:
+                self.spi_bit_cnt = 0
+                if self.spi_byte_cnt == 0:
+                    self.spi_cmd = (rx_byte >> 6) & 0x3
+                    self.spi_addr = rx_byte & 0x3F
+                    self.spi_byte_cnt = 1
+                    self.spi_wbuf = 0
+
+                    if self.spi_cmd == 0b00:
+                        self._prepare_reg_read(self.spi_addr, events)
+                    elif self.spi_cmd == 0b11 and (self.spi_addr & 0x3) == 0b10:
+                        self._start_trace_read(auto_inc=True)
+                else:
+                    pbyte = self.spi_byte_cnt - 1
+                    self.spi_byte_cnt += 1
+
+                    if self.spi_cmd == 0b01:
+                        width_bytes = self._reg_width_bytes(self.spi_addr)
+                        lane = pbyte % width_bytes
+                        self.spi_wbuf |= rx_byte << (8 * lane)
+                        if lane == width_bytes - 1:
+                            self._write_reg(self.spi_addr, self.spi_wbuf, events)
+                            self.spi_wbuf = 0
+                    elif self.spi_cmd == 0b10:
+                        lane = pbyte & 0x3
+                        self.spi_wbuf |= rx_byte << (8 * lane)
+                        if lane == 3:
+                            cid = (self.spi_addr >> 5) & 1
+                            waddr = self.core_mem_addr[cid] & 0x1FF
+                            events["imem_wr"] = (cid, waddr, self.spi_wbuf & 0xFFFF_FFFF)
+                            events["mem_addr_inc"].append(cid)
+                            self.spi_wbuf = 0
+                    elif self.spi_cmd == 0b11:
+                        sub = self.spi_addr & 0x3
+                        if sub in (0b00, 0b01):
+                            lane = pbyte & 0x1
+                            self.spi_wbuf |= rx_byte << (8 * lane)
+                            if lane == 1:
+                                events["tx_push"] = (sub, self.spi_wbuf & 0xFFFF)
+                                self.spi_wbuf = 0
+                        elif sub == 0b10:
+                            if (pbyte & 0x3) == 3:
+                                self._start_trace_read(auto_inc=True)
+            else:
+                self.spi_bit_cnt += 1
+
+        if sclk_falling:
+            if self.spi_byte_cnt == 0:
+                bit_pos = 7 - self.spi_bit_cnt
+                self.miso_out_q = (self.spi_miso_shift >> bit_pos) & 1
+            elif self.spi_cmd == 0b00 or (self.spi_cmd == 0b11 and (self.spi_addr & 0x3) == 0b10):
+                pbyte = self.spi_byte_cnt - 1
+                if self.spi_cmd == 0b00:
+                    byte_val = (self.spi_rdata >> (8 * (pbyte & 0x3))) & 0xFF if pbyte < 4 else 0
+                else:
+                    byte_val = (self.spi_rdata >> (8 * (pbyte & 0x3))) & 0xFF
+                bit_pos = 7 - self.spi_bit_cnt
+                self.miso_out_q = (byte_val >> bit_pos) & 1
+            else:
+                self.miso_out_q = 0
+
+        return events
+
+    def _start_trace_read(self, auto_inc: bool) -> None:
+        trace_en = bool(self.trace_ctrl & 1)
+        if trace_en and not self.trace_full:
+            self.spi_rdata = TRACE_BUSY_SENTINEL
+            self.spi_trace_pending = False
+            self.spi_trace_inc_pending = False
+        else:
+            self.trace_sram_addr_q = self.trace_rd_addr & 0x1FF
+            self.trace_sram_ren_q = 1
+            self.spi_trace_pending = True
+            self.spi_trace_inc_pending = auto_inc
+
+    def _reg_width_bytes(self, addr: int) -> int:
+        if addr in (0x00, 0x02, 0x03, 0x04, 0x06):
+            return 1
+        if addr in (0x0B, 0x19, 0x1A, 0x1C, 0x31, 0x32, 0x34):
+            return 4
+        if addr in (0x11, 0x17, 0x1B, 0x1D, 0x29, 0x2F, 0x33, 0x35):
+            return 1
+        return 2
+
+    def _prepare_reg_read(self, addr: int, events: dict) -> None:
+        if addr == 0x0B:  # TRACE_RD_DATA
+            self._start_trace_read(auto_inc=True)
+            return
+        if addr == 0x22:  # C0 RX_FIFO: capture pre-edge head, defer pop to posedge T (SPEC-22)
+            c0 = self.cores[0]
+            if c0.rx_fifo:
+                self.spi_rdata = c0.rx_fifo[0]
+                events["rx_pop"] = 0
+            else:
+                self.spi_rdata = 0
+            return
+        if addr == 0x3A:  # C1 RX_FIFO: capture pre-edge head, defer pop to posedge T (SPEC-22)
+            c1 = self.cores[1]
+            if c1.rx_fifo:
+                self.spi_rdata = c1.rx_fifo[0]
+                events["rx_pop"] = 1
+            else:
+                self.spi_rdata = 0
+            return
+        if addr in (0x1F, 0x37):  # PLSE_FSM_PORT read: defer auto-inc to T+1
+            cid = 0 if addr == 0x1F else 1
+            idx = self.core_mem_addr[cid] & 0x1F
+            self.spi_rdata = self.cores[cid].plse_fsm_lut[idx] if idx < 24 else 0
+            events["mem_addr_inc"].append(cid)
+            return
+        self.spi_rdata = self._read_reg_pure(addr)
+
+    def _read_reg_pure(self, addr: int) -> int:
+        if addr == 0x00:
+            return (
+                (1 if self.c0_en else 0)
+                | ((1 if self.c1_en else 0) << 1)
+                | ((1 if self.chain_01 else 0) << 4)
+                | ((1 if self.chain_10 else 0) << 5)
+            )
+        if addr == 0x01:
+            return self.get_sys_status()
+        if addr == 0x02:
+            return self.irq_flags & 0xFF
+        if addr == 0x03:
+            return self.xbar_ctrl & 0xFF
+        if addr == 0x04:
+            return self.xbar_od_mask & 0xFF
+        if addr == 0x05:
+            return 0x0000  # XBAR_PIN_MAP retired in v3.1
+        if addr == 0x06:
+            return self.trace_ctrl & 0x3B
+        if addr == 0x07:
+            return (
+                (self.trace_wr_ptr & 0x1FF)
+                | ((1 if self.trace_full else 0) << 9)
+                | ((1 if self.trace_wrapped else 0) << 10)
+                | ((1 if self.trace_armed else 0) << 11)
+                | ((1 if self.trace_triggered else 0) << 12)
+            )
+        if addr == 0x08:
+            return self.trace_trig_mask & 0xFFFF
+        if addr == 0x09:
+            return self.trace_trig_val & 0xFFFF
+        if addr == 0x0A:
+            return self.trace_rd_addr & 0x1FF
+        if addr == 0x0C:
+            return self.get_dbg_status(0)
+        if addr == 0x0D:
+            return self.get_dbg_status(1)
+        if addr == 0x0E:
+            return self.core_mem_addr[0] & 0x1FF
+        if addr == 0x0F:
+            return self.core_mem_addr[1] & 0x1FF
+
+        if 0x10 <= addr <= 0x22:
+            return self._read_core_reg(0, addr - 0x10)
+        if 0x28 <= addr <= 0x3A:
+            return self._read_core_reg(1, addr - 0x28)
+        return 0
+
+    def _read_core_reg(self, cid: int, off: int) -> int:
+        c = self.cores[cid]
+        if off == 0x00:
+            return c.div_int & 0xFFFF
+        if off == 0x01:
+            return c.div_frac & 0xFF
+        if off == 0x02:
+            return (
+                (c.wrap_target & 0x1FF)
+                | ((c.jmp_pin & 0x1F) << 9)
+                | ((c.ss_oe_en & 1) << 14)
+                | ((c.cdr_en & 1) << 15)
+            )
+        if off == 0x03:
+            return (c.wrap_end & 0x1FF) | ((c.cdr_phase_offs & 0x7F) << 9)
+        if off == 0x04:
+            return c.shift_ctrl & 0xFFFF
+        if off == 0x05:
+            return c.pin_base & 0x7FFF
+        if off == 0x06:
+            return c.pin_side & 0x7FFF
+        if off == 0x07:
+            return c.pin_width & 0xFF
+        if off == 0x08:
+            return c.plse_cfg & 0x3FFF
+        if off == 0x09:
+            return c.plse_crc_poly & 0xFFFF_FFFF
+        if off == 0x0A:
+            return c.plse_crc_init & 0xFFFF_FFFF
+        if off == 0x0B:
+            return c.plse_crc_ctrl & 0xBF
+        if off == 0x0C:
+            return c.plse_crc_val & 0xFFFF_FFFF
+        if off == 0x0D:
+            return c.plse_filt & 0xFF
+        if off == 0x0E:
+            return c.plse_pat_match & 0xFFFF
+        if off == 0x0F:
+            idx = self.core_mem_addr[cid] & 0x1F
+            val = c.plse_fsm_lut[idx] if idx < 24 else 0
+            self.core_mem_addr[cid] = (self.core_mem_addr[cid] + 1) & 0x1FF
+            return val
+        if off == 0x10:
+            return c.fault_cfg & 0xFFFF
+        return 0
+
+    def _write_reg(self, addr: int, val: int, events: dict) -> None:
+        # Combinational strobes fire on Cycle T; registered CSR writes are staged for Cycle T+1.
+        if addr == 0x00:
+            if val & 0x04:
+                events["c0_sw_rst"] = True
+            if val & 0x08:
+                events["c1_sw_rst"] = True
+            if val & 0x40:
+                events["c0_dbg_step"] = True
+            if val & 0x80:
+                events["c1_dbg_step"] = True
+            events["reg_wr"].append((addr, val))
+            return
+        if addr == 0x02:
+            events["irq_host_clr"] |= val & 0xFF
+            return
+        if addr in (0x1F, 0x37):  # plse_fsm_wr strobe fires on Cycle T; addr auto-inc at T+1
+            cid = 0 if addr == 0x1F else 1
+            idx = self.core_mem_addr[cid] & 0x1F
+            if idx < 8:
+                self.cores[cid].plse_fsm_lut[idx] = val & 0x3F
+            elif idx < 24:
+                self.cores[cid].plse_fsm_lut[idx] = val & 0x1F
+            events["mem_addr_inc"].append(cid)
+            return
+        if addr in (0x21, 0x39):  # tx_push strobe fires on Cycle T
+            cid = 0 if addr == 0x21 else 1
+            events["tx_push"] = (cid, val & 0xFFFF)
+            return
+        events["reg_wr"].append((addr, val))
+
+    def _commit_registered_csr_write(self, addr: int, val: int) -> None:
+        if addr == 0x00:
+            self.c0_en = bool(val & 0x01)
+            self.c1_en = bool(val & 0x02)
+            self.chain_01 = bool(val & 0x10)
+            self.chain_10 = bool(val & 0x20)
+            return
+        if addr == 0x03:
+            self.xbar_ctrl = val & 0xFF
+            return
+        if addr == 0x04:
+            self.xbar_od_mask = val & 0xFF
+            return
+        if addr == 0x06:
+            self.trace_ctrl = val & 0x3B
+            if val & 0x02:
+                self.trace_armed = True
+            if val & 0x04:  # W1P clr strobe
+                self.trace_wr_ptr = 0
+                self.trace_full = False
+                self.trace_wrapped = False
+                self.trace_armed = False
+                self.trace_triggered = False
+            return
+        if addr == 0x08:
+            self.trace_trig_mask = val & 0xFFFF
+            return
+        if addr == 0x09:
+            self.trace_trig_val = val & 0xFFFF
+            return
+        if addr == 0x0A:
+            self.trace_rd_addr = val & 0x1FF
+            self._start_trace_read(auto_inc=False)
+            return
+        if addr == 0x0E:
+            self.core_mem_addr[0] = val & 0x1FF
+            return
+        if addr == 0x0F:
+            self.core_mem_addr[1] = val & 0x1FF
+            return
+
+        if 0x10 <= addr <= 0x22:
+            self._write_core_reg(0, addr - 0x10, val)
+        elif 0x28 <= addr <= 0x3A:
+            self._write_core_reg(1, addr - 0x28, val)
+
+    def _write_core_reg(self, cid: int, off: int, val: int) -> None:
+        c = self.cores[cid]
+        if off == 0x00:
+            c.div_int = max(1, val & 0xFFFF)
+        elif off == 0x01:
+            c.div_frac = val & 0xFF
+        elif off == 0x02:
+            c.wrap_target = val & 0x1FF
+            c.jmp_pin = (val >> 9) & 0x1F
+            c.ss_oe_en = (val >> 14) & 1
+            c.cdr_en = (val >> 15) & 1
+        elif off == 0x03:
+            c.wrap_end = val & 0x1FF
+            c.cdr_phase_offs = (val >> 9) & 0x7F
+        elif off == 0x04:
+            c.shift_ctrl = val & 0xFFFF
+        elif off == 0x05:
+            c.pin_base = val & 0x7FFF
+        elif off == 0x06:
+            c.pin_side = val & 0x7FFF
+        elif off == 0x07:
+            c.pin_width = val & 0xFF
+        elif off == 0x08:
+            c.plse_cfg = val & 0x3FFF
+        elif off == 0x09:
+            c.plse_crc_poly = val & 0xFFFF_FFFF
+        elif off == 0x0A:
+            c.plse_crc_init = val & 0xFFFF_FFFF
+            c.plse_crc_val = c.plse_crc_init & self._crc_mask(c.plse_crc_ctrl & 0x7)
+        elif off == 0x0B:
+            c.plse_crc_ctrl = val & 0xBF
+            if val & 0x40:  # W1P CRC reset strobe
+                c.plse_crc_val = c.plse_crc_init & self._crc_mask(c.plse_crc_ctrl & 0x7)
+        elif off == 0x0D:
+            c.plse_filt = val & 0xFF
+        elif off == 0x0E:
+            c.plse_pat_match = val & 0xFFFF
+        elif off == 0x10:
+            c.fault_cfg = val & 0xFFFF
+            c.fault_armed = bool((val >> 7) & 1)
+
+    # ------------------------------------------------------------------
+    # Core Fetch FSM + ISA v3.1 Execution
+    # ------------------------------------------------------------------
+    def _step_core(
+        self,
+        cid: int,
+        pin_bus: int,
+        pre_peer_tx_full: bool = False,
+    ) -> tuple[int, int, tuple[int, int] | None, int | None]:
+        c = self.cores[cid]
+        irq_sets = 0
+        irq_clrs = 0
+        chain_push: tuple[int, int] | None = None
+        od_lsb_wr: int | None = None
+
+        prev_dout = c.sram_dout_q
+
+        # Handle Fetch FSM states IDLE / REFILL1 / REFILL2 before RUN
+        if c.fetch_state == FETCH_IDLE:
+            c.exec_pc = c.resume_pc_q & 0x1FF
+            c.sram_addr_q = c.exec_pc & 0x1FF
+            c.sram_ren_q = 1
+            c.sram_men_q = 1
+            c.sram_rd_s1_q = 0
+            c.skid_fifo.clear()
+            c.ir_valid_q = False
+            c.fetch_state = FETCH_REFILL1
+            self._tick_divider_on_stall(c)
+            return (0, 0, None, None)
+
+        if c.fetch_state == FETCH_REFILL1:
+            if c.sram_ren_q:
+                c.sram_dout_q = self.imem[cid][c.sram_addr_q & 0x1FF] & 0xFFFF_FFFF
+            c.sram_rd_s1_q = c.sram_ren_q
+            c.sram_addr_q = c.seq_next(c.sram_addr_q)
+            c.sram_ren_q = 1
+            c.sram_men_q = 1
+            c.fetch_state = FETCH_REFILL2
+            self._tick_divider_on_stall(c)
+            return (0, 0, None, None)
+
+        if c.fetch_state == FETCH_REFILL2:
+            c.ir_q = prev_dout
+            c.ir_valid_q = True
+            c.ir_parity_checked_q = False
+            c.side_set_applied_for_ir = False
+            if c.sram_ren_q:
+                c.sram_dout_q = self.imem[cid][c.sram_addr_q & 0x1FF] & 0xFFFF_FFFF
+            c.sram_rd_s1_q = c.sram_ren_q
+            c.sram_addr_q = c.seq_next(c.sram_addr_q)
+            c.sram_ren_q = 1
+            c.sram_men_q = 1
+            c.fetch_state = FETCH_RUN
+            self._tick_divider_on_stall(c)
+            return (0, 0, None, None)
+
+        # --------------------------------------------------------------
+        # FETCH_RUN: Parity, Breakpoint, Divider, Delay, & ISA
+        # --------------------------------------------------------------
+        if c.ir_valid_q and not c.ir_parity_checked_q:
+            if not _odd_parity_ok(c.ir_q):
+                c.sram_parity_err = True
+            c.ir_parity_checked_q = True
+
+        will_consume = False
+        taken_branch = False
+        branch_target = 0
+
+        if c.div_cnt > 0:
+            c.div_cnt -= 1
+        else:
+            # core_clk_en point
+            if c.delay_cnt > 0:
+                c.delay_cnt -= 1
+                c.stalled_out = False
+                self._reload_divider(c)
+            elif c.exec_pending:
+                ex_result = self._execute_instruction(
+                    cid, c.exec_ir, is_exec=True, pin_bus=pin_bus, pre_peer_tx_full=pre_peer_tx_full
+                )
+                irq_sets |= ex_result["irq_sets"]
+                irq_clrs |= ex_result["irq_clrs"]
+                chain_push = ex_result["chain_push"]
+                od_lsb_wr = ex_result["od_lsb_wr"]
+                if ex_result["stalled"]:
+                    c.stalled_out = True
+                else:
+                    c.stalled_out = False
+                    c.exec_pending = False
+                    if ex_result["branch"]:
+                        taken_branch = True
+                        branch_target = ex_result["target"]
+                if not ex_result["cdr_reloaded"]:
+                    self._reload_divider(c)
+            elif c.ir_valid_q:
+                ir = c.ir_q
+                if ((ir >> 24) & 1) and not c.dbg_step_allow:
+                    c.brkpt_hit = True
+                    c.stalled_out = True
+                    self._reload_divider(c)
+                else:
+                    if not c.side_set_applied_for_ir:
+                        self._apply_side_set(c, ir)
+                        c.side_set_applied_for_ir = True
+
+                    ex_result = self._execute_instruction(
+                        cid, ir, is_exec=False, pin_bus=pin_bus, pre_peer_tx_full=pre_peer_tx_full
+                    )
+                    irq_sets |= ex_result["irq_sets"]
+                    irq_clrs |= ex_result["irq_clrs"]
+                    chain_push = ex_result["chain_push"]
+                    od_lsb_wr = ex_result["od_lsb_wr"]
+
+                    if ex_result["stalled"]:
+                        c.stalled_out = True
+                    else:
+                        c.stalled_out = False
+                        c.dbg_step_allow = False
+                        c.delay_cnt = (ir >> 16) & 0x1F
+                        if (ir >> 25) & 1:
+                            c.fault_armed = True
+                        if ex_result["branch"]:
+                            taken_branch = True
+                            branch_target = ex_result["target"]
+                        else:
+                            will_consume = True
+                    if not ex_result["cdr_reloaded"]:
+                        self._reload_divider(c)
+
+        # --------------------------------------------------------------
+        # Fetch Pipeline & 2-Word Skid FIFO Credit Update
+        # --------------------------------------------------------------
+        if taken_branch:
+            c.exec_pc = branch_target & 0x1FF
+            c.resume_pc_q = c.exec_pc
+            c.sram_addr_q = branch_target & 0x1FF
+            c.sram_ren_q = 1
+            c.sram_men_q = 1
+            c.sram_rd_s1_q = 0
+            c.skid_fifo.clear()
+            c.ir_valid_q = False
+            c.ir_parity_checked_q = False
+            c.side_set_applied_for_ir = False
+            c.fetch_state = FETCH_REFILL1
+            return (irq_sets, irq_clrs, chain_push, od_lsb_wr)
+
+        cur_skid = len(c.skid_fifo)
+        cur_ren = c.sram_ren_q
+        cur_s1 = c.sram_rd_s1_q
+        consume_flag = 1 if will_consume else 0
+
+        if will_consume:
+            if cur_skid > 0:
+                c.ir_q = c.skid_fifo.popleft()
+                if cur_s1:
+                    c.skid_fifo.append(prev_dout)
+            else:
+                c.ir_q = prev_dout
+            c.exec_pc = c.seq_next(c.exec_pc)
+            c.resume_pc_q = c.exec_pc
+            c.ir_valid_q = True
+            c.ir_parity_checked_q = False
+            c.side_set_applied_for_ir = False
+        else:
+            if cur_s1:
+                c.skid_fifo.append(prev_dout)
+
+        if cur_ren:
+            c.sram_dout_q = self.imem[cid][c.sram_addr_q & 0x1FF] & 0xFFFF_FFFF
+            c.sram_addr_q = c.seq_next(c.sram_addr_q)
+
+        c.sram_rd_s1_q = cur_ren
+        next_ren = 1 if (cur_skid + cur_ren + cur_s1 - consume_flag) < 2 else 0
+        c.sram_ren_q = next_ren
+        c.sram_men_q = next_ren
+
+        return (irq_sets, irq_clrs, chain_push, od_lsb_wr)
+
+    def _tick_divider_on_stall(self, c: CoreState) -> None:
+        if c.div_cnt > 0:
+            c.div_cnt -= 1
+        elif c.delay_cnt > 0:
+            c.delay_cnt -= 1
+            self._reload_divider(c)
+
+    def _reload_divider(self, c: CoreState) -> None:
+        acc = (c.frac_acc & 0xFF) + (c.div_frac & 0xFF)
+        c.frac_acc = acc & 0xFF
+        carry = (acc >> 8) & 1
+        eff_div = max(1, c.div_int) + carry
+        c.div_cnt = eff_div - 1
+
+    def _apply_side_set(self, c: CoreState, ir: int) -> None:
+        if not c.ss_en:
+            return
+        ss_a = (ir >> 23) & 1
+        ss_b = (ir >> 22) & 1
+        ss_oe = (ir >> 21) & 1
+        self._set_pin_bit(c, c.ss_pin_a, ss_a)
+        self._set_pin_bit(c, c.ss_pin_b, ss_b)
+        if c.ss_oe_en:
+            self._set_oe_bit(c, c.ss_oe_pin, ss_oe)
+
+    def _set_pin_bit(self, c: CoreState, pin: int, val: int) -> None:
+        if pin >= NUM_PINS:  # Unmapped pins (e.g., 31)
+            return
+        c.out_mask |= 1 << pin
+        if val & 1:
+            c.out_pins |= 1 << pin
+        else:
+            c.out_pins &= ~(1 << pin)
+
+    def _set_oe_bit(self, c: CoreState, pin: int, val: int) -> None:
+        if pin >= NUM_PINS:
+            return
+        c.oe_mask |= 1 << pin
+        if val & 1:
+            c.oe_pins |= 1 << pin
+        else:
+            c.oe_pins &= ~(1 << pin)
+
+    def _write_pin_range(self, c: CoreState, base: int, count: int, value: int, is_oe: bool) -> None:
+        for i in range(count):
+            bit = (value >> i) & 1
+            pin = base + i
+            if pin < NUM_PINS:
+                if is_oe:
+                    self._set_oe_bit(c, pin, bit)
+                else:
+                    self._set_pin_bit(c, pin, bit)
+
+    def _read_pin_slice(self, pin_bus: int, base: int) -> int:
+        val = 0
+        for i in range(16):
+            pin = base + i
+            if pin < NUM_PINS and ((pin_bus >> pin) & 1):
+                val |= 1 << i
+        return val
+
+    def _pat_match_ok(self, c: CoreState, pin_bus: int) -> bool:
+        uio_vals = pin_bus & 0xFF
+        mask = c.plse_pat_match & 0xFF
+        mval = (c.plse_pat_match >> 8) & 0xFF
+        if mask == 0:
+            if (c.plse_filt >> 3) & 1:
+                return ((uio_vals >> 2) & 1) == 0 and ((uio_vals >> 3) & 1) == 0
+            return False
+        return (uio_vals & mask) == (mval & mask)
+
+    def _core_status_word(self, cid: int, pin_bus: int) -> int:
+        """Section 7.4.3 exact STATUS word bit layout."""
+        c = self.cores[cid]
+        return (
+            (1 if len(c.tx_fifo) == 0 else 0)
+            | ((1 if len(c.tx_fifo) == FIFO_DEPTH else 0) << 1)
+            | ((1 if len(c.rx_fifo) == 0 else 0) << 2)
+            | ((1 if len(c.rx_fifo) == FIFO_DEPTH else 0) << 3)
+            | ((1 if self._pat_match_ok(c, pin_bus) else 0) << 4)
+            | ((1 if c.brkpt_hit else 0) << 5)
+            | ((1 if c.sram_parity_err else 0) << 6)
+            | ((1 if c.rx_ovf else 0) << 7)
+        )
+
+    def _crc_mask(self, width_sel: int) -> int:
+        w = CRC_WIDTHS.get(width_sel, 16)
+        return (1 << w) - 1
+
+    def _crc_feed_bits(self, c: CoreState, val: int, count: int, is_rx: bool) -> None:
+        ctrl = c.plse_crc_ctrl
+        if not ((ctrl >> 4) & 1):
+            return
+        crc_dir = (ctrl >> 7) & 1  # 0=TX, 1=RX
+        if crc_dir != (1 if is_rx else 0):
+            return
+        w = CRC_WIDTHS.get(ctrl & 0x7, 16)
+        mask = (1 << w) - 1
+        poly = c.plse_crc_poly & mask
+        reflect = bool((ctrl >> 5) & 1)
+        crc = c.plse_crc_val & mask
+        rpoly = _bitrev_n(poly, w) if reflect else poly
+
+        for i in range(count):
+            b = (val >> i) & 1
+            if reflect:
+                fb = (crc & 1) ^ b
+                crc = (crc >> 1) ^ (rpoly if fb else 0)
+            else:
+                fb = ((crc >> (w - 1)) & 1) ^ b
+                crc = ((crc << 1) & mask) ^ (poly if fb else 0)
+        c.plse_crc_val = crc & mask
+
+    def _execute_instruction(
+        self, cid: int, ir: int, is_exec: bool, pin_bus: int, pre_peer_tx_full: bool = False
+    ) -> dict:
+        c = self.cores[cid]
+        op = (ir >> 12) & 0xF
+        opnd = ir & 0xFFF
+        res = {
+            "stalled": False,
+            "branch": False,
+            "target": 0,
+            "irq_sets": 0,
+            "irq_clrs": 0,
+            "chain_push": None,
+            "od_lsb_wr": None,
+            "cdr_reloaded": False,
+        }
+
+        if op == OP_JMP:
+            cond = (opnd >> 9) & 0x7
+            addr = opnd & 0x1FF
+            taken = False
+            if cond == 0b000:
+                taken = True
+            elif cond == 0b001:
+                taken = c.x == 0
+            elif cond == 0b010:
+                taken = c.x != 0
+                c.x = (c.x - 1) & 0xFFFF
+            elif cond == 0b011:
+                taken = c.y == 0
+            elif cond == 0b100:
+                taken = c.y != 0
+                c.y = (c.y - 1) & 0xFFFF
+            elif cond == 0b101:
+                taken = c.x != c.y
+            elif cond == 0b110:
+                taken = bool((pin_bus >> c.jmp_pin) & 1) if c.jmp_pin < NUM_PINS else False
+            elif cond == 0b111:
+                taken = c.osr_shift_cnt < c.pull_th_eff
+            if taken:
+                res["branch"] = True
+                res["target"] = addr
+
+        elif op == OP_WAIT:
+            pol = (opnd >> 11) & 1
+            src = (opnd >> 8) & 0x7
+            edge = (opnd >> 7) & 1
+            idx = opnd & 0x1F
+
+            if src == 0b000:  # GPIO
+                sig = (pin_bus >> idx) & 1 if idx < NUM_PINS else 0
+            elif src == 0b001:  # IN_PIN
+                pin_idx = c.in_base + idx
+                sig = (pin_bus >> pin_idx) & 1 if pin_idx < NUM_PINS else 0
+            elif src == 0b010:  # IRQ
+                sig = (self.irq_flags >> (idx & 0x7)) & 1
+            elif src == 0b011:  # EXT_TRIG (ui_in[3] = pin 19)
+                sig = (pin_bus >> 19) & 1
+            elif src == 0b100:  # PAT_MATCH
+                sig = 1 if self._pat_match_ok(c, pin_bus) else 0
+            else:
+                sig = 0
+
+            if edge == 0:
+                if sig != pol:
+                    res["stalled"] = True
+            else:
+                if not c.wait_edge_armed_q:
+                    c.wait_edge_armed_q = True
+                    c.wait_edge_prev_q = sig
+                    res["stalled"] = True
+                else:
+                    if sig != c.wait_edge_prev_q and sig == pol:
+                        c.wait_edge_armed_q = False
+                    else:
+                        c.wait_edge_prev_q = sig
+                        res["stalled"] = True
+
+        elif op == OP_IN:
+            src = (opnd >> 9) & 0x7
+            raw_cnt = opnd & 0x1F
+            cnt = 16 if (raw_cnt == 0 or raw_cnt > 16) else raw_cnt
+
+            would_autopush = c.autopush and (
+                c.isr_shift_cnt >= c.push_th_eff or (c.isr_shift_cnt + cnt) >= c.push_th_eff
+            )
+            if would_autopush and len(c.rx_fifo) == FIFO_DEPTH:
+                res["stalled"] = True
+            else:
+                src_map = {
+                    0: self._read_pin_slice(pin_bus, c.in_base),
+                    1: c.x,
+                    2: c.y,
+                    3: 0,
+                    4: c.isr,
+                    5: c.osr,
+                    6: self._core_status_word(cid, pin_bus),
+                    7: c.plse_crc_val & 0xFFFF,
+                }
+                val = src_map[src] & ((1 << cnt) - 1)
+                self._crc_feed_bits(c, val, cnt, is_rx=True)
+                if c.in_dir == 1:  # Shift right (new bits at MSB 15..16-C)
+                    c.isr = ((c.isr >> cnt) | (val << (16 - cnt))) & 0xFFFF
+                else:  # Shift left (new bits at LSB C-1..0)
+                    c.isr = ((c.isr << cnt) | val) & 0xFFFF
+                c.isr_shift_cnt = min(16, c.isr_shift_cnt + cnt)
+
+                if c.autopush and c.isr_shift_cnt >= c.push_th_eff:
+                    c.rx_fifo.append(c.isr & 0xFFFF)
+                    c.isr = 0
+                    c.isr_shift_cnt = 0
+
+        elif op == OP_OUT:
+            dst = (opnd >> 9) & 0x7
+            raw_cnt = opnd & 0x1F
+            cnt = 16 if (raw_cnt == 0 or raw_cnt > 16) else raw_cnt
+
+            did_pre_pull = False
+            if c.autopull and c.osr_shift_cnt >= c.pull_th_eff:
+                if len(c.tx_fifo) > 0:
+                    c.osr = c.tx_fifo.popleft()
+                    c.osr_shift_cnt = 0
+                    did_pre_pull = True
+                else:
+                    res["stalled"] = True
+                    return res
+
+            if c.out_dir == 1:  # Shift right (LSB first)
+                val = c.osr & ((1 << cnt) - 1)
+                c.osr = (c.osr >> cnt) & 0xFFFF
+            else:  # Shift left (MSB first)
+                val = (c.osr >> (16 - cnt)) & ((1 << cnt) - 1)
+                c.osr = (c.osr << cnt) & 0xFFFF
+            c.osr_shift_cnt = min(16, c.osr_shift_cnt + cnt)
+            self._crc_feed_bits(c, val, cnt, is_rx=False)
+
+            if dst == 0b000:  # PINS
+                self._write_pin_range(c, c.out_base, c.out_count, val, is_oe=False)
+            elif dst == 0b001:  # X
+                c.x = val & 0xFFFF
+            elif dst == 0b010:  # Y
+                c.y = val & 0xFFFF
+            elif dst == 0b011:  # NULL
+                pass
+            elif dst == 0b100:  # PINDIRS
+                self._write_pin_range(c, c.out_base, c.out_count, val, is_oe=True)
+            elif dst == 0b101:  # PC
+                res["branch"] = True
+                res["target"] = val & 0x1FF
+            elif dst == 0b110:  # ISR
+                c.isr = val & 0xFFFF
+                c.isr_shift_cnt = cnt
+            elif dst == 0b111:  # EXEC
+                if not is_exec:
+                    c.exec_pending = True
+                    c.exec_ir = val & 0xFFFF
+
+            if not did_pre_pull and c.autopull and c.osr_shift_cnt >= c.pull_th_eff and len(c.tx_fifo) > 0:
+                c.osr = c.tx_fifo.popleft()
+                c.osr_shift_cnt = 0
+
+        elif op == OP_PUSH_PULL:
+            direction = (opnd >> 11) & 1
+            cond = (opnd >> 10) & 1
+            blk = (opnd >> 9) & 1
+            chain = (opnd >> 8) & 1
+
+            if direction == 0:  # PUSH
+                if cond and c.isr_shift_cnt < c.push_th_eff:
+                    pass
+                else:
+                    peer_cid = 1 - cid
+                    chain_en = self.chain_01 if cid == 0 else self.chain_10
+                    if chain and chain_en:
+                        if pre_peer_tx_full:
+                            if blk:
+                                res["stalled"] = True
+                            else:
+                                c.rx_ovf = True
+                                c.isr = 0
+                                c.isr_shift_cnt = 0
+                        else:
+                            res["chain_push"] = (peer_cid, c.isr & 0xFFFF)
+                            c.isr = 0
+                            c.isr_shift_cnt = 0
+                    else:
+                        if len(c.rx_fifo) >= FIFO_DEPTH:
+                            if blk:
+                                res["stalled"] = True
+                            else:
+                                c.rx_ovf = True
+                                c.isr = 0
+                                c.isr_shift_cnt = 0
+                        else:
+                            c.rx_fifo.append(c.isr & 0xFFFF)
+                            c.isr = 0
+                            c.isr_shift_cnt = 0
+            else:  # PULL
+                if cond and c.osr_shift_cnt < c.pull_th_eff:
+                    pass
+                else:
+                    if len(c.tx_fifo) == 0:
+                        if blk:
+                            res["stalled"] = True
+                        else:
+                            c.osr = c.x & 0xFFFF
+                            c.osr_shift_cnt = 0
+                    else:
+                        c.osr = c.tx_fifo.popleft()
+                        c.osr_shift_cnt = 0
+
+        elif op == OP_MOV:
+            dst = (opnd >> 9) & 0x7
+            mop = (opnd >> 7) & 0x3
+            src = opnd & 0xF
+            # Section 7.4.3 exact MOV src encoding: 4=STATUS, 5=ISR, 6=OSR
+            src_map = {
+                0: self._read_pin_slice(pin_bus, c.in_base),
+                1: c.x,
+                2: c.y,
+                3: 0,
+                4: self._core_status_word(cid, pin_bus),
+                5: c.isr,
+                6: c.osr,
+                7: c.plse_crc_val & 0xFFFF,
+                8: (c.plse_crc_val >> 16) & 0xFFFF,
+                9: self.timestamp & 0xFFFF,
+            }
+            val = src_map.get(src, 0) & 0xFFFF
+            if mop == 0b01:
+                val = (~val) & 0xFFFF
+            elif mop == 0b10:
+                val = _bitrev16(val)
+            elif mop == 0b11:
+                val = ((val & 0xFF) << 8) | ((val >> 8) & 0xFF)
+
+            if dst == 0b000:  # PINS
+                self._write_pin_range(c, c.out_base, c.out_count, val, is_oe=False)
+            elif dst == 0b001:  # X
+                c.x = val
+            elif dst == 0b010:  # Y
+                c.y = val
+            elif dst == 0b011:  # EXEC
+                if not is_exec:
+                    c.exec_pending = True
+                    c.exec_ir = val
+            elif dst == 0b100:  # PC
+                res["branch"] = True
+                res["target"] = val & 0x1FF
+            elif dst == 0b101:  # ISR
+                c.isr = val
+                c.isr_shift_cnt = 0
+            elif dst == 0b110:  # OSR
+                c.osr = val
+                c.osr_shift_cnt = 0
+
+        elif op == OP_SET:
+            dst = (opnd >> 9) & 0x7
+            imm5 = opnd & 0x1F
+            if dst == 0b000:  # PINS
+                self._write_pin_range(c, c.set_base, c.set_count, imm5, is_oe=False)
+            elif dst == 0b001:  # X
+                c.x = imm5
+            elif dst == 0b010:  # Y
+                c.y = imm5
+            elif dst == 0b100:  # PINDIRS
+                self._write_pin_range(c, c.set_base, c.set_count, imm5, is_oe=True)
+            elif dst == 0b110:  # XBAR_OD_LSB (arbitrated outside in Section 7.4.4 priority)
+                res["od_lsb_wr"] = imm5
+            elif dst == 0b111:  # PLSE_INLINE
+                c.plse_cfg = (c.plse_cfg & ~0x1F) | imm5
+
+        elif op == OP_IRQ:
+            wait = (opnd >> 11) & 1
+            clr = (opnd >> 10) & 1
+            idx = opnd & 0x7
+            if clr:
+                res["irq_clrs"] |= 1 << idx
+                c.irq_wait_armed = False
+            elif wait:
+                if not c.irq_wait_armed:
+                    res["irq_sets"] |= 1 << idx
+                    c.irq_wait_armed = True
+                    res["stalled"] = True
+                else:
+                    if (self.irq_flags >> idx) & 1:
+                        res["stalled"] = True
+                    else:
+                        c.irq_wait_armed = False
+            else:
+                res["irq_sets"] |= 1 << idx
+
+        elif op == OP_ALU:
+            alu_op = (opnd >> 9) & 0x7
+            dst = (opnd >> 6) & 0x7
+            src_a_sel = (opnd >> 3) & 0x7
+            src_b_sel = opnd & 0x7
+
+            src_a_map = {
+                0: c.x,
+                1: c.y,
+                2: c.osr,
+                3: c.isr,
+                4: 0,
+                5: c.plse_crc_val & 0xFFFF,
+                6: self._core_status_word(cid, pin_bus),
+                7: self.timestamp & 0xFFFF,
+            }
+            src_b_map = {
+                0: c.x,
+                1: c.y,
+                2: c.osr,
+                3: c.isr,
+                4: 1,
+                5: 2,
+                6: 4,
+                7: 8,
+            }
+            a = src_a_map[src_a_sel] & 0xFFFF
+            b = src_b_map[src_b_sel] & 0xFFFF
+
+            if alu_op == 0b000:
+                out_v = (a + b) & 0xFFFF
+            elif alu_op == 0b001:
+                out_v = (a - b) & 0xFFFF
+            elif alu_op == 0b010:
+                out_v = a & b
+            elif alu_op == 0b011:
+                out_v = a | b
+            elif alu_op == 0b100:
+                out_v = a ^ b
+            elif alu_op == 0b101:
+                out_v = (a << 1) & 0xFFFF
+            elif alu_op == 0b110:
+                out_v = (a >> 1) & 0xFFFF
+            else:  # 0b111 CMP_EQ
+                out_v = 1 if a == b else 0
+
+            if dst == 0b000:
+                c.x = out_v
+            elif dst == 0b001:
+                c.y = out_v
+            elif dst == 0b010:
+                c.osr = out_v
+                c.osr_shift_cnt = 0
+            elif dst == 0b011:
+                c.isr = out_v
+                c.isr_shift_cnt = 0
+
+        elif op == OP_TIME:
+            mode = (opnd >> 10) & 0x3
+            imm10 = opnd & 0x3FF
+            if mode == 0b00:
+                c.anchor = self.timestamp & 0xFFFF
+            elif mode in (0b01, 0b10):
+                target = c.x if mode == 0b01 else imm10
+                # Section 7.4.3: unsigned 16-bit ((timestamp - ts_anchor) & 0xFFFF) < target
+                if ((self.timestamp - c.anchor) & 0xFFFF) < target:
+                    res["stalled"] = True
+            elif mode == 0b11:
+                c.anchor = (c.anchor + imm10) & 0xFFFF
+
+        elif op == OP_CDR_SYNC:
+            # Section 7.4.3: Blocking edge wait on pin_idx using wait_edge_armed_q
+            pol = (opnd >> 11) & 1
+            any_edge = (opnd >> 10) & 1
+            pin_idx = opnd & 0x1F
+            sig = (pin_bus >> pin_idx) & 1 if pin_idx < NUM_PINS else 0
+            if not c.wait_edge_armed_q:
+                c.wait_edge_armed_q = True
+                c.wait_edge_prev_q = sig
+                res["stalled"] = True
+            else:
+                edge_ok = (sig != c.wait_edge_prev_q) if any_edge else (sig != c.wait_edge_prev_q and sig == pol)
+                if edge_ok:
+                    c.wait_edge_armed_q = False
+                    div_i = max(1, c.div_int)
+                    trim = _sign_ext7(c.cdr_phase_offs)
+                    c.div_cnt = max(1, min(div_i, (div_i >> 1) + trim)) - 1
+                    res["cdr_reloaded"] = True
+                else:
+                    c.wait_edge_prev_q = sig
+                    res["stalled"] = True
+
+        elif op == OP_INJ_CTRL:
+            cmd = (opnd >> 9) & 0x7
+            arg9 = opnd & 0x1FF
+            if cmd == 0b000:
+                c.fault_armed = False
+                c.fault_cfg &= ~0x0080
+            elif cmd == 0b001:
+                c.fault_armed = True
+                c.fault_cfg |= 0x0080
+            elif cmd == 0b010:
+                c.fault_cfg = (c.fault_cfg & ~0x000F) | (arg9 & 0xF)
+            elif cmd == 0b011:
+                c.fault_flip_pending = True
+                c.fault_armed = True
+                c.fault_cfg = (c.fault_cfg & ~0x00E0) | 0x00A0
+
+        elif op == OP_TRACE_TRIG:
+            pass  # Sprint S2 stubbed pe_trace
+
+        return res
+
+    # ------------------------------------------------------------------
+    # Crossbar Input Muxing & Registered Output Staging (Section 7.4.4)
+    # ------------------------------------------------------------------
+    def _build_core_pin_bus(
+        self,
+        cid: int,
+        ext_ui_sync1: int,
+        ext_uio_sync1: int,
+        peer_reg_val: int,
+        peer_reg_mask: int,
+        xbar_ctrl: int,
+    ) -> int:
+        # Section 7.4.4 (SPEC-24): {ui_in_sync1[7:0], uo_out[7:0], uio_in_sync1[7:0]}
+        ext_bus = (ext_uio_sync1 & 0xFF) | ((self.uo_out & 0xFF) << 8) | ((ext_ui_sync1 & 0xFF) << 16)
+
+        # Section 7.4.4: LOOPBACK_01 (bit 0 -> C1 sees C0) / LOOPBACK_10 (bit 1 -> C0 sees C1)
+        lp_en = (cid == 1 and bool(xbar_ctrl & 0x01)) or (cid == 0 and bool(xbar_ctrl & 0x02))
+        if lp_en:
+            return (ext_bus & ~peer_reg_mask) | (peer_reg_val & peer_reg_mask)
+        return ext_bus
+
+    def _update_crossbar_outputs(
+        self,
+        c0_out: int,
+        c0_omask: int,
+        c0_oe: int,
+        c0_oemask: int,
+        c1_out: int,
+        c1_omask: int,
+        c1_oe: int,
+        c1_oemask: int,
+        next_core_irq_flags: int,
+        c0_brkpt: bool,
+        c1_brkpt: bool,
+        trace_full: bool,
+        xbar_ctrl: int,
+        xbar_od_mask: int,
+    ) -> None:
+        # Section 7.4.4 (SPEC-14): Core 1 overrides Core 0 cleanly per pin
+        comb_val = ((c0_out & c0_omask & ~c1_omask) | (c1_out & c1_omask)) & 0xFF_FFFF
+        c0_oe_en = c0_oe & (c0_oemask | c0_omask) & ~c1_omask
+        c1_oe_en = c1_oe & (c1_oemask | c1_omask)
+        comb_oe = (c0_oe_en | c1_oe_en) & 0xFF
+
+        bypass_pads = bool((xbar_ctrl >> 3) & 1)
+
+        if bypass_pads:
+            next_uio_out = comb_val & 0xFF
+            next_uio_oe = 0
+            proto_out = 0
+        else:
+            next_uio_out = 0
+            next_uio_oe = 0
+            for i in range(8):
+                val_b = (comb_val >> i) & 1
+                oe_b = (comb_oe >> i) & 1
+                if (xbar_od_mask >> i) & 1:
+                    if oe_b and val_b == 0:
+                        next_uio_oe |= 1 << i
+                else:
+                    next_uio_out |= val_b << i
+                    next_uio_oe |= oe_b << i
+            proto_out = (comb_val >> 10) & 0x3F
+
+        status_irq = 1 if ((next_core_irq_flags != 0) or c0_brkpt or c1_brkpt or trace_full) else 0
+
+        # uo_out[0] driven directly by pe_host_spi.miso_out_q (post-edge)
+        self.uo_out = (self.miso_out_q & 1) | (status_irq << 1) | (proto_out << 2)
+        self.uio_out = next_uio_out & 0xFF
+        self.uio_oe = next_uio_oe & 0xFF

@@ -17,6 +17,7 @@ module pe_crossbar (
     input  wire [7:0]  xbar_ctrl,   // [0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=CHAIN_CLR
     input  wire [7:0]  xbar_od_mask, // Generic per-pin open-drain mask across uio[7:0]
     input  wire [7:0]  irq_flags,
+    input  wire        alert_irq,    // Breakpoint / trace-full alert OR'd onto STATUS_IRQ
     input  wire        spi_miso_out,
 
     // External physical pad inputs
@@ -93,7 +94,7 @@ module pe_crossbar (
 
     always_comb begin : comb_pad_drivers
         next_uo_out_hi    = comb_val[15:9];
-        next_uo_out_hi[1] = (irq_flags != 8'd0);
+        next_uo_out_hi[1] = (irq_flags != 8'd0) || alert_irq;
 
         next_uio_out = comb_val[7:0];
         next_uio_oe  = comb_oe[7:0];

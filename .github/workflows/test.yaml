@@ -47,6 +47,10 @@ jobs:
           python3 test/verilator_harness.py --module \
             test_core test_plse test_uart test_spi test_i2c test_usb test_protocols
 
+      - name: Run T2.5 clean-room differential & uninit SRAM reload suite
+        run: |
+          python3 test/test_t25_clean_room.py
+
   formal-symbiyosys:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
