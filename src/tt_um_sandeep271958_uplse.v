@@ -488,8 +488,8 @@ module tt_um_sandeep271958_uplse (
         map_v31_to_v20_crc_ctrl = {high_bits, w4};
     endfunction
 
-    wire [7:0] c0_s2_line_ctrl = map_v31_to_v20_line_ctrl(c0_plse_cfg[9:7], c0_plse_cfg[5:0]);
-    wire [7:0] c1_s2_line_ctrl = map_v31_to_v20_line_ctrl(c1_plse_cfg[9:7], c1_plse_cfg[5:0]);
+    wire [7:0] c0_s2_line_ctrl = map_v31_to_v20_line_ctrl({c0_plse_cfg[7], c0_plse_cfg[9:8]}, c0_plse_cfg[5:0]);
+    wire [7:0] c1_s2_line_ctrl = map_v31_to_v20_line_ctrl({c1_plse_cfg[7], c1_plse_cfg[9:8]}, c1_plse_cfg[5:0]);
     wire [7:0] c0_s2_crc_ctrl  = map_v31_to_v20_crc_ctrl(c0_plse_ctrl[7:4], c0_plse_ctrl[2:0]);
     wire [7:0] c1_s2_crc_ctrl  = map_v31_to_v20_crc_ctrl(c1_plse_ctrl[7:4], c1_plse_ctrl[2:0]);
 

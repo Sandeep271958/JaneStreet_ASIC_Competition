@@ -24,6 +24,10 @@ from sim_golden import (
     ProtocolEmulatorGolden,
     RegAddr,
     compute_crc_reference,
+    pack_crc_ctrl,
+    pack_plse_cfg,
+    pack_wrap_end,
+    pack_wrap_target,
     render_ascii_waveform,
 )
 
@@ -59,60 +63,79 @@ def _run_host_spi_bytes(sim: ProtocolEmulatorGolden, tx_bytes: list[int], clks_p
 
 
 class TestAssembler(unittest.TestCase):
-    """Verify two-pass assembly of all 8 ISA v2.0 opcodes, modifiers, and directives."""
+    """Verify two-pass assembly of all 13 ISA v3.1 opcodes, tags, parity, and bubble analyzer."""
 
-    def test_all_eight_opcodes_and_modifiers(self) -> None:
+    def test_all_v31_opcodes_and_modifiers(self) -> None:
         src = """
         .program test_all
         .define VAL_FIVE 5
         .origin 0
         start:
-            JMP  start              ; op=000 cond=000 addr=0
-            JMP  !X, start          ; op=000 cond=001 addr=0
-            JMP  X--, start         ; op=000 cond=010 addr=0
-            JMP  !Y, start          ; op=000 cond=011 addr=0
-            JMP  Y--, start         ; op=000 cond=100 addr=0
-            JMP  X!=Y, start        ; op=000 cond=101 addr=0
-            JMP  PIN, start         ; op=000 cond=110 addr=0
-            JMP  !OSRE, start       ; op=000 cond=111 addr=0
-            WAIT 1 PIN 3            ; op=001 pol=1 src=01 idx=3
-            WAIT 0 GPIO 19          ; op=001 pol=0 src=00 idx=19
-            WAIT 1 IRQ 4            ; op=001 pol=1 src=10 idx=4
-            IN   PINS, 8            ; op=010 src=000 cnt=8
-            IN   NULL, 32           ; op=010 src=011 cnt=0 (32)
-            OUT  PINS, 1 SIDE 0b101 [3] ; side=5 delay=3 op=011 dst=000 cnt=1
+            JMP  start              ; op=0000 cond=000 addr=0
+            JMP  !X, start          ; op=0000 cond=001 addr=0
+            JMP  X--, start         ; op=0000 cond=010 addr=0
+            JMP  !Y, start          ; op=0000 cond=011 addr=0
+            JMP  Y--, start         ; op=0000 cond=100 addr=0
+            JMP  X!=Y, start        ; op=0000 cond=101 addr=0
+            JMP  PIN, start         ; op=0000 cond=110 addr=0
+            JMP  !OSRE, start       ; op=0000 cond=111 addr=0
+            WAIT 1 PIN 3            ; op=0001 pol=1 src=001 idx=3
+            WAIT 0 GPIO 19          ; op=0001 pol=0 src=000 idx=19
+            WAIT 1 IRQ 4            ; op=0001 pol=1 src=010 idx=4
+            IN   PINS, 8            ; op=0010 src=000 cnt=8
+            IN   NULL, 16           ; op=0010 src=011 cnt=0 (16)
+            OUT  PINS, 1 SIDE 0b101 [3] ; side=5 delay=3 op=0011 dst=000 cnt=1
             OUT  PINDIRS, 4 [7] SIDE 0b010
-            PUSH IFFULL NOBLOCK     ; op=100 dir=0 cond=1 noblk=1
-            PULL BLOCK              ; op=100 dir=1 cond=0 noblk=0
-            MOV  X, ~Y              ; op=101 dst=001 op=01 src=010
-            MOV  OSR, ::ISR         ; op=101 dst=110 op=10 src=101
+            PUSH IFFULL NOBLOCK     ; op=0100 dir=0 cond=1 blk=0
+            PULL BLOCK              ; op=0100 dir=1 cond=0 blk=1
+            MOV  X, ~Y              ; op=0101 dst=001 mop=01 src=010
+            MOV  OSR, ::ISR         ; op=0101 dst=110 mop=10 src=101
             NOP                     ; MOV Y, Y
-            SET  X, VAL_FIVE + 2    ; op=110 dst=001 data=7
-            IRQ  WAIT 2             ; op=111 wait=1 clr=0 idx=2
-            IRQ  CLEAR 2            ; op=111 wait=0 clr=1 idx=2
+            SET  X, VAL_FIVE + 2    ; op=0110 dst=001 data=7
+            IRQ  WAIT 2             ; op=0111 wait=1 clr=0 idx=2
+            IRQ  CLEAR 2            ; op=0111 wait=0 clr=1 idx=2
+            ALU  ADD, X, X, Y       ; op=1000
+            TIME STAMP              ; op=1001 sub=00
+            TIME ADD 4              ; op=1001 sub=11 imm=4
+            CDR_SYNC ANY 20         ; op=1010 pol=10 pin=20
+            INJ_CTRL 1, 2 @FAULT    ; op=1011 cmd=1 arg=2 + FAULT tag
+            TRACE_TRIG START @TRACE @BRKPT [31]
         """
         prog = pasm.assemble(src)
         words = prog.to_contiguous_words()
-        self.assertEqual(len(words), 23)
-        self.assertEqual(words[0], 0b000_0000_000_000_00000)
-        self.assertEqual(words[7], 0b000_0000_000_111_00000)
-        self.assertEqual(words[8], 0b000_0000_001_1_01_00011)
-        self.assertEqual(words[12], 0b000_0000_010_011_00000)
-        # Check side-set and delay modifier order independence
-        self.assertEqual(words[13], (5 << 15) | (3 << 11) | (0b011 << 8) | 1)
-        self.assertEqual(words[14], (2 << 15) | (7 << 11) | (0b011 << 8) | (0b100 << 5) | 4)
-        self.assertEqual(words[15], (0b100 << 8) | 0b0_1_1_00000)
-        self.assertEqual(words[16], (0b100 << 8) | 0b1_0_0_00000)
-        self.assertEqual(words[17], (0b101 << 8) | (0b001 << 5) | (0b01 << 3) | 0b010)
-        self.assertEqual(words[18], (0b101 << 8) | (0b110 << 5) | (0b10 << 3) | 0b101)
-        self.assertEqual(words[19], (0b101 << 8) | (0b010 << 5) | (0b00 << 3) | 0b010)
-        self.assertEqual(words[20], (0b110 << 8) | (0b001 << 5) | 7)
-        self.assertEqual(words[21], (0b111 << 8) | 0b1_0_0_00010)
-        self.assertEqual(words[22], (0b111 << 8) | 0b0_1_0_00010)
+        self.assertEqual(len(words), 29)
+        for idx, w in enumerate(words):
+            self.assertTrue(pasm.verify_odd_parity(w), f"Odd parity check failed at word {idx}: 0x{w:08X}")
 
-    def test_wrap_and_origin_directives(self) -> None:
+        self.assertEqual(words[0] & 0xFFFF, 0x0000)
+        self.assertEqual(words[7] & 0xFFFF, 0x0E00)
+        self.assertEqual(words[8] & 0xFFFF, (0b0001 << 12) | (1 << 11) | (0b001 << 8) | 3)
+        self.assertEqual(words[12] & 0xFFFF, (0b0010 << 12) | (0b011 << 9) | 0)
+        # Check side-set and delay modifier order independence
+        self.assertEqual(words[13] & 0x7FFF_FFFF, (5 << 21) | (3 << 16) | (0b0011 << 12) | 1)
+        self.assertEqual(words[14] & 0x7FFF_FFFF, (2 << 21) | (7 << 16) | (0b0011 << 12) | (0b100 << 9) | 4)
+        self.assertEqual(words[15] & 0xFFFF, (0b0100 << 12) | (0 << 11) | (1 << 10) | (0 << 9))
+        self.assertEqual(words[16] & 0xFFFF, (0b0100 << 12) | (1 << 11) | (0 << 10) | (1 << 9))
+        self.assertEqual(words[17] & 0xFFFF, (0b0101 << 12) | (0b001 << 9) | (0b01 << 7) | 0b010)
+        self.assertEqual(words[18] & 0xFFFF, (0b0101 << 12) | (0b110 << 9) | (0b10 << 7) | 0b101)
+        self.assertEqual(words[19] & 0xFFFF, (0b0101 << 12) | (0b010 << 9) | (0b00 << 7) | 0b010)
+        self.assertEqual(words[20] & 0xFFFF, (0b0110 << 12) | (0b001 << 9) | 7)
+        self.assertEqual(words[21] & 0xFFFF, 0x7802)
+        self.assertEqual(words[22] & 0xFFFF, 0x7402)
+        self.assertEqual(words[23] & 0xFFFF, 0x8001)
+        self.assertEqual(words[24] & 0xFFFF, 0x9000)
+        self.assertEqual(words[25] & 0xFFFF, 0x9C04)
+        self.assertEqual(words[26] & 0xFFFF, 0xA414)
+        self.assertEqual((words[27] >> 25) & 1, 1)  # @FAULT
+        self.assertEqual(words[27] & 0xFFFF, 0xB202)
+        self.assertEqual((words[28] >> 24) & 1, 1)  # @BRKPT
+        self.assertEqual((words[28] >> 26) & 1, 1)  # @TRACE
+        self.assertEqual((words[28] >> 16) & 0x1F, 31)  # delay=31
+        self.assertEqual(words[28] & 0xFFFF, 0xC000)
+
+    def test_wrap_origin_and_bubble_analyzer(self) -> None:
         src = """
-        .origin 4
+        .origin 260
             SET PINS, 1
         .wrap_target
         loop:
@@ -121,9 +144,13 @@ class TestAssembler(unittest.TestCase):
         .wrap
         """
         prog = pasm.assemble(src)
-        self.assertEqual(prog.wrap_target, 5)
-        self.assertEqual(prog.wrap_end, 6)
-        self.assertEqual(sorted(prog.addr_map.keys()), [4, 5, 6])
+        self.assertEqual(prog.wrap_target, 261)
+        self.assertEqual(prog.wrap_end, 262)
+        self.assertEqual(sorted(prog.addr_map.keys()), [260, 261, 262])
+        self.assertEqual(prog.addr_map[262] & 0x1FF, 261)
+        self.assertGreaterEqual(len(prog.analyze_bubbles(div_int=1)), 1)
+        self.assertGreaterEqual(len(prog.analyze_bubbles(div_int=2)), 1)
+        self.assertEqual(prog.analyze_bubbles(div_int=3), [])
 
     def test_error_detection(self) -> None:
         with self.assertRaises(pasm.AssemblyError):
@@ -131,11 +158,13 @@ class TestAssembler(unittest.TestCase):
         with self.assertRaises(pasm.AssemblyError):
             pasm.assemble("SET X, 32")  # >31
         with self.assertRaises(pasm.AssemblyError):
-            pasm.assemble("NOP [16]")   # delay >15
+            pasm.assemble("NOP [32]")   # delay >31
+        with self.assertRaises(pasm.AssemblyError):
+            pasm.assemble("IN NULL, 17")  # shift >16
         with self.assertRaises(pasm.AssemblyError):
             pasm.assemble("NOP SIDE 8") # side >7
         with self.assertRaises(pasm.AssemblyError):
-            pasm.assemble("\n".join(["NOP"] * 33))  # >32 instructions
+            pasm.assemble("\n".join(["NOP"] * 513))  # >512 instructions
 
 
 class TestGoldenCoreAndPlse(unittest.TestCase):
@@ -184,13 +213,17 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
         sim.load_assembled(prog, core_id=0)
         sim.write_reg(RegAddr.CORE0_PIN_BASE, (0 << 10) | (2 << 5) | 2)  # out=USB_DP(2)
         sim.write_reg(RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16)  # out_shiftdir=1, autopull
-        # LINE_MODE=NRZI(1), STUFF_N=6, STUFF_POL=0, DIFF_OUT=1 -> 0xB1
-        sim.write_reg(RegAddr.CORE0_PLSE_LINE, (1 << 7) | (0 << 6) | (6 << 3) | LineMode.NRZI)
+        # PLSE_CFG: LINE_MODE=NRZI(1), STUFF_N=6, STUFF_POL=0, DIFF_OUT=1
+        sim.write_reg(RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.NRZI, stuff_n=6, stuff_pol=0, diff_out=True))
         sim.enable_cores(core0=True)
 
         # Feed all 0xFF words (maximum stress: continuous stream of 1s!)
         for _ in range(4):
             sim.push_tx_fifo(0xFFFF, core_id=0)
+
+        # Allow 2-cycle SRAM fetch pipeline priming before capturing wire bits
+        for _ in range(3):
+            sim.step()
 
         dp_trace = []
         dm_trace = []
@@ -228,12 +261,16 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
         sim.load_assembled(prog, core_id=0)
         sim.write_reg(RegAddr.CORE0_PIN_BASE, 4)  # out=ETH_TXP(4)
         sim.write_reg(RegAddr.CORE0_SHIFT_CTRL, (0 << 12) | (1 << 10) | 16)  # MSB-first, autopull
-        # DIRECT + STUFF_N=5 + STUFF_POL=1 (identical polarity) -> (1<<6)|(5<<3)|0 = 0x68
-        sim.write_reg(RegAddr.CORE0_PLSE_LINE, (1 << 6) | (5 << 3) | LineMode.DIRECT)
+        # DIRECT + STUFF_N=5 + STUFF_POL=1 (identical polarity)
+        sim.write_reg(RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.DIRECT, stuff_n=5, stuff_pol=1, diff_out=False))
         # 8 zeros followed by 8 ones -> 0x00FF
         sim.push_tx_fifo(0x00FF, core_id=0)
         sim.push_tx_fifo(0xFF00, core_id=0)
         sim.enable_cores(core0=True)
+
+        # Allow 2-cycle SRAM fetch pipeline priming before observing stuffed wire stream
+        for _ in range(3):
+            sim.step()
 
         wire = []
         for _ in range(30):
@@ -258,11 +295,15 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
         sim.write_reg(RegAddr.CORE0_DIV_INT, 4)  # 4 sys clks/bit (2 clks per half-bit)
         sim.write_reg(RegAddr.CORE0_PIN_BASE, 4)  # ETH_TXP=4, ETH_TXN=5
         sim.write_reg(RegAddr.CORE0_SHIFT_CTRL, (0 << 12) | (1 << 10) | 16)
-        # MANCHESTER_IEEE (011) + DIFF_OUT (1) -> 0x83
-        sim.write_reg(RegAddr.CORE0_PLSE_LINE, 0x83)
+        # MANCHESTER_IEEE + DIFF_OUT
+        sim.write_reg(RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.MANCHESTER_IEEE, diff_out=True))
         # Bits MSB-first: 1, 0, 1, 1 -> 0xB000
         sim.push_tx_fifo(0xB000, core_id=0)
         sim.enable_cores(core0=True)
+
+        # Allow 2-cycle SRAM fetch pipeline priming before first OUT PINS executes
+        for _ in range(3):
+            sim.step()
 
         txp = []
         for _ in range(16):
@@ -293,7 +334,7 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
 
                 plse.crc_poly = poly
                 plse.crc_init = init
-                plse.set_crc_ctrl(((1 if reflect else 0) << 5) | (1 << 4) | (1 << 6) | width)
+                plse.set_crc_ctrl(pack_crc_ctrl(width=width, en=True, reflect=reflect, reset=True))
                 for b in bits:
                     plse.step_crc(b)
 
@@ -313,18 +354,21 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
         read_back = rx[1] | (rx[2] << 8)
         self.assertEqual(read_back, 416)
 
-        # Burst load 2 instructions into Core 0 imem[0..1] via SPI CMD=10
-        w0, w1 = 0x12345 & 0x3FFFF, 0x2ABCD & 0x3FFFF
+        # Burst load 2 32-bit instructions into Core 0 imem[0..1] via CORE0_MEM_ADDR + SPI CMD=10
+        _run_host_spi_bytes(sim, [(0b01 << 6) | RegAddr.CORE0_MEM_ADDR, 0x00, 0x00])
+        w0, w1 = 0x80012345, 0x2002ABCD
         _run_host_spi_bytes(
             sim,
             [
                 (0b10 << 6) | 0,
                 w0 & 0xFF,
                 (w0 >> 8) & 0xFF,
-                (w0 >> 16) & 0x3,
+                (w0 >> 16) & 0xFF,
+                (w0 >> 24) & 0xFF,
                 w1 & 0xFF,
                 (w1 >> 8) & 0xFF,
-                (w1 >> 16) & 0x3,
+                (w1 >> 16) & 0xFF,
+                (w1 >> 24) & 0xFF,
             ],
         )
         self.assertEqual(sim.cores[0].imem[0], w0)
@@ -362,42 +406,43 @@ class TestProofProgramsAndExpectWaveforms(unittest.TestCase):
 
     def test_uart_tx_proof_program(self) -> None:
         prog = pasm.assemble_file(PROGRAMS_DIR / "uart_tx.pasm")
-        sim = ProtocolEmulatorGolden(clock_mhz=48.0)
+        sim = ProtocolEmulatorGolden(clock_mhz=60.0)
         sim.load_assembled(prog, core_id=0)
-        # Use DIV_INT=1 for compact 8-tick/bit expect-test waveform, and verify exact 8N1 frame
-        sim.write_reg(RegAddr.CORE0_DIV_INT, 1)
+        # Use DIV_INT=3 (zero 2-cycle branch refill bubbles, 24 sys clks per UART bit)
+        sim.write_reg(RegAddr.CORE0_DIV_INT, 3)
         sim.write_reg(RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | 16)  # LSB-first
         sim.push_tx_fifo(ord("J"), core_id=0)  # 0x4A = 0100_1010 -> LSB first: 0,1,0,1,0,0,1,0
         sim.push_tx_fifo(ord("S"), core_id=0)  # 0x53 = 0101_0011 -> LSB first: 1,1,0,0,1,0,1,0
         sim.enable_cores(core0=True)
 
         tx_trace = []
-        for _ in range(180):
+        for _ in range(540):
             sim.step()
             tx_trace.append(sim.get_pin("UART_TX"))
 
-        # Decode asynchronous 8N1 frames (8 cycles per bit)
+        # Decode asynchronous 8N1 frames (24 cycles per bit)
+        bit_clks = 24
+        half_bit = 12
         decoded = []
         i = 0
-        while i < len(tx_trace) - 80:
+        while i < len(tx_trace) - 10 * bit_clks:
             if tx_trace[i] == 0:  # Start bit falling edge
-                # Verify start bit center
-                self.assertEqual(tx_trace[i + 4], 0)
+                self.assertEqual(tx_trace[i + half_bit], 0)
                 byte_val = 0
                 for b in range(8):
-                    bit_sample = tx_trace[i + 8 * (b + 1) + 4]
+                    bit_sample = tx_trace[i + bit_clks * (b + 1) + half_bit]
                     byte_val |= bit_sample << b
-                # Verify stop bit center
-                self.assertEqual(tx_trace[i + 8 * 9 + 4], 1)
+                self.assertEqual(tx_trace[i + bit_clks * 9 + half_bit], 1)
                 decoded.append(chr(byte_val))
-                i += 80
+                i += 10 * bit_clks
             else:
                 i += 1
 
         self.assertEqual("".join(decoded), "JS")
 
-        # Jane Street Expect-Test style ASCII waveform (sampled at idle + bit centers: 0, 6, 14, 22, ...)
-        sample_indices = [0] + list(range(6, 166, 8))
+        # Jane Street Expect-Test style ASCII waveform (sampled at idle high + bit centers)
+        start0 = next(idx for idx in range(1, len(tx_trace)) if tx_trace[idx - 1] == 1 and tx_trace[idx] == 0)
+        sample_indices = [start0 - 1] + [start0 + half_bit + k * bit_clks for k in range(20)]
         sampled_wave = [tx_trace[idx] for idx in sample_indices]
         ascii_wave = render_ascii_waveform(
             {"UART_TX": sampled_wave},
@@ -472,14 +517,15 @@ class TestProofProgramsAndExpectWaveforms(unittest.TestCase):
 
     def test_i2c_ctrl_proof_program_with_clock_stretch(self) -> None:
         prog = pasm.assemble_file(PROGRAMS_DIR / "i2c_ctrl.pasm")
-        sim = ProtocolEmulatorGolden(clock_mhz=48.0)
+        sim = ProtocolEmulatorGolden(clock_mhz=60.0)
         sim.load_assembled(prog, core_id=0)
         # OUT=SDA(0), SET=SDA(0), IN=SDA(0), SS_A=SCL(1), SS_B=unmapped, SS_OE=SDA(0)
         sim.write_reg(RegAddr.CORE0_PIN_BASE, (0 << 10) | (0 << 5) | 0)
         sim.write_reg(RegAddr.CORE0_PIN_SIDE, (0 << 10) | (PIN_UNMAPPED << 5) | 1)
-        sim.write_reg(RegAddr.CORE0_EXEC_CTRL, (1 << 15) | (prog.wrap_end << 5) | prog.wrap_target)
+        sim.write_reg(RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target, ss_oe_en=True))
+        sim.write_reg(RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end))
         sim.write_reg(RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | (0 << 12) | 16)  # sideset_en=1, MSB-first
-        sim.write_reg(RegAddr.XBAR_CTRL, 0x10)  # Open-drain I2C on uio[0:1]
+        sim.write_reg(RegAddr.XBAR_OD_MASK, 0x03)  # Open-drain uio[1:0]
         sim.push_tx_fifo(0xA6 << 8, core_id=0)
         sim.enable_cores(core0=True)
 

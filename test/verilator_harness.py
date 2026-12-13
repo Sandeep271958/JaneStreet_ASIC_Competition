@@ -24,8 +24,11 @@ TEST_DIR = ROOT / "test"
 BUILD_DIR = TEST_DIR / "sim_build" / "verilator_native"
 
 RTL_SOURCES = [
+    TEST_DIR / "sram_model" / "RM_IHPSG13_1P_512x32_c2_bm_bist.v",
+    TEST_DIR / "sram_model" / "RM_IHPSG13_1P_core_behavioral_bm_bist.v",
     SRC_DIR / "pe_fifo.sv",
     SRC_DIR / "pe_shifter.sv",
+    SRC_DIR / "pe_fetch.sv",
     SRC_DIR / "pe_core.sv",
     SRC_DIR / "pe_plse.sv",
     SRC_DIR / "pe_crossbar.sv",
@@ -68,7 +71,14 @@ def build_verilator_shared_lib(
     cmd_verilate = [
         verilator_bin,
         "--cc",
+        "--no-timing",
+        "-DSIM",
+        "-DFUNCTIONAL",
         "-Wall",
+        "-Wno-DECLFILENAME",
+        "-Wno-STMTDLY",
+        "-Wno-TIMESCALEMOD",
+        "-Wno-UNUSEDSIGNAL",
         "--x-initial",
         "unique",
         "--x-assign",

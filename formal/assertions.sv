@@ -145,10 +145,13 @@ module pe_core_formal (
     input wire       ena,
     input wire       core_en,
     input wire       sw_rst,
-    input wire [4:0] pc_out,
-    input wire [3:0] delay_cnt,
+    input wire [8:0] pc_out,
+    input wire [4:0] delay_cnt,
     input wire       exec_pending,
     input wire       stalled_out,
+    input wire       brkpt_hit_out,
+    input wire       sram_parity_err_out,
+    input wire       rx_ovf_out,
     input wire       plse_hold,
     input wire       core_clk_en,
     input wire       next_stalled
@@ -163,25 +166,36 @@ module pe_core_formal (
         past_valid <= 1'b1;
 
         if (past_valid) begin
-            // Invariant 3a: Program Counter always strictly inside 32-entry imem [0..31]
-            assert ({1'b0, pc_out} < 6'd32);
-
-            // Invariant 3b: Reset clears PC, delay, exec override, and stall state
+            // Invariant 3a: Synchronous reset clears PC, delay, exec, stall, and error flags
             if ($past(!rst_n || sw_rst)) begin
-                assert (pc_out == 5'd0);
-                assert (delay_cnt == 4'd0);
+                assert (pc_out == 9'd0);
+                assert (delay_cnt == 5'd0);
                 assert (!exec_pending);
                 assert (!stalled_out);
+                assert (!brkpt_hit_out);
+                assert (!sram_parity_err_out);
+                assert (!rx_ovf_out);
+            end else if ($past(!ena)) begin
+                // Invariant 3b: Chip deselection (ena == 0) freezes all architectural state
+                assert (pc_out == $past(pc_out));
+                assert (delay_cnt == $past(delay_cnt));
+                assert (exec_pending == $past(exec_pending));
+                assert (stalled_out == $past(stalled_out));
+                assert (sram_parity_err_out == $past(sram_parity_err_out));
+                assert (rx_ovf_out == $past(rx_ovf_out));
             end
 
             // Invariant 4: Non-blocking instructions clear stall within 1 active core cycle
-            if ($past(rst_n && !sw_rst && ena && core_en && core_clk_en && !plse_hold && (delay_cnt == 4'd0) && !next_stalled)) begin
+            if ($past(rst_n && !sw_rst && ena && core_en && core_clk_en && !plse_hold && (delay_cnt == 5'd0) && !next_stalled)) begin
                 assert (!stalled_out);
             end
         end
 
-        cover (stalled_out);
-        cover (exec_pending);
+        cover (core_en && stalled_out);
+        cover (core_en && exec_pending);
+        cover (core_en && brkpt_hit_out);
+        cover (core_en && sram_parity_err_out);
+        cover (core_en && (pc_out != 9'd0));
     end
 endmodule
 

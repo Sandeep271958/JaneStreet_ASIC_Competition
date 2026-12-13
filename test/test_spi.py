@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "assembler"))
 sys.path.insert(0, str(ROOT / "test"))
 
 import pasm
-from sim_golden import PIN_UNMAPPED, ProtocolEmulatorGolden, RegAddr
+from sim_golden import PIN_UNMAPPED, ProtocolEmulatorGolden, RegAddr, pack_wrap_end, pack_wrap_target
 from test_core import (
     DutAdapter,
     _reset_both,
@@ -49,14 +49,16 @@ async def run_test_spi_master_slave_dual_core(adapter: DutAdapter) -> None:
 
     # Master: OUT=MOSI(11), IN=MISO(14), SS_A=SCLK(12), SS_B=CS_N(13), DIV_INT=3
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (m_prog.wrap_end << 5) | m_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(m_prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(m_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (14 << 10) | (11 << 5) | 11, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (PIN_UNMAPPED << 10) | (13 << 5) | 12, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | 16, True, cyc)
 
     # Slave: IN_BASE=11 (PIN 0=MOSI, PIN 1=SCLK, PIN 2=CS_N), OUT=MISO(14), DIV_INT=1
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 1, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_EXEC_CTRL, (s_prog.wrap_end << 5) | s_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(s_prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(s_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (11 << 10) | (14 << 5) | 14, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, 16, True, cyc)
 
@@ -121,9 +123,10 @@ async def run_test_spi_modes_0_to_3(adapter: DutAdapter) -> None:
         prog = pasm.assemble(asm_src)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
         cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
-        # DIV_INT=2 (7.5 Mbps @ 60 MHz) cleanly absorbs the external 2-FF MISO input synchronizer
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 2, True, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (prog.wrap_end << 5) | prog.wrap_target, True, cyc)
+        # DIV_INT=3 (5.0 Mbps @ 60 MHz) ensures 0 branch bubbles and cleans external 2-FF MISO sync
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end), 2, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (11 << 5) | 11, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (PIN_UNMAPPED << 10) | (13 << 5) | 12, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | 16, True, cyc)
@@ -167,7 +170,7 @@ async def run_test_spi_modes_0_to_3(adapter: DutAdapter) -> None:
             on_step=step_slave,
         )
 
-        for _ in range(84):
+        for _ in range(126):
             uo, uio_out, uio_oe = await _step_both(adapter, golden, cyc, ui_in=0b001 | (miso_bit << 4))
             step_slave(uo, uio_out, uio_oe)
             cyc += 1

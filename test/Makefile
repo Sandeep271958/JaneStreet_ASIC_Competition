@@ -10,20 +10,26 @@ PROJECT_SOURCES := \
 	tt_um_sandeep271958_uplse.v \
 	pe_fifo.sv \
 	pe_shifter.sv \
+	pe_fetch.sv \
 	pe_core.sv \
 	pe_plse.sv \
 	pe_crossbar.sv \
 	pe_host_spi.sv
 
+SRAM_SIM_SOURCES := \
+	$(PWD)/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
+	$(PWD)/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
+
 ifneq ($(GATES),yes)
 	# RTL Simulation
 	SIM_BUILD = sim_build/rtl
-	VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+	VERILOG_SOURCES += $(SRAM_SIM_SOURCES) $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+	COMPILE_ARGS += -DSIM -DFUNCTIONAL
 	ifeq ($(SIM),icarus)
 		COMPILE_ARGS += -g2012
 	endif
 	ifeq ($(SIM),verilator)
-		EXTRA_ARGS += --Wall -Wno-DECLFILENAME --x-initial unique --x-assign unique
+		EXTRA_ARGS += --no-timing -DSIM -DFUNCTIONAL -Wall -Wno-DECLFILENAME -Wno-STMTDLY -Wno-TIMESCALEMOD -Wno-UNUSEDSIGNAL --x-initial unique --x-assign unique
 	endif
 else
 	# Gate-Level Simulation (GLS) — compatible with Tiny Tapeout tt-gds-action/gl_test
@@ -32,6 +38,7 @@ else
 	PDK ?= ihp-sg13cmos5l
 	PDK_CELL_PREFIX = $(patsubst ihp-%,%,$(PDK))
 	PDK_LIBS_REF = $(PDK_ROOT)/$(PDK)/libs.ref
+	VERILOG_SOURCES += $(SRAM_SIM_SOURCES)
 	VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_io/verilog/$(PDK_CELL_PREFIX)_io.v
 	VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_udp.v)
 	VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_stdcell.v

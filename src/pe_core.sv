@@ -1107,6 +1107,26 @@ module pe_core #(
 `endif
     };
 
+`ifdef FORMAL
+    pe_core_formal u_formal_core (
+        .clk                 (clk),
+        .rst_n               (rst_n),
+        .ena                 (ena),
+        .core_en             (core_en),
+        .sw_rst              (sw_rst_eff),
+        .pc_out              (pc_out),
+        .delay_cnt           (delay_cnt),
+        .exec_pending        (exec_pending),
+        .stalled_out         (stalled_out),
+        .brkpt_hit_out       (brkpt_hit_out),
+        .sram_parity_err_out (sram_parity_err_out),
+        .rx_ovf_out          (rx_ovf_out),
+        .plse_hold           (plse_hold),
+        .core_clk_en         (raw_core_clk_en),
+        .next_stalled        (next_stalled)
+    );
+`endif
+
 endmodule
 
 `default_nettype wire

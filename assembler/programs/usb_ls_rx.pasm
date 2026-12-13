@@ -8,7 +8,7 @@
 ; Pin Config:
 ;   IN_BASE = USB_DP(2) (PIN 0=D+, PIN 1=D-)
 ;   SHIFT_CTRL: autopush=1, push_thresh=16, in_shiftdir=1 (LSB-first)
-;   PLSE_FILT = 0x09 (DEGLITCH_EN=1, SE0_DETECT=1)
+;   PLSE_FILT = 0x09 (DEGLITCH_EN=1, PAT_EN=1), PLSE_PAT_MATCH = 0x000C (SE0 on uio[3:2]=00)
 ; ==============================================================================
 .program usb_ls_rx
 .origin 0

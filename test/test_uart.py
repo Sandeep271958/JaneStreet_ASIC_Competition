@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "assembler"))
 sys.path.insert(0, str(ROOT / "test"))
 
 import pasm
-from sim_golden import ProtocolEmulatorGolden, RegAddr, render_ascii_waveform
+from sim_golden import ProtocolEmulatorGolden, RegAddr, pack_wrap_end, pack_wrap_target, render_ascii_waveform
 from test_core import (
     DutAdapter,
     _reset_both,
@@ -57,8 +57,12 @@ async def run_test_uart_dual_core_loopback_multi_baud(adapter: DutAdapter) -> No
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, div_int, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_FRAC, div_frac, False, cyc)
 
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (tx_prog.wrap_end << 5) | tx_prog.wrap_target, True, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_EXEC_CTRL, (10 << 10) | (rx_prog.wrap_end << 5) | rx_prog.wrap_target, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(tx_prog.wrap_target), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(tx_prog.wrap_end), 2, cyc)
+        cyc = await _spi_write_reg(
+            adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(rx_prog.wrap_target, jmp_pin=10), 2, cyc
+        )
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(rx_prog.wrap_end), 2, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (10 << 10) | (12 << 5) | 12, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, (1 << 13) | (1 << 12) | 16, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, 0x01, False, cyc)  # LOOPBACK_01
@@ -96,7 +100,11 @@ async def run_test_uart_framing_error_rejection(adapter: DutAdapter) -> None:
     cyc = await _reset_both(adapter, golden)
 
     cyc = await _spi_load_program(adapter, golden, rx_prog.to_contiguous_words(), 1, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_EXEC_CTRL, (20 << 10) | (rx_prog.wrap_end << 5) | rx_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 3, True, cyc)
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(rx_prog.wrap_target, jmp_pin=20), 2, cyc
+    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(rx_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (20 << 10) | (12 << 5) | 12, True, cyc)  # EXT_IN0=20
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, (1 << 13) | (1 << 12) | 16, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x02, False, cyc)
@@ -107,7 +115,7 @@ async def run_test_uart_framing_error_rejection(adapter: DutAdapter) -> None:
     # Idle high, then broken frame (0x33 with stop=0), recovery high, then valid frame (0xA5 with stop=1)
     wire_bits = [1, 1] + make_8n1_bits(0x33, stop_bit=0) + [0, 1, 1] + make_8n1_bits(0xA5, stop_bit=1) + [1, 1]
     for bit in wire_bits:
-        for _ in range(8):
+        for _ in range(24):
             await _step_both(adapter, golden, cyc, ui_in=0b001 | (bit << 4))
             cyc += 1
 

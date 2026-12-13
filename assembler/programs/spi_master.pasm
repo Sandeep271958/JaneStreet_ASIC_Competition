@@ -1,7 +1,7 @@
 ; ==============================================================================
 ; SPI Mode 0 Master (CPOL=0, CPHA=0) (spi_master.pasm)
 ;
-; Side-Set [17:15]: Bit 17 = SCLK (Pin A), Bit 16 = CS_N (Pin B), Bit 15 = OE (1)
+; Side-Set [23:21]: Bit 23 = SCLK (Pin A), Bit 22 = CS_N (Pin B), Bit 21 = OE (1)
 ; Timing at DIV_INT=1 (60.0 MHz): 4 cycles/bit -> 15.0 Mbps SCLK (use DIV_INT>=2 / 7.5 Mbps on external TT Pmod given ~10 ns pad+mux RT)
 ;
 ; Pin Config:

@@ -4,12 +4,12 @@ Milestone 1 Differential Co-Simulation Testbench (Cocotb + Native Verilator).
 
 Verifies bit-exact, cycle-by-cycle equivalence between synthesizable RTL
 (`tt_um_sandeep271958_uplse`) and `sim_golden.ProtocolEmulatorGolden` across:
-  1. Host SPI slave register read/write and burst 32x18 imem loading.
+  1. Host SPI slave register read/write and burst 512x32 imem loading.
   2. UART 8N1 TX with 16.8 fractional clock divider (`uart_tx.pasm`).
   3. SPI Mode 0 Master (`spi_master.pasm`) full-duplex via Side-Set.
   4. I2C Open-Drain Controller (`i2c_ctrl.pasm`) with Dynamic OE + clock stretching.
   5. Dual-core IRQ synchronization and internal crossbar loopback (`LOOPBACK_01`).
-  6. 10,000+ randomized instruction cycles across all 8 ISA v2.0 opcodes,
+  6. 10,000+ randomized instruction cycles across all 13 ISA v3.1 opcodes,
      side-set combinations, delays, shifts, FIFOs, and branches.
 """
 
@@ -26,7 +26,14 @@ sys.path.insert(0, str(ROOT / "assembler"))
 sys.path.insert(0, str(ROOT / "test"))
 
 import pasm
-from sim_golden import PIN_UNMAPPED, ProtocolEmulatorGolden, RegAddr, render_ascii_waveform
+from sim_golden import (
+    PIN_UNMAPPED,
+    ProtocolEmulatorGolden,
+    RegAddr,
+    pack_wrap_end,
+    pack_wrap_target,
+    render_ascii_waveform,
+)
 
 try:
     import cocotb
@@ -191,15 +198,16 @@ async def _spi_write_reg(
     golden: ProtocolEmulatorGolden,
     addr: int,
     val: int,
-    is_16b: bool,
+    width: int | bool,
     cyc: int,
     proto_ui_in: int = 0,
     proto_ui_in_fn: Optional[Callable[[], int]] = None,
     on_step: Optional[Callable[[int, int, int], None]] = None,
 ) -> int:
-    payload = [(0b01 << 6) | (addr & 0x3F), val & 0xFF]
-    if is_16b:
-        payload.append((val >> 8) & 0xFF)
+    nbytes = 2 if width is True else (1 if width is False else int(width))
+    payload = [(0b01 << 6) | (addr & 0x3F)]
+    for i in range(nbytes):
+        payload.append((val >> (8 * i)) & 0xFF)
     _, cyc = await _spi_transfer_both(
         adapter,
         golden,
@@ -212,12 +220,15 @@ async def _spi_write_reg(
     return cyc
 
 
-async def _spi_read_reg(adapter: DutAdapter, golden: ProtocolEmulatorGolden, addr: int, is_16b: bool, cyc: int) -> tuple[int, int]:
-    payload = [(0b00 << 6) | (addr & 0x3F), 0x00]
-    if is_16b:
-        payload.append(0x00)
+async def _spi_read_reg(
+    adapter: DutAdapter, golden: ProtocolEmulatorGolden, addr: int, width: int | bool, cyc: int
+) -> tuple[int, int]:
+    nbytes = 2 if width is True else (1 if width is False else int(width))
+    payload = [(0b00 << 6) | (addr & 0x3F)] + [0x00] * nbytes
     rx, cyc = await _spi_transfer_both(adapter, golden, payload, cyc)
-    val = rx[1] | ((rx[2] << 8) if is_16b else 0)
+    val = 0
+    for i in range(nbytes):
+        val |= rx[1 + i] << (8 * i)
     return val, cyc
 
 
@@ -229,9 +240,11 @@ async def _spi_load_program(
     origin: int,
     cyc: int,
 ) -> int:
-    payload = [(0b10 << 6) | ((core_id & 1) << 5) | (origin & 0x1F)]
+    addr_reg = RegAddr.CORE0_MEM_ADDR if (core_id & 1) == 0 else RegAddr.CORE1_MEM_ADDR
+    cyc = await _spi_write_reg(adapter, golden, addr_reg, origin & 0x1FF, 2, cyc)
+    payload = [(0b10 << 6) | ((core_id & 1) << 5)]
     for w in words:
-        payload.extend([w & 0xFF, (w >> 8) & 0xFF, (w >> 16) & 0x3])
+        payload.extend([w & 0xFF, (w >> 8) & 0xFF, (w >> 16) & 0xFF, (w >> 24) & 0xFF])
     _, cyc = await _spi_transfer_both(adapter, golden, payload, cyc)
     return cyc
 
@@ -252,9 +265,9 @@ async def run_test_host_spi_and_registers(adapter: DutAdapter) -> None:
     assert div_int_rb == 416, f"Expected 416, got {div_int_rb}"
     assert div_frac_rb == 171, f"Expected 171, got {div_frac_rb}"
 
-    # Burst load 4 instructions to Core 0 & Core 1
-    words0 = [0x12345, 0x00601, 0x3ABCD, 0x07B08]
-    words1 = [0x00480, 0x28201, 0x18400, 0x00000]
+    # Burst load 4 32-bit instructions to Core 0 & Core 1
+    words0 = [0x80012345, 0x00000601, 0xA5A3ABCD, 0x12307B08]
+    words1 = [0x00000480, 0x10028201, 0x00018400, 0x80000000]
     cyc = await _spi_load_program(adapter, golden, words0, core_id=0, origin=0, cyc=cyc)
     cyc = await _spi_load_program(adapter, golden, words1, core_id=1, origin=0, cyc=cyc)
     assert golden.cores[0].imem[:4] == words0
@@ -278,8 +291,8 @@ async def run_test_uart_tx_differential(adapter: DutAdapter) -> None:
     cyc = await _reset_both(adapter, golden)
 
     cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
-    exec_cfg = (prog.wrap_end << 5) | prog.wrap_target
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, exec_cfg, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end), 2, cyc)
     # Use DIV_INT=3, DIV_FRAC=128 (avg 3.5 clks/tick) to verify fractional divider + UART TX in RTL!
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_FRAC, 128, False, cyc)
@@ -306,7 +319,8 @@ async def run_test_spi_and_i2c_differential(adapter: DutAdapter) -> None:
 
     # 1. SPI Mode 0 on Core 0
     cyc = await _spi_load_program(adapter, golden, spi_prog.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (spi_prog.wrap_end << 5) | spi_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(spi_prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(spi_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (11 << 5) | 11, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (PIN_UNMAPPED << 10) | (13 << 5) | 12, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | 16, True, cyc)
@@ -325,11 +339,14 @@ async def run_test_spi_and_i2c_differential(adapter: DutAdapter) -> None:
     # 2. Switch runtime to I2C Open-Drain on Core 0 (with soft reset)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)  # sw_rst core 0, disable
     cyc = await _spi_load_program(adapter, golden, i2c_prog.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (1 << 15) | (i2c_prog.wrap_end << 5) | i2c_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(i2c_prog.wrap_target, ss_oe_en=True), 2, cyc
+    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(i2c_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 0, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (0 << 10) | (PIN_UNMAPPED << 5) | 1, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 14) | 16, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, 0x10, False, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x03, False, cyc)  # Open-drain uio[1:0]
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xA600, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
 
@@ -398,47 +415,69 @@ async def run_test_dual_core_loopback_and_irq(adapter: DutAdapter) -> None:
 
 
 def _gen_random_instruction(rng: random.Random) -> int:
-    """Generate a valid randomized 18-bit instruction exercising all 8 opcodes."""
+    """Generate a valid randomized 32-bit ISA v3.1 instruction exercising all 13 opcodes."""
+    tags = rng.choice([0, 2, 4])  # Exercise @FAULT/@TRACE safely without permanent @BRKPT halt
     side = rng.randint(0, 7)
     delay = rng.randint(0, 3)  # Keep delays short so many instructions execute per 10,000 cycles
-    op = rng.randint(0, 7)
+    op = rng.randint(0, 12)
 
-    if op == 0b000:  # JMP
+    if op == 0b0000:  # JMP
         cond = rng.randint(0, 7)
         addr = rng.randint(0, 31)
-        opnd = (cond << 5) | addr
-    elif op == 0b001:  # WAIT (avoid permanent hangs by using IRQ/GPIO that change or skip rarely)
+        opnd = (cond << 9) | addr
+    elif op == 0b0001:  # WAIT (avoid permanent hangs by using IRQ/GPIO that change or skip rarely)
         pol = rng.randint(0, 1)
         src = rng.choice([0b00, 0b01, 0b10])
         idx = rng.randint(0, 7) if src == 0b10 else rng.randint(19, 23)
-        opnd = (pol << 7) | (src << 5) | idx
-    elif op == 0b010:  # IN
-        src = rng.randint(0, 6)
+        opnd = (pol << 11) | (src << 8) | idx
+    elif op == 0b0010:  # IN
+        src = rng.randint(0, 7)
         cnt = rng.choice([1, 2, 4, 8, 16])
-        opnd = (src << 5) | cnt
-    elif op == 0b011:  # OUT
+        opnd = (src << 9) | cnt
+    elif op == 0b0011:  # OUT
         dst = rng.choice([0, 1, 2, 3, 4, 6])  # Exclude random PC/EXEC jumps for higher coverage
         cnt = rng.choice([1, 2, 4, 8, 16])
-        opnd = (dst << 5) | cnt
-    elif op == 0b100:  # PUSH / PULL (use NOBLOCK in random stress so core never permanently blocks)
+        opnd = (dst << 9) | cnt
+    elif op == 0b0100:  # PUSH / PULL (blk=0 NOBLOCK in random stress so core never permanently blocks)
         direction = rng.randint(0, 1)
         cond = rng.randint(0, 1)
-        opnd = (direction << 7) | (cond << 6) | (1 << 5)
-    elif op == 0b101:  # MOV
+        opnd = (direction << 11) | (cond << 10) | (0 << 9) | 0
+    elif op == 0b0101:  # MOV
         dst = rng.choice([0, 1, 2, 5, 6])
         mop = rng.randint(0, 2)
-        src = rng.randint(0, 6)
-        opnd = (dst << 5) | (mop << 3) | src
-    elif op == 0b110:  # SET
+        src = rng.randint(0, 7)
+        opnd = (dst << 9) | (mop << 7) | src
+    elif op == 0b0110:  # SET
         dst = rng.choice([0, 1, 2, 4])
         data = rng.randint(0, 31)
-        opnd = (dst << 5) | data
-    else:  # IRQ (no wait in random loop to avoid permanent stall; IRQ WAIT tested explicitly)
+        opnd = (dst << 9) | data
+    elif op == 0b0111:  # IRQ (no wait in random loop to avoid permanent stall; IRQ WAIT tested explicitly)
         clr = rng.randint(0, 1)
         idx = rng.randint(0, 7)
-        opnd = (clr << 6) | idx
+        opnd = (clr << 11) | idx
+    elif op == 0b1000:  # ALU
+        alu_op = rng.randint(0, 7)
+        dst = rng.randint(0, 3)
+        src_a = rng.randint(0, 3)
+        src_b = rng.randint(0, 7)
+        opnd = (alu_op << 9) | (dst << 6) | (src_a << 3) | src_b
+    elif op == 0b1001:  # TIME (STAMP or ADD; exclude TIME WAIT in random loop to avoid stall)
+        sub = rng.choice([0b00, 0b11])
+        imm10 = rng.randint(0, 63) if sub == 0b11 else 0
+        opnd = (sub << 10) | imm10
+    elif op == 0b1010:  # CDR_SYNC
+        pol = rng.choice([0, 1, 2])
+        pin = rng.randint(19, 23)
+        opnd = (pol << 9) | pin
+    elif op == 0b1011:  # INJ_CTRL
+        cmd = rng.randint(0, 4)
+        arg9 = rng.randint(0, 15)
+        opnd = (cmd << 9) | arg9
+    else:  # TRACE_TRIG
+        opnd = rng.randint(0, 3)
 
-    return (side << 15) | (delay << 11) | (op << 8) | opnd
+    word31 = (tags << 24) | (side << 21) | (delay << 16) | (op << 12) | opnd
+    return pasm.compute_odd_parity(word31)
 
 
 async def run_test_randomized_10k_cycles(adapter: DutAdapter) -> None:
@@ -468,8 +507,10 @@ async def run_test_randomized_10k_cycles(adapter: DutAdapter) -> None:
         c1_shift = (1 << 14) | (rng.randint(0, 1) << 13) | (rng.randint(0, 1) << 12) | (1 << 11) | (1 << 10) | (8 << 5) | 8
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, c0_shift, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, c1_shift, True, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (1 << 15) | (31 << 5) | 0, True, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_EXEC_CTRL, (1 << 15) | (31 << 5) | 0, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(0, ss_oe_en=True), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(31), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(0, ss_oe_en=True), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(31), 2, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (10 << 5) | 0, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (0 << 10) | (12 << 5) | 11, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (4 << 10) | (13 << 5) | 4, True, cyc)
@@ -478,7 +519,8 @@ async def run_test_randomized_10k_cycles(adapter: DutAdapter) -> None:
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_FRAC, rng.randint(0, 255), False, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, rng.randint(1, 3), True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_FRAC, rng.randint(0, 255), False, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, rng.choice([0x00, 0x01, 0x10, 0x11]), False, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, rng.choice([0x00, 0x01, 0x02, 0x03]), False, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, rng.choice([0x00, 0x03, 0x10]), False, cyc)
 
         # Pre-fill TX FIFOs
         for _ in range(3):
@@ -580,8 +622,8 @@ async def run_test_t22a_reset_sync_and_ena_freeze(adapter: DutAdapter) -> None:
         cyc += 1
 
     # After resuming ena=1, the deferred sw_rst completed cleanly -> TX FIFO is now empty
-    status, cyc = await _spi_read_reg(adapter, golden, RegAddr.SYS_STATUS, False, cyc)
-    assert ((status >> 3) & 1) == 1, f"Expected c0_tx_empty=1 after resumed sw_rst, status=0x{status:02X}"
+    status, cyc = await _spi_read_reg(adapter, golden, RegAddr.SYS_STATUS, 2, cyc)
+    assert ((status >> 4) & 1) == 1, f"Expected c0_tx_empty=1 after resumed sw_rst, status=0x{status:04X}"
 
     # 3. Verify async-assert / 2-FF sync-release reset timing (rst_n 1 -> 0 -> 1)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 0x1234, True, cyc)

@@ -1,13 +1,13 @@
 ; ==============================================================================
 ; I2C Open-Drain Controller (START + 8-bit Write + ACK Sample + STOP) (i2c_ctrl.pasm)
 ;
-; Demonstrates Dynamic OE Side-Set (Bit 15 = SS_OE) + Clock Stretching (WAIT 1 PIN 1).
-; Side-Set [17:15]: Bit 17 = SCL (open-drain), Bit 16 = unused, Bit 15 = SDA OE
+; Demonstrates Dynamic OE Side-Set (Bit 21 = SS_OE) + Clock Stretching (WAIT 1 PIN 1).
+; Side-Set [23:21]: Bit 23 = SCL (open-drain), Bit 22 = unused, Bit 21 = SDA OE
 ;
 ; Pin Config:
 ;   OUT_BASE = I2C_SDA (0), SET_BASE = I2C_SDA (0), IN_BASE = I2C_SDA (0)
 ;   SS_PIN_A = I2C_SCL (1), SS_PIN_B = UNMAPPED (31), SS_OE_PIN = I2C_SDA (0)
-;   OUT_SHIFTDIR = 0 (MSB-first), XBAR_CTRL |= OD_I2C (0x10)
+;   OUT_SHIFTDIR = 0 (MSB-first), XBAR_OD_MASK = 0x03 (uio[1:0] open-drain)
 ;   Host pushes (byte << 8) into TX FIFO. RX FIFO receives 1-bit ACK (0=ACK, 1=NACK).
 ; ==============================================================================
 .program i2c_ctrl

@@ -13,7 +13,15 @@ sys.path.insert(0, str(ROOT / "assembler"))
 sys.path.insert(0, str(ROOT / "test"))
 
 import pasm
-from sim_golden import ProtocolEmulatorGolden, RegAddr
+from sim_golden import (
+    LineMode,
+    ProtocolEmulatorGolden,
+    RegAddr,
+    pack_crc_ctrl,
+    pack_plse_cfg,
+    pack_wrap_end,
+    pack_wrap_target,
+)
 from test_core import (
     DutAdapter,
     _reset_both,
@@ -48,19 +56,23 @@ async def run_test_usb_get_descriptor_handshake(adapter: DutAdapter) -> None:
     cyc = await _spi_load_program(adapter, golden, rx_prog.to_contiguous_words(), 1, 0, cyc)
 
     # Core 0 TX config (USB SETUP PID=0x2D, ADDR/ENDP payload=0x0001)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 2, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (tx_prog.wrap_end << 5) | tx_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(tx_prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(tx_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (0 << 10) | (2 << 5) | 2, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x21, False, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | 16, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, 0xB1, False, cyc)  # DIFF_OUT=1, N=6, NRZI
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, 0x20, False, cyc)
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.NRZI, stuff_n=6, stuff_pol=0, diff_out=True), 2, cyc
+    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(width=16, reflect=True), 1, cyc)
 
     # Core 1 RX config (sample {D-, D+} at bit centers with autopush=1, thresh=16)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 2, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_EXEC_CTRL, (rx_prog.wrap_end << 5) | rx_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 3, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(rx_prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(rx_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (2 << 10) | (12 << 5) | 12, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, (1 << 13) | (1 << 11) | (16 << 5) | 16, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_FILT, 0x08, False, cyc)  # SE0_DETECT=1
@@ -74,7 +86,7 @@ async def run_test_usb_get_descriptor_handshake(adapter: DutAdapter) -> None:
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, False, cyc)
 
-    for _ in range(520):
+    for _ in range(780):
         await _step_both(adapter, golden, cyc, ui_in=0b001)
         cyc += 1
 

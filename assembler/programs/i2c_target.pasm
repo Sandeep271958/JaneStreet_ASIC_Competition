@@ -1,11 +1,11 @@
 ; ==============================================================================
 ; I2C Open-Drain Target with Address Receive & Dynamic OE ACK (i2c_target.pasm)
 ;
-; Side-Set [17:15]: Bit 17 = unused, Bit 16 = unused, Bit 15 = SDA OE (Dynamic OE)
+; Side-Set [23:21]: Bit 23 = unused, Bit 22 = unused, Bit 21 = SDA OE (Dynamic OE)
 ; Pin Config:
 ;   IN_BASE = 0 (PIN 0=I2C_SDA, PIN 1=I2C_SCL), OUT_BASE = 0, SET_BASE = 0
 ;   SS_OE_PIN = 0 (I2C_SDA), SIDESET_OE_EN = 1, IN_SHIFTDIR = 0 (MSB-first)
-;   XBAR_CTRL |= OD_I2C (0x10)
+;   XBAR_OD_MASK = 0x03 (uio[1:0] open-drain)
 ; ==============================================================================
 .program i2c_target
 .origin 0

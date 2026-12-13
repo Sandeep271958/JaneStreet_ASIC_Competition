@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "assembler"))
 sys.path.insert(0, str(ROOT / "test"))
 
 import pasm
-from sim_golden import PIN_UNMAPPED, ProtocolEmulatorGolden, RegAddr
+from sim_golden import PIN_UNMAPPED, ProtocolEmulatorGolden, RegAddr, pack_wrap_end, pack_wrap_target
 from test_core import (
     DutAdapter,
     _reset_both,
@@ -46,11 +46,14 @@ async def run_test_i2c_controller_and_target(adapter: DutAdapter) -> None:
 
     # 1. Core 1 runs `i2c_target.pasm` responding to open-drain external I2C master stimulus
     cyc = await _spi_load_program(adapter, golden, targ_prog.to_contiguous_words(), 1, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_EXEC_CTRL, (1 << 15) | (targ_prog.wrap_end << 5) | targ_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(targ_prog.wrap_target, ss_oe_en=True), 2, cyc
+    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(targ_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, 0, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_SIDE, (0 << 10) | (PIN_UNMAPPED << 5) | PIN_UNMAPPED, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, 16, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, 0x10, False, cyc)  # OD_I2C on uio[0:1]
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x03, False, cyc)  # Open-drain uio[1:0]
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x02, False, cyc)
 
     async def drive_i2c_step(ext_scl: int, ext_sda: int) -> tuple[int, int]:

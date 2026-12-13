@@ -29,6 +29,10 @@ from sim_golden import (
     ProtocolEmulatorGolden,
     RegAddr,
     compute_crc_reference,
+    pack_crc_ctrl,
+    pack_plse_cfg,
+    pack_wrap_end,
+    pack_wrap_target,
     render_ascii_waveform,
 )
 from test_core import (
@@ -78,8 +82,11 @@ async def run_test_all_line_modes_differential(adapter: DutAdapter) -> None:
         cyc = await _spi_write_reg(
             adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16, True, cyc
         )  # LSB-first, autopull
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (prog.wrap_end << 5) | prog.wrap_target, True, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, (1 << 7) | int(mode), False, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end), 2, cyc)
+        cyc = await _spi_write_reg(
+            adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(mode, diff_out=True), 2, cyc
+        )
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xB49A, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
 
@@ -111,8 +118,16 @@ async def run_test_exhaustive_bit_stuffing_usb_and_can(adapter: DutAdapter) -> N
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 1, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 2, True, cyc)  # USB_DP(2), USB_DM(3)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (prog.wrap_end << 5) | prog.wrap_target, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, (1 << 7) | (6 << 3) | LineMode.NRZI, False, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end), 2, cyc)
+    cyc = await _spi_write_reg(
+        adapter,
+        golden,
+        RegAddr.CORE0_PLSE_CFG,
+        pack_plse_cfg(LineMode.NRZI, stuff_n=6, stuff_pol=0, diff_out=True),
+        2,
+        cyc,
+    )
 
     # Stream chunks covering 0x00..0xFF + worst-case all-1s (0xFFFF) across batches
     batches = [
@@ -123,7 +138,14 @@ async def run_test_exhaustive_bit_stuffing_usb_and_can(adapter: DutAdapter) -> N
     ]
     for batch in batches:
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, (1 << 7) | (6 << 3) | LineMode.NRZI, False, cyc)
+        cyc = await _spi_write_reg(
+            adapter,
+            golden,
+            RegAddr.CORE0_PLSE_CFG,
+            pack_plse_cfg(LineMode.NRZI, stuff_n=6, stuff_pol=0, diff_out=True),
+            2,
+            cyc,
+        )
         for w in batch:
             cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, w, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
@@ -145,8 +167,11 @@ async def run_test_exhaustive_bit_stuffing_usb_and_can(adapter: DutAdapter) -> N
     sim_exh.load_assembled(prog, 0)
     sim_exh.write_reg(RegAddr.CORE0_PIN_BASE, 2)
     sim_exh.write_reg(RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16)
-    sim_exh.write_reg(RegAddr.CORE0_EXEC_CTRL, (prog.wrap_end << 5) | prog.wrap_target)
-    sim_exh.write_reg(RegAddr.CORE0_PLSE_LINE, (1 << 7) | (6 << 3) | LineMode.NRZI)
+    sim_exh.write_reg(RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target))
+    sim_exh.write_reg(RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end))
+    sim_exh.write_reg(
+        RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.NRZI, stuff_n=6, stuff_pol=0, diff_out=True)
+    )
     sim_exh.enable_cores(True)
     words_all = [(b1 << 8) | b0 for b0, b1 in zip(range(0, 256, 2), range(1, 256, 2))]
     w_idx = 0
@@ -168,7 +193,14 @@ async def run_test_exhaustive_bit_stuffing_usb_and_can(adapter: DutAdapter) -> N
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 4, True, cyc)  # ETH_TXP(4)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (0 << 12) | (1 << 10) | 16, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, (1 << 6) | (5 << 3) | LineMode.DIRECT, False, cyc)
+    cyc = await _spi_write_reg(
+        adapter,
+        golden,
+        RegAddr.CORE0_PLSE_CFG,
+        pack_plse_cfg(LineMode.DIRECT, stuff_n=5, stuff_pol=1, diff_out=False),
+        2,
+        cyc,
+    )
     for w in (0x0000, 0xFFFF, 0x00FF, 0xF00F):
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, w, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
@@ -207,7 +239,7 @@ async def run_test_crc_1000_payloads_and_rtl_readback(adapter: DutAdapter) -> No
             bits = [rng.randint(0, 1) for _ in range(rng.randint(16, 128))]
             plse.crc_poly = poly
             plse.crc_init = init
-            plse.set_crc_ctrl(((1 if reflect else 0) << 5) | (1 << 4) | (1 << 6) | (width & 0xF))
+            plse.set_crc_ctrl(pack_crc_ctrl(width=width, en=True, reflect=reflect, reset=True))
             for b in bits:
                 plse.step_crc(b)
             hw = plse.crc_reg ^ xor_out
@@ -231,16 +263,19 @@ async def run_test_crc_1000_payloads_and_rtl_readback(adapter: DutAdapter) -> No
         cyc = await _spi_write_reg(
             adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (shift_dir << 12) | (1 << 10) | 16, True, cyc
         )
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (prog.wrap_end << 5) | prog.wrap_target, True, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, 0x00, False, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly, True, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end), 2, cyc)
+        cyc = await _spi_write_reg(
+            adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.DIRECT), 2, cyc
+        )
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly, 4, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init, 4, cyc)
         cyc = await _spi_write_reg(
             adapter,
             golden,
             RegAddr.CORE0_PLSE_CTRL,
-            ((1 if reflect else 0) << 5) | (1 << 4) | (1 << 6) | (width & 0xF),
-            False,
+            pack_crc_ctrl(width=width, en=True, reflect=reflect, reset=True),
+            1,
             cyc,
         )
 
@@ -252,7 +287,7 @@ async def run_test_crc_1000_payloads_and_rtl_readback(adapter: DutAdapter) -> No
             cyc += 1
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x00, False, cyc)
 
-        rtl_crc, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, True, cyc)
+        rtl_crc, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
         bits = [((payload_word >> i) & 1) if shift_dir else ((payload_word >> (15 - i)) & 1) for i in range(16)]
         expected = compute_crc_reference(bits, poly, init, width, reflect=reflect, xor_out=0)
         assert rtl_crc == expected, f"RTL CRC mismatch (width={width}): RTL=0x{rtl_crc:X}, Ref=0x{expected:X}"
@@ -265,15 +300,23 @@ async def run_test_usb_ls_tx_differential(adapter: DutAdapter) -> None:
     cyc = await _reset_both(adapter, golden)
 
     cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 2, True, cyc)  # 8 sys_clks per USB bit
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (prog.wrap_end << 5) | prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)  # 12 sys_clks per USB bit (bubble-free)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (0 << 10) | (2 << 5) | 2, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x21, False, cyc)  # set_count=2, out_count=1
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | 16, True, cyc)  # LSB-first
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, 0xB1, False, cyc)  # DIFF_OUT=1, N=6, NRZI
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, 0x20, False, cyc)  # reflect=1, width=16
+    cyc = await _spi_write_reg(
+        adapter,
+        golden,
+        RegAddr.CORE0_PLSE_CFG,
+        pack_plse_cfg(LineMode.NRZI, stuff_n=6, stuff_pol=0, diff_out=True),
+        2,
+        cyc,
+    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(width=16, reflect=True), 1, cyc)
 
     # Word 0: {PID=0xC3 (DATA0), SYNC=0x80}; Word 1: Payload=0xFFFF (triggers USB bit stuffing!)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xC380, True, cyc)
@@ -281,20 +324,20 @@ async def run_test_usb_ls_tx_differential(adapter: DutAdapter) -> None:
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
 
     dp_trace, dm_trace = [], []
-    for _ in range(520):
+    for _ in range(780):
         _, uio_out, _ = await _step_both(adapter, golden, cyc, ui_in=0b001)
         dp_trace.append((uio_out >> 2) & 1)
         dm_trace.append((uio_out >> 3) & 1)
         cyc += 1
 
-    # Sample USB wire at center of each 8-sys_clk bit cell starting after initial J-idle + PULL
+    # Sample USB wire at center of each 12-sys_clk bit cell starting after initial J-idle + PULL
     bit_cells = []
     # Find first K-state (dp==1, dm==0) indicating start of SYNC
     start_idx = next(i for i, (p, m) in enumerate(zip(dp_trace, dm_trace)) if p == 1 and m == 0)
-    pos = start_idx + 4
+    pos = start_idx + 6
     while pos < len(dp_trace):
         bit_cells.append((dp_trace[pos], dm_trace[pos]))
-        pos += 8
+        pos += 12
 
     # Decode NRZI & unstuff until SE0 (0, 0)
     raw_bits = []
@@ -355,14 +398,22 @@ async def run_test_can_and_eth_tx_differential(adapter: DutAdapter) -> None:
 
     # 1. CAN 2.0B Frame TX
     cyc = await _spi_load_program(adapter, golden, can_prog.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 1, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (can_prog.wrap_end << 5) | can_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(can_prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(can_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 4, True, cyc)  # ETH_TXP(4)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (0 << 12) | 16, True, cyc)  # MSB-first
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, 0x68, False, cyc)  # STUFF_N=5, IDENTICAL, DIRECT
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x4599, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0x0000, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, 0x0F, False, cyc)  # width=15
+    cyc = await _spi_write_reg(
+        adapter,
+        golden,
+        RegAddr.CORE0_PLSE_CFG,
+        pack_plse_cfg(LineMode.DIRECT, stuff_n=5, stuff_pol=1, diff_out=False),
+        2,
+        cyc,
+    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x4599, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0x0000, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(width=15), 1, cyc)
 
     # Word 0 = 0x00A5 (starts with SOF=0 followed by 8 zeros -> tests 0-stuffing!), Word 1 = 0xFF00
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0x00A5, True, cyc)
@@ -371,14 +422,14 @@ async def run_test_can_and_eth_tx_differential(adapter: DutAdapter) -> None:
 
     can_bits = []
     can_raw = []
-    for _ in range(280):
+    for _ in range(840):
         _, uio_out, _ = await _step_both(adapter, golden, cyc, ui_in=0b001)
         can_raw.append((uio_out >> 4) & 1)
         cyc += 1
 
-    # Find SOF falling edge (1 -> 0) and sample every 4 cycles
+    # Find SOF falling edge (1 -> 0) and sample every 12 cycles (DIV_INT=3, 4 ticks/bit)
     sof_idx = next(i for i in range(1, len(can_raw)) if can_raw[i - 1] == 1 and can_raw[i] == 0)
-    can_bits = [can_raw[p] for p in range(sof_idx + 1, min(len(can_raw), sof_idx + 240), 4)]
+    can_bits = [can_raw[p] for p in range(sof_idx + 5, min(len(can_raw), sof_idx + 720), 12)]
     # Verify no >5 identical bits during active stuffed region (first 48 bits cover Word0+Word1+CRC15)
     run = 1
     for i in range(1, 48):
@@ -392,11 +443,19 @@ async def run_test_can_and_eth_tx_differential(adapter: DutAdapter) -> None:
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
     cyc = await _spi_load_program(adapter, golden, eth_prog.to_contiguous_words(), 0, 0, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 4, True, cyc)  # 4 sys_clks/bit (synthetic 4-clk/bit test; 60 MHz uses DIV_INT=6)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (eth_prog.wrap_end << 5) | eth_prog.wrap_target, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(eth_prog.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(eth_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 4, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x21, False, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16, True, cyc)  # LSB-first, autopull
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_LINE, 0x83, False, cyc)  # MANCHESTER_IEEE + DIFF_OUT
+    cyc = await _spi_write_reg(
+        adapter,
+        golden,
+        RegAddr.CORE0_PLSE_CFG,
+        pack_plse_cfg(LineMode.MANCHESTER_IEEE, diff_out=True),
+        2,
+        cyc,
+    )
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xD555, True, cyc)  # Preamble byte + SFD 0xD5
     eth_p, eth_n = [], []
     cyc = await _spi_write_reg(

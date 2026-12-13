@@ -28,11 +28,11 @@ jobs:
       - name: Run Verilator strict lint & formal assertion lint
         run: |
           verilator --lint-only -Wall -Wno-DECLFILENAME -Isrc --top-module tt_um_sandeep271958_uplse \
-            src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
-            src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv
+            src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_fetch.sv src/pe_core.sv \
+            src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv src/sram_bb.v
           verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module tt_um_sandeep271958_uplse \
-            src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
-            src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv formal/assertions.sv
+            src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_fetch.sv src/pe_core.sv \
+            src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv src/sram_bb.v formal/assertions.sv
           verilator --lint-only --no-timing -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-STMTDLY -DFUNCTIONAL -DSIM \
             --top-module RM_IHPSG13_1P_512x32_c2_bm_bist \
             test/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
@@ -95,10 +95,11 @@ jobs:
           tar -xzf oss-cad.tgz
           rm -f oss-cad.tgz
 
-      - name: Run T2.2b ISA v3.1 + Real IHP 512x32 SRAM Fetch Verilator Suite
+      - name: Run T2.2b & T2.3 ISA v3.1 + Real IHP 512x32 SRAM Verilator Suites
         run: |
           export PATH="$PATH:$PWD/oss-cad-suite/bin"
           python3 test/test_t22b_fetch_core.py
+          python3 test/test_t23_top_v31.py
 
       - name: Run Cocotb RTL regression (Verilator SV2012)
         run: |

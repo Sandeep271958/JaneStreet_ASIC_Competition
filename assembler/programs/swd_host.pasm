@@ -1,7 +1,7 @@
 ; ==============================================================================
 ; ARM Serial Wire Debug (SWD) Host with Single-Cycle Turnaround (swd_host.pasm)
 ;
-; Side-Set [17:15]: Bit 17 = SWCLK (Pin A), Bit 16 = unused, Bit 15 = SWDIO OE
+; Side-Set [23:21]: Bit 23 = SWCLK (Pin A), Bit 22 = unused, Bit 21 = SWDIO OE
 ; Timing: 4 cycles per SWCLK period (50% duty).
 ; Pin Config:
 ;   OUT_BASE = SWD_DIO(6), SET_BASE = SWD_DIO(6), IN_BASE = SWD_DIO(6)
