@@ -351,6 +351,11 @@
   - `test_3_randomized_stalls_ena_freeze_and_exec`: **PASS** (`11,500` cycles, `941` `ena==0` freezes, `387` inline `EXEC`s, `0` mismatches).
   - `test_4_isa_v31_opcodes_tags_and_parity`: **PASS** (`ALU`, `TIME` across `0xFFF8 -> 0x0008` 16-bit wrap, `WAIT` edge + `EXT_TRIG`/`PAT_MATCH`, `PUSH chain=1`, `MOV ByteSwap`/`CRC_HI`/`TIMESTAMP`, `SET XBAR_OD_LSB`, `CDR_SYNC`, `INJ_CTRL`, `TRACE_TRIG`, `BRKPT` + `dbg_step`, `TRACE_MARK`, odd-parity error).
   - Baseline regression (`test_golden.py` `13/13 OK`, `verilator_harness.py` `21/21 PASS`, Verilator `-Wall` lint `0` warnings): **ALL PASS**.
+- **CI Sign-Off (`s2/v31-sram-core` `5bb879b`, Run `49114394755`, `docs` `49114394657`):**
+  - `formal-symbiyosys` (`42s`): `pe_formal.sby` (`9/9`) **PASS**, `pe_fetch.sby` `fetch_prove` (**unbounded `mode prove` k-induction `PASS`, `rc=0`**) & `fetch_cover` (`5/5` witnesses `PASS`, `rc=0`).
+  - `cocotb-rtl` (`1m 42s`): `test_t22b_fetch_core.py` (`4/4` real IHP `512×32` SRAM suites) **PASS** + baseline Cocotb regression **PASS**.
+  - `golden-and-verilator` (`55s`): `0`-warning Verilator lint (Ubuntu 24.04 Verilator 5.020) + `test_golden.py` + `verilator_harness.py` (`21/21`) **ALL PASS**.
+  - **Next Milestone:** **`T2.3`** — promote `pe_core_v31` -> `pe_core`, upgrade `pe_crossbar.sv` (`XBAR_OD_MASK`), upgrade `pe_host_spi.sv` to the unified `0x00..0x3F` map (`CMD 10` 4-byte `512×32` loader), and wire all `3 × 512×32` IHP SRAMs into `tt_um_sandeep271958_uplse.v`.
 
 
 
