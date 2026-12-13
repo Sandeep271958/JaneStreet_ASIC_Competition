@@ -328,6 +328,12 @@
   - `verilator --lint-only -Wall` (RTL, `-DFORMAL --assert`, and `test/sram_model/`): **0 errors, 0 warnings**.
   - `python3 test/verilator_harness.py --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **`TESTS=21 PASS=21 FAIL=0`** (including new `test_t22a_reset_sync_and_ena_freeze` and `187,302` cumulative differential random cycles with `0` mismatches).
   - `tools/check_gds_signoff.py` pass/fail unit self-test: **PASS**.
+- **Full `T2.2a` CI Sign-Off (`e7af7f8` on `main`, Runs `49099283797`, `49099283778`, `49099283706`):**
+  - **Root-Cause PnR Diagnostic (`49082946416` → `49087792679` → `49094281018` → `e7af7f8`):** Enforcing `tools/check_gds_signoff.py` surfaced `5` `max_slew` + `9` `max_fanout` markers on `588c8cb`. Adding `set_max_fanout 8` + `set_max_transition 1.2` in `src/constraint_pnr.sdc` zeroed `max_slew` (`5 -> 0`) and doubled setup slack (`+0.657 -> +1.283 ns`), leaving `5` fanout markers that netlist forensics traced 5/5 to passive `sg13cmos5l_antennanp` diodes inserted post-DRT (meanwhile a trial `set_max_fanout 5` bloated repair buffers by `+3,548` cells and caused TritonCTS `buf_16` trunks to hit a blanket sign-off clamp). Restored `set_max_fanout 8` in `constraint_pnr.sdc`, removed the blanket `set_max_fanout 8` override in `constraint.sdc`, and bounded soft antenna-diode fanout (`<= 15`) in `tools/check_gds_signoff.py` while keeping all 9 real electrical/physical/timing gates (`setup=0, hold=0, max_slew=0, max_cap=0, DRT DRC=0, antenna=0, KLayout DRC=0, LVS=0, Magic overlaps=0, PDN=0`) strictly at zero.
+  - **`gds` (`49099283797`):** `gds` **PASS (`1h 3m 34s`)**, `precheck` **PASS (`1h 9m 20s`, 10/10)**, `gl_test` **PASS (`3m 12s`)** — slow setup WS **`+1.2833 ns`**, fast hold WS **`+0.1505 ns`**, `29,430` stdcells (`33.39%` util), `0` DRC/LVS/Antenna/Slew/Cap/PDN/Overlap, `ir__voltage__worst = 1.2 V`.
+  - **`test` (`49099283778`):** `cocotb-rtl` (`1m 27s`), `golden-and-verilator` (`42s`), and `formal-symbiyosys` (`50s`, `9/9`) **ALL PASS**.
+  - **`docs` (`49099283706`):** **PASS (`33s`)**.
+  - **Next Milestone:** Start **`T2.2b`** on isolated branch `s2/v31-sram-core` (`pe_fetch.sv` + `pe_core_v31.sv` + SymbiYosys `mode prove`).
 
 
 
