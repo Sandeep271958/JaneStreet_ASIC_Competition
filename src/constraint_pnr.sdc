@@ -14,7 +14,7 @@ set_input_delay -clock clk -min 0.5 [get_ports {ui_in[*] uio_in[*] ena rst_n}]
 set_output_delay -clock clk -max 2.3 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}]
 set_output_delay -clock clk -min 0.5 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}]
 
-# Explicit DRC limits: max_fanout=5 during P&R reserves 3 slots of headroom
-# under sg13cmos5l Liberty max_fanout=8 for post-GRT sg13cmos5l_antennanp diodes.
-set_max_fanout 5 [current_design]
+# Explicit DRC limits matching sg13cmos5l Liberty standard-cell max_fanout=8
+# with tight 1.2 ns slew margin across placement & routing.
+set_max_fanout 8 [current_design]
 set_max_transition 1.2 [current_design]

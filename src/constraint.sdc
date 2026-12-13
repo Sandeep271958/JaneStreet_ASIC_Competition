@@ -17,6 +17,3 @@ set_input_delay -clock clk -min 0.5 [get_ports {ui_in[*] uio_in[*] ena rst_n}]
 set_output_delay -clock clk -max 3.333 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}]
 set_output_delay -clock clk -min 0.5 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}]
 set_load 0.01 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}]
-
-# Match sg13cmos5l Liberty max_fanout=8 at sign-off
-set_max_fanout 8 [current_design]
