@@ -297,6 +297,19 @@
   - **`precheck` (`6m 1s`):** **10/10 ✅** (`0` violations in `drc_sg13cmos5l.xml`, `0` `TopMetal1`, `45` LEF pins, `66`/`65` `Metal4` `VPWR`/`VGND` stripes `y = 3.56..707.08 µm`).
   - **`gl_test` (`34s`):** **`TESTS=3 PASS=3 FAIL=0 SKIP=0`** against post-layout structural netlist + IHP behavioral SRAM Verilog models.
   - **`test` (`49022295349`) & `docs` (`49022295323`):** **PASS**.
-  - **Next Milestone:** Proceed to **`T2.2`–`T2.5`** (ISA v3.1 core with 2-cycle SRAM fetch + 2-word skid FIFO, `0x00..0x3F` register map, `pasm.py` v3.1, and isolated clean-room `clean_golden.py`).
+  - **Next Milestone:** Proceed to **`T2.2a`**–**`T2.6`**.
+
+---
+
+### [2026-12-13] - Principal Judge & Competitor Audit Course Correction (`3626b5ca`)
+- **Audit Benchmark:** Conducted a full repo-vs-competitor principal hardware judge audit comparing our combined WIP state (`main` v2.0 `65.12 MHz` baseline + `s2/t20-sram-smoke` `3 × 512×32` SRAM chassis) against top public Tiny Tapeout Jane Street entries (`PRISM`, `WilliamZhang20`, `Nuntius`, `MarcosAsh`):
+  - **Current Combined WIP Grade:** **`53–54 / 100`** (clean silicon baseline, but v3.1 architecture is not yet coded on `main`, and v2.0 has TX/RX asymmetry, weak formal/test assertions, and no external input/reset CDC).
+  - **Projected Grade After Updated 36-Day Plan (Dec 13 → Jan 18, 2027):** **`92–94 / 100`** (genuine Top-4 tapeout contender).
+- **Mandatory Technical & Schedule Course Corrections Adopted into `docs/IMPLEMENTATION_PLAN.md` & `docs/ARCHITECTURE.md`:**
+  1. **Split `T2.2` into `T2.2a` + `T2.2b` (Silicon Hygiene First):** Merge `s2/t20-sram-smoke` PDN/SRAM tooling into `main`; add **2-FF external protocol input synchronizers** on `ui_in[7:3]`/`uio_in[7:0]` (bypassed on loopback); add **2-FF reset-release synchronizer (`rst_sync_n`)** replacing blanket `set_false_path -from [get_ports rst_n]`; gate `host_tx_push`/`host_rx_pop`/`imem_wr_en`/`core*_sw_rst` **and every SRAM macro's `.A_MEN(sram_men_q & ena)`** on `ena`; add dedicated near-macro `A_DOUT` capture flops (clearing `T2.0`'s `25` max-slew / `15` max-cap warnings); align `test_sram_smoke.py` clock to `60 MHz` (`16.666 ns`); re-enable strict `0` PDN/overlap/slew/cap CI checks.
+  2. **Two Mid-Build Real-RTL + SRAM Physical Checkpoints:** Eliminated the 26-day physical blind spot by adding **`T2.6` (GDS Checkpoint #1, Dec 21)** and **`T3.5` (GDS Checkpoint #2, Dec 31)**.
+  3. **Earlier Hard Freezes & Scope Cuts:** Pulled **RTL Feature Freeze (`v3.1-rtl-freeze`) to Jan 03** and **PnR/GDS/GLS Freeze (`v3.1-silicon-freeze`) to Jan 11**; **permanently cut** the custom Pyodide browser playground (`web/`) and Metal4 die art; **gated** the 16-tap crossbar TX delay-line shmoo pipe (`150 FFs`) on Dec 29 slack (`>= +2.0 ns`) while keeping lightweight deterministic fault triggers (`invert_1_bit`, `skip_stuff`, `corrupt_crc`) + software `TIME`/`DIV_INT` sweeps; demoted OpenOCD TCP bridge to conditional stretch; protected 5 full days (`Jan 13–17`, Sprint S6) for real RP2350 carrier/Pmod docs, public repo + live `tt-gds-action/viewer` Pages deployment, and a Jane Street-grade write-up.
+  4. **Workspace Doc Synchronization:** Reconciled v2.0-baseline vs. v3.1-target status across `README.md`, `docs/info.md`, `docs/ARCHITECTURE.md`, `docs/IMPLEMENTATION_PLAN.md`, `Artifacts/MASTER_PROJECT_PLAN.md`, `Artifacts/README.md`, and `Artifacts/01_competition_specifications/rules_and_deadlines.md`.
+
 
 

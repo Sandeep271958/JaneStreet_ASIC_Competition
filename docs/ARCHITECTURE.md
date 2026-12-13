@@ -1,5 +1,8 @@
 # Microarchitecture & ISA Specification v3.1 (U-PLSE Protocol Workbench ASIC)
 
+> [!NOTE]
+> **Implementation Status (Dec 13, 2026):** This document is the authoritative **v3.1 target specification** currently being built across Sprints S2–S5 (`docs/IMPLEMENTATION_PLAN.md`). The hardened baseline currently on `main` (`c920d92`, `65.12 MHz`, `10/10` precheck, `20/20` GLS) runs v2.0 RTL (`32×18` DFF IMEM), while the `3 × 512×32` foundry SRAM physical chassis is already GDS/precheck/GLS verified on `s2/t20-sram-smoke` (`277ea24`, Run `49022295334`).
+
 ## 1. System Overview
 
 The **U-PLSE v3.1 Protocol Workbench ASIC** (`tt_um_sandeep271958_uplse`) is a **60 MHz, SRAM-backed, dual-core programmable protocol emulator, causal hardware fault/margin stress-tester, and 60 MHz edge-timestamped logic analyzer** targeting the [Jane Street × Tiny Tapeout Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/).
@@ -23,7 +26,7 @@ U-PLSE v3.1 fuses three compact, orthogonal hardware layers inside the 8×4 die 
    - Retains our single-cycle **3-bit Dynamic OE Side-Set** (zero-bubble open-drain & bidirectional turnaround) while expanding instruction depth 16× (32 → **512 instructions per core**), adding 5-bit inline delays (`0–31`), a compact 16-bit `ALU` (with 1-bit shifts `SHL1`/`SHR1` to avoid barrel-shifter timing bloat), **absolute cycle-deadline scheduling (`TIME`)**, hardware breakpoints (`[24]`), and zero-host **`chain_out` core-to-core FIFO bridging**.
 2. **True Universal Physical-Layer Shaper Engine (U-PLSE v3.1):**
    - Composes a compact **4-state programmable TX/RX Mealy FSM LUT** (`256 FFs` total across both cores, supporting half-bit transitions for NRZ, NRZI, IEEE/Thomas/Diff Manchester, BMC, Miller/MFM, RZ, and MLT-3) orthogonally with our formally verified **hardware Bit-Stuffer/Destuffer (`N = 1..7`, `plse_hold`)** — achieving up to `4 × 8 = 32+` composite states without a 1,400-FF routing bomb.
-   - Integrates **hardware edge-resync RX Clock & Data Recovery (CDR)** with signed divider trim, hardware **CRC-5/8/15/16/32**, generic pattern matching (`PLSE_PAT_MATCH`), and a **causal TX delay-line Fault & Margin Stress Injector** (`0..15` cycle delay giving `-8..+7` jitter in `MARGIN_MODE=1`, plus deterministic bit/stuff/CRC fault injection).
+   - Integrates **hardware edge-resync RX Clock & Data Recovery (CDR)** with signed divider trim, hardware **CRC-5/8/15/16/32** (TX + RX), generic pattern matching (`PLSE_PAT_MATCH`), and a **Deterministic Fault & Margin Stress Injector** (bit-flip, stuff-skip, and CRC-corrupt triggers + software `TIME`/`DIV_INT` sweeps; optional 16-tap causal TX delay pipe gated on Dec 29 timing slack).
 3. **2 KB (`512×32`) 60 MHz Edge-Timestamped Logic Analyzer:**
    - Captures up to **512 RLE-compressed wire transitions** across a 16-pin harness slice at exact **16.67 ns** resolution (up to `16,383` clocks / `273 µs` per RLE run) directly into dedicated foundry SRAM for Host SPI readout and Surfer/`sigrok-cli` inspection.
 
@@ -125,7 +128,7 @@ All three memory blocks use **one identical verified macro footprint**: `RM_IHPS
 - **I/O Pin Clearance Verification (`tt_block_8x4_pgvdd.def`):** Audited all `43/43` signal pins (`clk`, `ena`, `rst_n`, `ui_in[7:0]`, `uio_in[7:0]`, `uio_out[7:0]`, `uio_oe[7:0]`, `uo_out[7:0]`): all reside along the **north edge (`y = 710.14 µm`)** within **`x = 29.61..191.19 µm`**. Placing `u_sram_imem0` at `x = 14.60 µm` would sit under those `Metal4` pins and block `44/104` SRAM power columns in `odb_stripes.py`'s `clear()` check; placing all three macros cleanly to the right at `x = [228.16, 722.72, 1217.28]` yields **`36.97 µm` clear of every I/O pin (`0/104` blocked SRAM columns)** and **`77.92 µm` inter-macro routing corridors**, while retaining LibreLane's `10 µm` `FP_MACRO_HORIZONTAL/VERTICAL_HALO` and the LEF's `Metal1..Metal4` macro obstructions.
 - **44.96 µm Grid Phase & 11.24 µm Column Alignment:** `228.16 = 3.36 + 5×44.96`, `722.72 = 3.36 + 16×44.96`, `1217.28 = 3.36 + 27×44.96` (`44.96 = 4 × 11.24 µm`), aligning every macro `VDD!`/`VDDARRAY!`/`VSS!` column within `0.005 µm` of the tile `PDN_VPITCH = 44.96`, `PDN_VWIDTH = 2.1`, `PDN_VSPACING = 3.52`, `PDN_VOFFSET = 6.15`, `PDN_MULTILAYER = false` grid via `Project.ExtendPowerStripes`.
 - **Open Routing & Standard-Cell Budget:** Total macro area = `0.2392 mm²` (`19.8%` of core), leaving **`0.969 mm²` (`80.2%`)** completely open—including an unobstructed **`511.74 µm` tall** standard-cell/routing region spanning `y = 195.12 → 706.86 µm` above all three macros and `> 200 µm` wide vertical corridors between them.
-- **Mandatory Tie-Offs:** `A_DLY = 1'b1`, all `A_BIST_*` ports tied to `1'b0` / `'0`.
+- **Mandatory Tie-Offs & `ena` Safety:** `A_DLY = 1'b1`, all `A_BIST_*` ports tied to `1'b0` / `'0`, and every macro's memory-enable is gated by chip enable (`.A_MEN(sram_men_q & ena)`) so dropping `ena` while control flops freeze cannot repeat a stale write pulse.
 
 ### 3.2 Registered SRAM Boundary & 2-Cycle Fetch + 2-Word Skid FIFO
 
@@ -136,8 +139,8 @@ Verified slow-corner (`1.08V, 125°C`) `.lib` characteristics for `RM_IHPSG13_1P
 
 Because **2 sequential instructions can be in flight simultaneously** (`A_DOUT` delivering `PC+1` while `sram_addr_q` already holds `PC+2`), a 1-word skid register would drop `PC+2` on a stall. Each core therefore uses a **2-word prefetch skid FIFO** (`2 × 32b = 64 FFs/core`) with strict registered SRAM isolation:
 
-1. **Registered Inputs:** `sram_addr_q[8:0]`, `sram_ren_q`, `sram_wen_q`, `sram_men_q`, and `sram_wdata_q[31:0]` drive SRAM pins directly from flip-flops.
-2. **Registered Output + 2-Word Skid FIFO (`skid_fifo[0:1]`, `skid_occ[1:0]`):** `A_DOUT[31:0]` fans out through a **single near-macro buffer cell** (enforced via OpenROAD constraint so macro pin load stays `< 0.015 pF << 0.064 pF`) into `ir_q[31:0]` (on active retire/refill) or `skid_fifo[0:1]` (when `ir_q` stalls due to `div_cnt > 0`, `delay_cnt > 0`, `WAIT`, `TIME`, `PUSH`/`PULL`, `plse_hold`, or `BRKPT`).
+1. **Registered Inputs & `ena` Gating:** `sram_addr_q[8:0]`, `sram_ren_q`, `sram_wen_q`, `sram_men_q`, and `sram_wdata_q[31:0]` drive SRAM pins directly from flip-flops (with `.A_MEN(sram_men_q & ena)` preventing unintended accesses when deselected).
+2. **Dedicated Near-Macro `A_DOUT` Capture + 2-Word Skid FIFO (`skid_fifo[0:1]`, `skid_occ[1:0]`):** `A_DOUT[31:0]` drives dedicated near-macro registered capture flops (fanout `1` at the SRAM pin face so output load stays `< 0.015 pF << 0.064 pF`, eliminating the `25` max-slew / `15` max-cap warnings observed on the unbuffered `T2.0` wrapper) feeding `ir_q[31:0]` (on active retire/refill) or `skid_fifo[0:1]` (when `ir_q` stalls due to `div_cnt > 0`, `delay_cnt > 0`, `WAIT`, `TIME`, `PUSH`/`PULL`, `plse_hold`, or `BRKPT`).
 3. **2-Stage In-Flight Credit Invariant (True 60 MIPS, Zero Dropped Words):**
    There are strictly **2** in-flight SRAM read stages between issue and capture:
    - `sram_ren_q`: `sram_addr_q` sits at SRAM `A_ADDR` during the current cycle; SRAM samples it on the upcoming `posedge`.
@@ -266,13 +269,12 @@ Instead of burning 1,408 flip-flops on a 16-state LUT, U-PLSE v3.1 uses **4-stat
 - **CRC-5/8/15/16/32:** `PLSE_CRC_CTRL[2:0]` enum (`000=CRC-5, 001=CRC-8, 010=CRC-15, 011=CRC-16, 100=CRC-32`) with programmable 32-bit poly/seed, reflection, and RX check mode.
 - **`PLSE_PAT_MATCH`:** `(pin_in_filt[7:0] & mask) == (val & mask)` replaces hardcoded USB `SE0_DETECT`.
 
-### 5.5 Causal Fault, Edge-Jitter & Margin-Stress Injector (`FAULT_CFG`)
+### 5.5 Deterministic Fault & Margin-Stress Injector (`FAULT_CFG`)
 
-To uphold causality without hurting normal protocol latency or bloating crossbar width:
-- A programmable **causal TX delay pipeline (`0..15` `sys_clk` stages)** delays **only the 5 active core output signals** (`tx_p`, `tx_n`, `ss_pin_a`, `ss_pin_b`, `ss_oe` = `75 FFs/core`, `150 FFs` total) coherently in lockstep—keeping bidirectional tristate turnaround phase-locked without buffering all 24 crossbar pins.
-- **`MARGIN_MODE = 0` (Default):** TX delay = `0` cycles (`0` latency overhead on I2C/SPI/USB turnarounds).
-- **`MARGIN_MODE = 1` (Margin Shmoo Mode):** Baseline center delay = `8` cycles (`133.3 ns`), and `FAULT_CFG.tx_delay_val[3:0] ∈ [0..15]` shifts the output edge by **`delay - 8 ∈ [-8..+7]` cycles (`16.67 ns` step)** on `bit_idx` match or `FAULT_ARM` tag!
-- **`fault_mode[1:0]`:** `00=none, 01=invert_1_bit, 10=skip_1_stuff_bit, 11=corrupt_crc`.
+To keep 60 MHz pad-boundary timing clean without hurting normal protocol latency:
+- **Core Deterministic Fault Triggers (`fault_mode[1:0]`):** `00=none, 01=invert_1_bit, 10=skip_1_stuff_bit, 11=corrupt_crc`, armed by `bit_idx` match or the `FAULT_ARM` tag (`[25]`).
+- **Software-Timed Edge/Margin Sweeps (Always Available):** `TIME` absolute deadlines and `DIV_INT` / `DIV_FRAC` stepping provide deterministic sub-bit phase stress with zero crossbar mux overhead.
+- **Optional 16-Tap Causal TX Delay Pipe (Dec 29 Timing-Gated):** A programmable `0..15` `sys_clk` delay pipeline over the 5 active core outputs (`tx_p`, `tx_n`, `ss_pin_a`, `ss_pin_b`, `ss_oe` = `75 FFs/core`, `150 FFs` total; `MARGIN_MODE=0` adds `0` cycles, `MARGIN_MODE=1` centers at `8` cycles for `delay - 8 ∈ [-8..+7]` cycles / `16.67 ns` step) is included **only if** Sprint S3 closes `>= +2.0 ns` slow-corner setup slack at the Dec 29 gate; otherwise `tx_delay_val` / `margin_mode` read back `0` and edge shmoos run via `TIME`/`DIV_INT`.
 
 ---
 
@@ -293,14 +295,15 @@ Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,
 
 ## 7. Crossbar, Zero-Host Bridge, Host SPI CDC & Unified Register Map
 
-### 7.1 Generic Crossbar (`pe_crossbar.sv`)
+### 7.1 Generic Crossbar & External Input CDC (`pe_crossbar.sv`)
+- **Mandatory 2-FF External Input Synchronizers:** All asynchronous external protocol inputs (`ui_in[7:3]` and `uio_in[7:0]`) pass through dedicated 2-FF metastability synchronizers (`*_sync[1:0]`) in the `60 MHz` `clk` domain before entering `pe_plse`, `pe_core`, or `pe_trace` (bypassed only when internal `LOOPBACK_01`/`LOOPBACK_10` routes synchronous core outputs internally).
 - Glitch-free FF-registered `uo_out[7:2]`, `uio_out[7:0]`, `uio_oe[7:0]` (with `uo_out[0]` `HOST_MISO` driven directly by `pe_host_spi.miso_out_q` without a second register stage, saving `16.67 ns` on reads).
 - **`XBAR_OD_MASK[7:0]`:** Per-pin open-drain control across `uio[7:0]` (replaces hardcoded `OD_I2C`/`OD_CAN`).
 - **`LOOPBACK_01`, `LOOPBACK_10`, `IRQ_LP`, `BYPASS_PADS`:** Zero-cable internal self-test routing.
 - **Zero-Host `chain_out` Bridge (`SYS_CTRL[5:4]`):** Core `PUSH (dir=0, chain=1)` writes directly to the peer core's `TX_FIFO` (whose write port muxes between Host SPI and peer `PUSH`), while `PULL` always pops the core's own `TX_FIFO`—keeping every FIFO strictly single-writer/single-reader.
 
-### 7.2 Host SPI Slave & 2-FF CDC (`pe_host_spi.sv`)
-- **2-FF Synchronizers & Single-Register MISO:** `ui_in[0]` (`CS_N`), `ui_in[1]` (`SCLK`), and `ui_in[2]` (`MOSI`) pass through dedicated 2-FF synchronizers (`*_sync[1:0]`) before rising/falling `SCLK` edge detection in the `60 MHz` `clk` domain. `HOST_MISO` (`uo_out[0]`) outputs straight from `miso_out_q` (no secondary crossbar flop).
+### 7.2 Host SPI Slave, 2-FF CDC & `ena` Gating (`pe_host_spi.sv`)
+- **2-FF Synchronizers & Single-Register MISO:** `ui_in[0]` (`CS_N`), `ui_in[1]` (`SCLK`), and `ui_in[2]` (`MOSI`) pass through dedicated 2-FF synchronizers (`*_sync[1:0]`) before rising/falling `SCLK` edge detection in the `60 MHz` `clk` domain. `HOST_MISO` (`uo_out[0]`) outputs straight from `miso_out_q` (no secondary crossbar flop). All combinational side-effect strobes (`host_tx_push`, `host_rx_pop`, `imem_wr_en`, `core*_sw_rst`) are strictly gated by `ena` so deselection freezes state cleanly.
 - **Real-Silicon Max Host SPI Clock ($\le 5.0\text{ MHz} = f_{\text{clk}} / 12$):** At `5.0 MHz` (`100 ns` half-period), worst-case Mode 0 `SCLK↓ → MISO_valid` (`~5–10 ns` TT input pad+mux + `33.3–50.0 ns` 2-FF sync/detect/latch + `~5–10 ns` TT output pad+mux ≈ `~70 ns`) clears the `SCLK↑` capture edge with `~30 ns` margin (full `512×32` IMEM load = `3.28 ms`).
 - **Single Unified SPI Packet Format (`CMD[7:6] | ADDR[5:0]`):**
   - `CMD 00`: Read Register (1, 2, or 4 bytes little-endian)
@@ -365,15 +368,16 @@ Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,
 2. **Macro Boundary Conditioning:**
    - All SRAM inputs are FF-registered (`A_ADDR` transition `< 0.595 ns`, fast-corner `hold_rising` up to `0.64 ns` protected by `PL_RESIZER_HOLD_SLACK_MARGIN = 0.20`, `GRT_RESIZER_HOLD_SLACK_MARGIN = 0.30`).
    - All `A_DOUT` pins feed a single buffered capture FF (`<= 0.02 pF << 0.064 pF` `.lib` limit).
-3. **PDN & DRC Flow:**
-   - Uses `Project.ExtendPowerStripes` (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`) with `EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER: true`, `FP_MACRO_HORIZONTAL_HALO: 2.0`, and explicit macro `ROUTING_OBSTRUCTIONS` checks.
-   - Sets `RUN_MAGIC_DRC: 0` (matching `TinyTapeout/ttihp-cmos5l-sram-example`, while auditing `Magic` vs `KLayout DRC` in `T2.0` so standard-cell DRC bugs are never masked before `precheck`), and validates with **KLayout DRC** (`precheck`), **Netgen LVS**, and **`OpenROAD.IRDropReport`** (`100%` `VPWR`/`VGND` connectivity across all 3 macros).
+3. **PDN & DRC Flow (`SramClassic` + `trim_sram_lef.py`):**
+   - Uses custom flow `SramClassic` (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `trim_sram_lef.py`, `src/pdn_cfg.tcl`) with `Project.ExtendPowerStripes` (`EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER: true`), explicit `Metal2`/`Metal3`/`Metal4` `ROUTING_OBSTRUCTIONS` over all 3 macros, and `_netgen.json` backslash-escape normalization (`\VDD!`, `\VSS!`, `\VDDARRAY!`).
+   - `trim_sram_lef.py` trims **only** the phantom `Metal4 OBS` band (`y = 39.085..45.205 µm`) across the `VDD!`/`VDDARRAY!` gap in OpenROAD's temporary LEF view so OpenROAD `26Q4` `IRDropReport` does not misclassify full-height `Metal4` stripes as shorts—leaving all LEF `PIN` sections and the foundry SRAM GDS completely untouched (verified in `T2.0` Run `49022295334`: `0.02%` IR drop, `0` KLayout DRC, Netgen LVS match, `10/10` precheck).
+   - Sets `RUN_MAGIC_DRC: false` (avoiding known Magic false positives inside foundry SRAM macros), while enforcing **strict zero** PDN violations, Magic illegal overlaps, KLayout DRC (`precheck`), Netgen LVS, Antenna, MaxSlew, and MaxCap violations in CI (`ERROR_ON_PDN_VIOLATIONS` / `ERROR_ON_ILLEGAL_OVERLAPS` kept fatal).
 4. **Timing Closure Targets at 60.0 MHz (`16.667 ns`):**
    - Slow corner (`nom_slow_1p08V_125C`): Setup WNS `>= +1.50 ns`.
    - Fast corner (`nom_fast_1p32V_m40C`): Hold WNS `>= +0.25 ns`.
    - Slew / Cap: `0` `MaxSlewViolations`, `0` `MaxCapViolations`.
-5. **Reset & Power-Down Hygiene:**
-   - ASIC flip-flops do not initialize to `0` on power-on; every register, FSM state, CDC synchronizer, and FIFO pointer resets via synchronous `!rst_n`. Deselecting the tile slot powers off the chip; RP2350 reloads IMEM/LUTs on select.
+5. **Reset & Power-Down Hygiene (`rst_sync_n`):**
+   - ASIC flip-flops do not initialize to `0` on power-on; `rst_n` passes through a dedicated **2-FF async-assert / sync-release reset synchronizer (`rst_sync_n`)** so `set_false_path` is scoped strictly to the synchronizer input while synchronous reset deassertion is fully timed across the 60 MHz clock tree (eliminating reset-release skew across cores and SRAM control logic). Deselecting the tile slot powers off the chip; RP2350 reloads IMEM/LUTs on select.
 
 ### 8.1 Numerical Parameter Justification & Efficiency Trade-Off Matrix
 
@@ -385,7 +389,7 @@ Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,
 | **Prefetch Skid Depth** | **2 words** (`64 FFs/core`) | Matches exact 2-stage SRAM pipeline (`sram_ren_q` + `sram_rd_s1_q`), guaranteeing zero dropped words during stalls and steady `60 MIPS` sequential/wrap throughput. |
 | **TX/RX Mealy FSMs** | **4 states** (`256 FFs` total) | Orthogonal composition with HW `N=1..7` bit-stuffer covers NRZ, NRZI, Manchester, Diff-Manch, BMC, Miller, RZ, and MLT-3 while saving `82%` FFs/mux area vs 16-state (`1,408 FFs`). |
 | **Core TX/RX FIFOs** | **4 words × 16b** (`256 FFs`) | Sufficient buffering when paired with autonomous `chain_out` bridging and 5 MHz SPI streaming, avoiding `512`-FF bloat. |
-| **Causal TX Delay Pipe** | **0..15 clks** (`150 FFs` total) | Delays only 5 active core signals (`tx_p, tx_n, ss_pin_a/b, ss_oe`), giving causal `-8..+7` (`16.67 ns` step) shmoo sweeps in `MARGIN_MODE=1` with `0` latency in normal mode. |
+| **Fault / Margin Injector** | **3 HW Triggers + SW Sweeps** *(16-tap pipe gated)* | Core bit-flip / stuff-skip / CRC-corrupt triggers + software `TIME`/`DIV_INT` sweeps cost almost zero area; optional `150`-FF causal TX delay pipe (`0..15` clks) is gated on Dec 29 slack (`>= +2.0 ns`). |
 | **RLE Trace LA** | **512 × 32b** (`16` pins, `14b` delta) | Matches `TRACE_TRIG_MASK[15:0]` 1-to-1 and captures 512 wire edges with up to `16,383` clocks (`273 µs`) per run at `16.67 ns` resolution. |
 | **STA Sign-Off Margins** | Setup `>=+1.50 ns`, Hold `>=+0.25 ns` | Protects first-silicon `ihp-sg13cmos5l` PVT spread and covers SRAM fast-corner `hold_rising` (`0.34–0.64 ns`) cleanly. |
 
@@ -393,10 +397,10 @@ Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,
 
 ## 9. Multi-Layer Clean-Room Verification & RP2350 Bring-Up
 
-1. **Clean-Room Cross-Agent Golden Model (`test/clean_golden.py`):** Authored independently from `docs/ARCHITECTURE.md` without inspecting `src/` RTL, then co-simulated against RTL across 100k+ cycles to eliminate shared-author blind spots.
-2. **Independent Third-Party Oracles (`sigrok-cli` & OpenOCD):** Automated CI decoding of RTL and **Gate-Level Netlist (`GATES=yes`)** VCDs via `sigrok-cli`, plus stock **OpenOCD** (`adapter driver remote_bitbang` over TCP-to-Cocotb bridge) interop for JTAG/SWD.
-3. **Unbounded Formal Proofs (`SymbiYosys` `mode prove` + `cover` + Negative Controls):** k-induction proofs of FIFO safety, U-PLSE stuffer/hold invariants, 2-stage Fetch + 2-word Skid FIFO credit invariant (`skid_occ + sram_ren + sram_rd_s1 <= 2`), `XBAR_OD_MASK`/`BYPASS_PADS` safety, and Trace arbitration bounds—paired with 4 planted-fault negative controls proving assertions actively fail when broken.
+1. **Clean-Room Cross-Agent Golden Model (`test/clean_golden.py`):** Authored independently from `docs/ARCHITECTURE.md` without inspecting `src/` RTL, then co-simulated against RTL across 100k+ cycles (plus uninitialized `X` SRAM and Tiny Tapeout deselection power-down reload scenarios) to eliminate shared-author blind spots.
+2. **Independent Third-Party Oracles (`sigrok-cli` on RTL & Functional GLS):** Automated CI decoding of RTL and post-layout **functional Gate-Level Netlist (`GATES=yes -DFUNCTIONAL`, with static timing closed separately via multi-corner post-RCX OpenROAD STA)** VCDs via `sigrok-cli` across true 60 MHz protocol dividers. *(Stock OpenOCD `remote_bitbang` TCP-to-Cocotb interop is a conditional stretch if core S4 exits pass ahead of schedule by Jan 6.)*
+3. **Unbounded Formal Proofs (`SymbiYosys` `mode prove` + `cover` + Negative Controls):** k-induction proofs of FIFO safety, U-PLSE stuffer/hold invariants, 2-stage Fetch + 2-word Skid FIFO credit invariant (`skid_occ + sram_ren + sram_rd_s1 <= 2`), SPI CDC/`ena` safety, `XBAR_OD_MASK`/`BYPASS_PADS` safety, and Trace arbitration bounds—paired with 4 planted-fault negative controls proving assertions actively fail when broken.
 4. **Formal Line-Code Verification (`tools/linecode_verify.py`):** Proves TX→RX invertibility, synthesizes RX FSM tables, and bounds CDR clock-drift tolerance.
 5. **RTL Mutation Testing (`test/mutate.py`) & Empirical AI Bug Ledger (`docs/AI_VERIFICATION_LOG.md`):** Verifies `>= 95%` mutant kill rate across 30+ injected single-line RTL faults and logs every real bug caught across `clean_golden.py`, `sigrok-cli`, `k-induction`, mutation testing, GLS, and STA.
-6. **Pre-Committed Blind `drand` Post-Freeze Trial:** Commits an untested protocol list before RTL freeze, freezes RTL, selects 3 unseen protocols via public `drand`, and passes GLS + `sigrok-cli` with firmware/LUT updates only.
-7. **RP2350 Host Harness (`pico/`) & Browser Playground (`web/`):** C SDK + MicroPython host tooling tuned for the **60 MHz RP2350** carrier (`<= 5.0 MHz` SPI), Trace LA `.vcd` exporter, automated shmoo plotter, and zero-install GitHub Pages playground.
+6. **Pre-Committed Blind `drand` Post-Freeze Trial:** Commits an untested protocol list before RTL freeze (`Jan 03`), freezes silicon (`Jan 11`), selects 3 unseen protocols via public `drand`, and passes frozen GLS + `sigrok-cli` with firmware/LUT updates only.
+7. **RP2350 Carrier Bring-Up Kit (`pico/`), Pmod Hardware Docs & Live GDS Viewer:** C SDK + MicroPython host tooling separating onboard Tiny Tapeout RP2350 carrier vs. standalone Pico wiring (`<= 5.0 MHz` SPI with `CS_N` CDC setup delay and power-down reload), concrete Pmod schematics/BOM (`docs/PMOD_HARDWARE.md`), Trace LA `.vcd` exporter, and live GitHub Pages **`tt-gds-action/viewer`** deployment. *(Custom Pyodide browser playground and Metal4 die art were cut Dec 13 to protect silicon closure and verification quality.)*

@@ -9,9 +9,15 @@ An open-source, cycle-accurate, general-purpose **Protocol Emulator ASIC** (`tt_
 
 Implemented in **IHP's 130nm CMOS5L (`ihp-sg13cmos5l`)** process on the Tiny Tapeout platform (**8×4 tiles confirmed final** for March 2027, targeting **60.0 MHz** matched to the RP2350 carrier `120 MHz / 2`). Built using the official [TinyTapeout/ttihp-verilog-template](https://github.com/TinyTapeout/ttihp-verilog-template) (`main` branch).
 
+> [!IMPORTANT]
+> **Current Branch vs. Active Target Architecture (Dec 13, 2026):**
+> - **`main` (Hardened v2.0 Silicon Baseline — `c920d92`):** 18-bit Dual Micro-Engine (`32×18` DFF IMEM) + 7-mode U-PLSE — **100% CI green** (`65.12 MHz` slow corner, `10/10` precheck, `20/20` GLS, `20/20` RTL, `9/9` SBY).
+> - **`s2/t20-sram-smoke` (Verified `3 × 512×32` SRAM Physical Chassis — `277ea24`):** All three `RM_IHPSG13_1P_512x32_c2_bm_bist` macros hardened cleanly (`49022295334`: `0.02%` IR drop, `0` KLayout DRC, Netgen LVS match, `10/10` precheck, `3/3` GLS).
+> - **Active Target Specification (`docs/ARCHITECTURE.md` v3.1 & `docs/IMPLEMENTATION_PLAN.md`):** Upgrading `main` across Sprints S2–S5 to `3 × 512×32` SRAM (`24-bit` ISA v3.1 + 2 KB RLE Logic Analyzer), 4-state loadable TX/RX FSM LUTs, RX CDR/destuffer/CRC-32, generic `XBAR_OD_MASK`/`PLSE_PAT_MATCH`, clean-room golden model, `sigrok-cli` GLS oracle, unbounded `mode prove` + negative controls, `>= 95%` mutation testing, and blind `drand` trial.
+
 ---
 
-## 🚀 Key Highlights & Architectural Novelty
+## 🚀 Key Highlights & Architectural Novelty (`main` v2.0 Silicon Baseline)
 
 ### 1. Dual Synchronous Micro-Engines (18-Bit ISA v2.0)
 - **Deterministic Single-Cycle Execution:** Every instruction executes in 1 clock cycle plus an optional inline delay ($0–15$ cycles), eliminating jitter and branch bubbles.
@@ -31,8 +37,10 @@ The central innovation of this architecture is the **U-PLSE** — a runtime-reco
 ### 3. Verification, Physical Design Status & AI Disclosure
 - **Differential Co-Simulation:** Synthesizable RTL tested cycle-by-cycle against a bit-exact Python golden reference model (`test/sim_golden.py`) across Verilator and Cocotb in CI.
 - **Terminal ASCII Waveforms:** Self-documenting timing expect-tests printed directly in CI logs adhering to Jane Street's published testing methodology.
-- **Bounded Formal Verification (`formal/pe_formal.sby`):** SymbiYosys + Bitwuzla (`bmc` + `cover`) running in GitHub Actions CI across FIFO, U-PLSE, core, crossbar, and top-level SVA monitors (unbounded `mode prove` k-induction planned in Sprint S3).
-- **Physical Design & Timing Closure Status:** Sprint S1 baseline (`c920d92`, runs `48544934574` / `48544934424` / `48544934522`) is **100% CI green** (`test` `20/20` + SBY `9/9`, `docs`, `gds`, `precheck` `10/10`, `gl_test` `20/20`): **`65.12 MHz`** post-RCX slow corner (`nom_slow_1p08V_125C`: `+1.3103 ns` setup, `nom_fast_1p32V_m40C`: `+0.1047 ns` hold, `0` setup/hold/slew/cap/KLayout-DRC/Netgen-LVS/Antenna/IR-drop violations, `27,513` cells / `30.98%` util, `0.03%` worst IR drop). Now entering **Sprint S2 (`T2.0`)** to integrate `3 × RM_IHPSG13_1P_512x32` IHP SRAM macros ([docs/TIMING_CLOSURE.md](docs/TIMING_CLOSURE.md), [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)).
+- **Bounded Formal Verification (`formal/pe_formal.sby`):** SymbiYosys + Bitwuzla (`bmc` + `cover`) running in GitHub Actions CI across FIFO, U-PLSE, core, crossbar, and top-level SVA monitors (unbounded `mode prove` k-induction + 4 planted-bug negative controls scheduled in Sprint S2 `T2.2b` / Sprint S4 `T4.2`).
+- **Physical Design & Timing Closure Status:**
+  - **Sprint S1 Baseline (`main` `c920d92`, runs `48544934574` / `48544934424` / `48544934522`):** **100% CI green** (`test` `20/20` + SBY `9/9`, `docs`, `gds`, `precheck` `10/10`, `gl_test` `20/20`) — **`65.12 MHz`** post-RCX slow corner (`nom_slow_1p08V_125C`: `+1.3103 ns` setup, `nom_fast_1p32V_m40C`: `+0.1047 ns` hold, `0` setup/hold/slew/cap/KLayout-DRC/Netgen-LVS/Antenna/IR-drop violations, `27,513` cells / `30.98%` util, `0.03%` worst IR drop).
+  - **Sprint S2 `T2.0`/`T2.1` (`s2/t20-sram-smoke` `277ea24`, runs `49022295334` / `49022295349` / `49022295323`):** **DONE** — `3 × RM_IHPSG13_1P_512x32_c2_bm_bist` physical chassis + IHP behavioral models passed `gds` (`45m26s`, `0.02%` IR drop, `0` KLayout DRC, Netgen LVS match), `precheck` (`10/10`), and `gl_test` (`3/3`). Now entering **`T2.2a`/`T2.2b`** to merge the SRAM chassis and build ISA v3.1 ([docs/TIMING_CLOSURE.md](docs/TIMING_CLOSURE.md), [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)).
 - **AI Usage Disclosure:** AI coding and verification assistants were used for RTL exploration, testbench expansion, and LibreLane log forensics; all architectural and physical claims are audited directly against executed CI artifacts, Verilator/Cocotb differential co-simulation, SymbiYosys formal runs, and OpenROAD/KLayout reports ([docs/JOURNAL.md](docs/JOURNAL.md), [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)).
 
 ---
@@ -59,7 +67,7 @@ The central innovation of this architecture is the **U-PLSE** — a runtime-reco
 ├── README.md               # Project overview, architecture highlights, and quickstart
 ├── info.yaml               # Tiny Tapeout project configuration (8x4 tiles, pinout)
 ├── docs/                   # Authoritative technical documentation
-│   ├── ARCHITECTURE.md     # Microarchitecture specification (18-bit ISA v2.0, U-PLSE)
+│   ├── ARCHITECTURE.md     # Target microarchitecture specification (v3.1 SRAM Protocol Workbench)
 │   ├── IMPLEMENTATION_PLAN.md # Milestone-gated 6-phase execution roadmap
 │   ├── JOURNAL.md          # Engineering progress log and design decision tracking
 │   └── TIMING_CLOSURE.md   # Physical design diagnostics, constraints, and STA targets

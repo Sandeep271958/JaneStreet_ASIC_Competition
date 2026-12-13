@@ -7,6 +7,7 @@ Tiny Tapeout Datasheet & Jane Street ASIC Competition Submission Write-Up
 - **Top Module:** `tt_um_sandeep271958_uplse`
 - **Target Technology:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`), Tiny Tapeout 8×4 Tiles
 - **Nominal System Clock:** **60.0 MHz** (`16.667 ns`, matched to RP2350 demo board `120 MHz / 2`)
+- **Current `main` RTL Baseline:** v2.0 hardened silicon baseline (`c920d92`, `65.12 MHz`, `10/10` precheck, `20/20` GLS); v3.1 `3 × 512×32` SRAM upgrade (`docs/ARCHITECTURE.md`) has completed its `T2.0`/`T2.1` physical chassis (`s2/t20-sram-smoke`, `49022295334`) and is rolling out across Sprints S2–S5
 - **License:** Apache 2.0
 
 ---
@@ -141,12 +142,12 @@ Verification is architected as a **three-layer closed-loop stack** comparing RTL
 2. **Constrained-Random & Differential Co-Simulation (`Verilator 5.051` + `Cocotb` + `sim_golden.py`):**
    - Every testbench drives identical pin stimuli (`rst_n`, `ena`, `ui_in[7:0]`, `uio_in[7:0]`) into both the compiled RTL DUT (`Verilator` native C++ / `Cocotb`) and `ProtocolEmulatorGolden`, verifying **bit-exact, cycle-exact output equality** on `uo_out[7:0]`, `uio_out[7:0]`, and `uio_oe[7:0]` at **every single clock cycle**.
    - Across **20 differential & protocol suites**, the suite executes **40,350+ constrained-random & multi-protocol cycles** (including randomized Host SPI transactions, randomized fractional baud rates, exhaustive 256-byte USB/CAN stuffing tests, 1,000-payload CRC sweeps, runtime firmware reprogramming, framing-error & ACK-stretch fault injection, and `--x-initial unique` state fuzzing) with **0 mismatches** — achieving **90.7% line coverage (`342/377`)** and **93.8% branch coverage (`364/388`)**.
-   - Post-layout Gate-Level Simulation (`GATES=yes SIM=icarus`) replays the same Cocotb protocol suite directly against the synthesized/routed IHP CMOS5L netlist (`gl_test`).
+   - Post-layout **functional Gate-Level Simulation** (`GATES=yes SIM=icarus`, `-DFUNCTIONAL` IHP standard-cell Verilog models; multi-corner static timing is closed separately via post-RCX OpenROAD STA) replays the 20-test Cocotb suite directly against the synthesized/routed IHP CMOS5L netlist (`gl_test`: `20/20` PASS on `c920d92`, with `test_randomized_10k_cycles` capped at `300` cycles in `GATES=yes` vs. `11,000` cycles in RTL to fit CI walltime).
 
 3. **AI-Assisted Verification & Root-Cause Closure:**
    - **Differential Divergence Triage:** Automated trace minimization isolated subtle cycle-boundary corner cases between Python golden semantics and Verilog evaluation — notably resolving shared `IRQ_FLAGS` Host W1C vs. dual-core `IRQ SET` priority in `tt_um_sandeep271958_uplse.v` and eliminating a Yosys dynamic loop-index latch inference (`comb_execute.k`) in `pe_core.sv`.
    - **Formal & Toolchain Synthesis Closure:** Converted SV2012 `bind ... (.*)` blocks into Yosys-native `` `ifdef FORMAL `` instances and refactored monolithic `depth 40` Z3 queries into compositional `bitwuzla` unit + SoC proofs so SymbiYosys completes in CI without solver timeout.
-   - **Physical STA Feedback Loop:** Analyzed Post-CTS/Post-GRT OpenROAD logs to diagnose a `5,122`-buffer Post-CTS hold-margin over-insertion (`46.4%` util / Metal3 overflow), tuned `src/config.json` density (`48%`) and slow-corner setup repair margins (`1.8 ns`), and eliminated congestion detours.
+   - **Physical STA Feedback Loop:** Analyzed Post-CTS/Post-GRT OpenROAD logs to resolve early hold-buffer over-insertion and mux congestion, closing the `c920d92` v2.0 baseline at **`65.12 MHz`** slow corner (`+1.3103 ns` setup, `+0.1047 ns` fast hold, `27,513` stdcells, `30.98%` util, `0.03%` worst IR drop, `0` KLayout DRC/LVS/Antenna/MaxSlew/MaxCap, `10/10` precheck) and proving the `T2.0`/`T2.1` `3 × 512×32` SRAM chassis (`49022295334`: `0.02%` IR drop, `0` KLayout DRC, Netgen LVS match, `10/10` precheck, `3/3` GLS).
 
 ---
 
