@@ -10,10 +10,13 @@ set_clock_transition 0.15 [get_clocks clk]
 # rst_n fans out ONLY to rst_sync_pipe[1:0] async RESET_B pins; synchronous
 # reset release via rst_sync_n (rst_sync_pipe[1]/Q) is fully timed at 60 MHz.
 set_false_path -from [get_ports rst_n]
-set_input_delay -clock clk -max 3.333 [get_ports {ui_in[*] uio_in[*] ena}]
-set_input_delay -clock clk -min 0.5 [get_ports {ui_in[*] uio_in[*] ena}]
+set_input_delay -clock clk -max 3.333 [get_ports {ui_in[*] uio_in[*] ena rst_n}]
+set_input_delay -clock clk -min 0.5 [get_ports {ui_in[*] uio_in[*] ena rst_n}]
 
 # Registered glitch-free crossbar & Host MISO pad outputs
 set_output_delay -clock clk -max 3.333 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}]
 set_output_delay -clock clk -min 0.5 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}]
 set_load 0.01 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}]
+
+# Match sg13cmos5l Liberty max_fanout=8 at sign-off
+set_max_fanout 8 [current_design]
