@@ -120,4 +120,17 @@
   - **`precheck` (`10/10` ✅):** `KLayout pin label`, `KLayout SG13CMOS5L DRC` (`68m 29s`, `0` violations in `drc_sg13cmos5l.xml`), `zero_area`, `Checks` (zero `TopMetal1`), `Pin check` (`43` IO + `Metal4` PG), `Boundary`, `Layer`, `Cell name`, `Analog pin`, `Verilog syntax`.
   - **`gl_test` (`TESTS=20 PASS=20 FAIL=0 SKIP=0`):** Executed `4.53 ms` (`~272k` cycles) across the structural post-layout netlist in `166.77s` with Icarus Verilog 13.0.
 
+### 6.5 Run `49022295334` (`s2/t20-sram-smoke` `277ea24`, Dec 13) — 3× `512×32` Foundry SRAM Chassis Signoff (`T2.0` / `T2.1`)
+
+- **Physical De-Risking Verdict:** **100% PASS** across all 3 `RM_IHPSG13_1P_512x32_c2_bm_bist` macros (`x = [228.16, 722.72, 1217.28], y = 3.78, FS`) on the `8×4` `ihp-sg13cmos5l` die:
+  - **`gds` (`45m 26s`, `150960919798`):** **`SramClassic`** (`trim_sram_lef.py` stripping the phantom `Metal4 OBS` band across `VDD!`/`VDDARRAY!` column gaps `y = 39.085..45.205 µm`) + `Project.ExtendPowerStripes` + `_netgen.json` backslash-escape fix (`\VDD!`, `\VSS!`, `\VDDARRAY!`).
+    - **`OpenROAD.IRDropReport`:** `[INFO PSM-0040] All shapes on net VPWR / VGND are connected`, worst IR drop **`0.02%`** (`2.17e-04 V` `VPWR`, `2.16e-04 V` `VGND`).
+    - **`KLayout.DRC`:** **`0` violations** (~7 min runtime on native `ihp-sg13cmos5l` runset).
+    - **`Netgen.LVS`:** **`Circuits match uniquely.`** (`0` LVS errors).
+    - **Routing / Overlaps / Antenna / Power:** `0` DRT DRC errors, `0` Magic illegal overlaps, `0` antenna violations (`25` diodes), `0` critical disconnected pins, `0` max-fanout violations, `1.31 mW` total power.
+    - **Post-RCX STA:** `nom_slow_1p08V_125C` setup WS **`+8.8389 ns`** (`0` setup viols), `nom_fast_1p32V_m40C` hold WS **`+0.2307 ns`** (`0` hold viols). *(Non-blocking note for `T2.2`: `25` max-slew and `15` max-cap warnings remain on the dummy wrapper's shared `A_BM`/unbuffered `A_DOUT` nets; `T2.2` will isolate per-macro `A_DOUT` capture flops adjacent to each SRAM pin face to bring both to `0`.)*
+  - **`precheck` (`6m 1s`, `150960888823`):** **10/10 ✅** (`0` `<item>` entries in `drc_sg13cmos5l.xml`; `0` `TopMetal1` shapes; `45` LEF pins; `VPWR` `66` / `VGND` `65` `Metal4` stripes `min_w = 2.1 µm`, `y = 3.56..707.08 µm`).
+  - **`gl_test` (`34s`, `150960888572`):** **`TESTS=3 PASS=3 FAIL=0 SKIP=0`** (`test_reset_and_io_hygiene`, `test_three_banks_byte_mask_and_address_bits`, `test_random_sram_stress_and_ena_gate`) on the post-layout structural gate netlist with IHP behavioral SRAM Verilog models.
+  - **`test` (`49022295349`) & `docs` (`49022295323`):** **PASS** (`formal-symbiyosys` 8/8, `cocotb-rtl` 3/3, `golden-and-verilator` 13/13 + `95`-word 3-bank Verilator smoke).
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
