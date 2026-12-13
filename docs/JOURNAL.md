@@ -284,3 +284,19 @@
   - `gl_test` (`3m 50s`): **`TESTS=20 PASS=20 FAIL=0 SKIP=0`** on structural gate netlist (`166.77s` sim walltime).
 - **Sprint S2 (`T2.0`) Prerequisite Audit Completed:** Verified all `43/43` DEF pins in `tt_block_8x4_pgvdd.def` sit on north edge (`x = 29.76..191.04 µm`, `y = 710.14 µm`), so shifting the 3 `RM_IHPSG13_1P_512x32_c2_bm_bist` macros to **`x = [228.16, 722.72, 1217.28], y = 3.78, FS`** drops pin-blocked SRAM power columns from `44/104` to **`0/104`** while maintaining `0.005 µm` PDN grid alignment.
 
+---
+
+### [2026-12-13] - Sprint S2 Physical De-Risking (`T2.0` & `T2.1`) 100% Green on 3× `512×32` Foundry SRAM Chassis
+- **Initial `T2.0` Diagnostic (`s2/t20-sram-smoke` `c3e5510`, Run `48585547283`):**
+  - Reached Step 57 (`OpenROAD.IRDropReport`) in `10m 31s` (`ExtendPowerStripes` `0/104` blocked columns, `Checker.TrDRC` clear, `126.22 MHz` slow-corner `Fmax`), then hit `[PSM-0043]` / `[PSM-0069]` on `VPWR` because OpenROAD `26Q4` (`LibreLane 3.1.0rc1`) flags full-height `Metal4` power stripes crossing the phantom `Metal4 OBS` band (`y = 39.085..45.205 µm`) between `VDD!` and `VDDARRAY!` in `RM_IHPSG13_1P_512x32_c2_bm_bist.lef`. Also spotted `74` max-slew (`0.5952 ns` SRAM pin limit) and `18` max-cap (`0.0640 pF` `A_DOUT` limit) violations in `56-openroad-stapostpnr/nom_slow_1p08V_125C/checks.rpt`.
+- **Fixes Applied (`277ea24` on `s2/t20-sram-smoke`):**
+  - Added `trim_sram_lef.py` and registered `SramClassic` + `_netgen.json` backslash-escape wrapper (`\VDD!`, `\VSS!`, `\VDDARRAY!`) in `librelane_plugin_sram_pdn.py` (Apache-2.0, Ken Pettit / `ihp-um-janestreet-prism`).
+  - Added `ROUTING_OBSTRUCTIONS` (`Metal2`/`Metal3`/`Metal4` below `y = 192.5` over all 3 macros), `MAX_TRANSITION_CONSTRAINT: 0.55`, `MAX_FANOUT_CONSTRAINT: 8`, `DESIGN_REPAIR_MAX_SLEW/CAP_PCT: 25`, `GRT_DESIGN_REPAIR_MAX_SLEW/CAP_PCT: 35`, and post-GRT repair/resizer timing.
+- **Full Green `T2.0` & `T2.1` Sign-Off (`49022295334`, `49022295349`, `49022295323`):**
+  - **`gds` (`45m 26s`):** `OpenROAD.IRDropReport` **`100%` `VPWR`/`VGND` connected (`0.02%` worst drop)**, **`0` KLayout DRC**, **`Netgen.LVS` `Circuits match uniquely`**, **`0` Magic illegal overlaps**, **`0` DRT DRC / Antenna / MaxFanout / Setup / Hold violations** (`+8.8389 ns` slow setup WS, `+0.2307 ns` fast hold WS; `max_slew` cut `74 -> 25` and `max_cap` `18 -> 15` on the unbuffered dummy `A_DOUT` wrapper).
+  - **`precheck` (`6m 1s`):** **10/10 ✅** (`0` violations in `drc_sg13cmos5l.xml`, `0` `TopMetal1`, `45` LEF pins, `66`/`65` `Metal4` `VPWR`/`VGND` stripes `y = 3.56..707.08 µm`).
+  - **`gl_test` (`34s`):** **`TESTS=3 PASS=3 FAIL=0 SKIP=0`** against post-layout structural netlist + IHP behavioral SRAM Verilog models.
+  - **`test` (`49022295349`) & `docs` (`49022295323`):** **PASS**.
+  - **Next Milestone:** Proceed to **`T2.2`–`T2.5`** (ISA v3.1 core with 2-cycle SRAM fetch + 2-word skid FIFO, `0x00..0x3F` register map, `pasm.py` v3.1, and isolated clean-room `clean_golden.py`).
+
+
