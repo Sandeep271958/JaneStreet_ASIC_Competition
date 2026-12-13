@@ -275,7 +275,7 @@ module pe_host_spi (
                 next_miso_bit = sys_status[7];
             end
 
-            if (rising_sclk && bit_cnt == 3'd7) begin
+            if (ena && rising_sclk && bit_cnt == 3'd7) begin
                 if (!header_done) begin
                     if (mosi_next_byte[7:6] == 2'b00) begin
                         if (mosi_next_byte[5:0] == REG_CORE0_RX_FIFO && !c0_rx_empty) begin
@@ -329,7 +329,7 @@ module pe_host_spi (
 
         next_miso_shift = tmp_miso;
 
-        if (reg_wr_commit) begin
+        if (ena && reg_wr_commit) begin
             if (reg_wr_addr == REG_CORE0_TX_FIFO) begin
                 c0_tx_push  = 1'b1;
                 c0_tx_wdata = reg_wr_data;
@@ -472,7 +472,7 @@ module pe_host_spi (
             end
 
             // Register write execution
-            if (reg_wr_commit) begin
+            if (ena && reg_wr_commit) begin
                 case (reg_wr_addr)
                     REG_SYS_CTRL: begin
                         core0_en     <= reg_wr_data[0];

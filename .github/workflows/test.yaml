@@ -33,6 +33,10 @@ jobs:
           verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module tt_um_sandeep271958_uplse \
             src/tt_um_sandeep271958_uplse.v src/pe_fifo.sv src/pe_shifter.sv src/pe_core.sv \
             src/pe_plse.sv src/pe_crossbar.sv src/pe_host_spi.sv formal/assertions.sv
+          verilator --lint-only --no-timing -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-STMTDLY -DFUNCTIONAL -DSIM \
+            --top-module RM_IHPSG13_1P_512x32_c2_bm_bist \
+            test/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
+            test/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
 
       - name: Run Native Verilator differential protocol suite
         run: |

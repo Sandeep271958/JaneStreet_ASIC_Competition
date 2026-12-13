@@ -49,9 +49,29 @@ module pe_crossbar (
     output logic [7:0] uio_oe
 );
 
-    wire [23:0] ext_bus = {ui_in, uo_out, uio_in};
+    // 2-FF metastability synchronizers on asynchronous external pad inputs
+    // (ui_in[7:0] and uio_in[7:0]). Synchronous internal loopback (LOOPBACK_01 /
+    // LOOPBACK_10) bypasses these external synchronizers directly via c0/c1_eff_val.
+    (* keep *) logic [7:0] ui_in_sync0_q,  ui_in_sync1_q;
+    (* keep *) logic [7:0] uio_in_sync0_q, uio_in_sync1_q;
 
-    // Internal self-test loopback routing
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            ui_in_sync0_q  <= 8'h00;
+            ui_in_sync1_q  <= 8'h00;
+            uio_in_sync0_q <= 8'h00;
+            uio_in_sync1_q <= 8'h00;
+        end else if (ena) begin
+            ui_in_sync0_q  <= ui_in;
+            ui_in_sync1_q  <= ui_in_sync0_q;
+            uio_in_sync0_q <= uio_in;
+            uio_in_sync1_q <= uio_in_sync0_q;
+        end
+    end
+
+    wire [23:0] ext_bus = {ui_in_sync1_q, uo_out, uio_in_sync1_q};
+
+    // Internal self-test loopback routing (bypasses external 2-FF sync on peer-driven pins)
     assign c1_pin_in_raw = xbar_ctrl[0] ? ((ext_bus & ~c0_eff_mask) | (c0_eff_val & c0_eff_mask)) : ext_bus;
     assign c0_pin_in_raw = xbar_ctrl[1] ? ((ext_bus & ~c1_eff_mask) | (c1_eff_val & c1_eff_mask)) : ext_bus;
 

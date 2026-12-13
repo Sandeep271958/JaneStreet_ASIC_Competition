@@ -17,6 +17,21 @@ module tt_um_sandeep271958_uplse (
 );
 
     // -----------------------------------------------------------------------
+    // 2-FF Async-Assert / Sync-Release Reset Synchronizer (T2.2a)
+    // -----------------------------------------------------------------------
+    // Asserts immediately when !rst_n (even without clk); releases synchronously
+    // on posedge clk so reset deassertion is fully timed across the 60 MHz tree.
+    (* keep *) logic [1:0] rst_sync_pipe;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rst_sync_pipe <= 2'b00;
+        end else begin
+            rst_sync_pipe <= {rst_sync_pipe[0], 1'b1};
+        end
+    end
+    wire rst_sync_n = rst_sync_pipe[1];
+
+    // -----------------------------------------------------------------------
     // Inter-Core IRQ Flags & Synchronization
     // -----------------------------------------------------------------------
     logic [7:0] irq_flags;
@@ -29,7 +44,7 @@ module tt_um_sandeep271958_uplse (
     wire [7:0] next_irq_flags = next_core_irq_flags & ~irq_host_clr_mask;
 
     always_ff @(posedge clk) begin
-        if (!rst_n) begin
+        if (!rst_sync_n) begin
             irq_flags <= 8'h00;
         end else if (ena) begin
             irq_flags <= next_irq_flags;
@@ -76,7 +91,7 @@ module tt_um_sandeep271958_uplse (
 
     pe_host_spi u_host_spi (
         .clk                     (clk),
-        .rst_n                   (rst_n),
+        .rst_n                   (rst_sync_n),
         .ena                     (ena),
         .spi_cs_n                (ui_in[0]),
         .spi_sclk                (ui_in[1]),
@@ -179,7 +194,7 @@ module tt_um_sandeep271958_uplse (
         .DEFAULT_IN_BASE  (5'd0)
     ) u_core0 (
         .clk                    (clk),
-        .rst_n                  (rst_n),
+        .rst_n                  (rst_sync_n),
         .ena                    (ena),
         .core_en                (core0_en),
         .sw_rst                 (core0_sw_rst),
@@ -231,7 +246,7 @@ module tt_um_sandeep271958_uplse (
 
     pe_plse u_plse0 (
         .clk                (clk),
-        .rst_n              (rst_n),
+        .rst_n              (rst_sync_n),
         .ena                (ena),
         .core_en            (core0_en),
         .sw_rst             (core0_sw_rst),
@@ -280,7 +295,7 @@ module tt_um_sandeep271958_uplse (
         .DEFAULT_IN_BASE  (5'd7)
     ) u_core1 (
         .clk                    (clk),
-        .rst_n                  (rst_n),
+        .rst_n                  (rst_sync_n),
         .ena                    (ena),
         .core_en                (core1_en),
         .sw_rst                 (core1_sw_rst),
@@ -332,7 +347,7 @@ module tt_um_sandeep271958_uplse (
 
     pe_plse u_plse1 (
         .clk                (clk),
-        .rst_n              (rst_n),
+        .rst_n              (rst_sync_n),
         .ena                (ena),
         .core_en            (core1_en),
         .sw_rst             (core1_sw_rst),
@@ -381,7 +396,7 @@ module tt_um_sandeep271958_uplse (
     // -----------------------------------------------------------------------
     pe_crossbar u_crossbar (
         .clk              (clk),
-        .rst_n            (rst_n),
+        .rst_n            (rst_sync_n),
         .ena              (ena),
         .xbar_ctrl        (xbar_ctrl),
         .irq_flags        (next_core_irq_flags),
@@ -415,6 +430,7 @@ module tt_um_sandeep271958_uplse (
     pe_top_formal u_formal_top (
         .clk               (clk),
         .rst_n             (rst_n),
+        .rst_sync_n        (rst_sync_n),
         .ena               (ena),
         .irq_flags         (irq_flags),
         .c0_irq_set        (c0_irq_set),

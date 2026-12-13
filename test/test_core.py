@@ -111,9 +111,20 @@ async def _step_both(
 
 
 async def _reset_both(adapter: DutAdapter, golden: ProtocolEmulatorGolden, cycles: int = 5) -> int:
+    # Drive one pre-check reset cycle so async-assert rst_sync_pipe clears
+    # deterministically under Verilator --x-initial unique and 4-state GLS.
+    adapter.rst_n = 0
+    adapter.ena = 1
+    adapter.ui_in = 0x01
+    adapter.uio_in = 0
+    await adapter.step()
+    golden.step(ui_in=0x01, uio_in=0, rst_n=0, ena=1)
     for c in range(cycles):
-        await _step_both(adapter, golden, cycle=c, rst_n=0, ena=1)
-    return cycles
+        await _step_both(adapter, golden, cycle=c, ui_in=0x01, rst_n=0, ena=1)
+    # Two synchronized reset-release cycles (rst_sync_pipe: 00 -> 01 -> 11)
+    for r in range(2):
+        await _step_both(adapter, golden, cycle=cycles + r, ui_in=0x01, rst_n=1, ena=1)
+    return cycles + 2
 
 
 async def _spi_transfer_both(
@@ -493,8 +504,108 @@ async def run_test_randomized_10k_cycles(adapter: DutAdapter) -> None:
         print(f"  [Round {round_idx + 1}/{rounds}] Verified {cyc} cumulative differential cycles with 0 mismatches.")
 
 
+async def run_test_t22a_reset_sync_and_ena_freeze(adapter: DutAdapter) -> None:
+    """T2.2a silicon hygiene: 2-FF reset-release sync, ena==0 SPI freeze, & 2-FF external input sync."""
+    golden = ProtocolEmulatorGolden()
+    cyc = await _reset_both(adapter, golden)
+
+    # 1. Verify 2-FF external input synchronizer latency on ui_in[4] (pin 20)
+    # Core 0 waits for external pin 20 == 1, then drives uo_out[2] (pin 10) high.
+    prog_ext = pasm.assemble("""
+    .origin 0
+        WAIT 1 GPIO 20
+        SET  PINS, 1
+    hold:
+        JMP  hold
+    """)
+    cyc = await _spi_load_program(adapter, golden, prog_ext.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (10 << 5) | 10, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
+
+    # Settle idle low
+    for _ in range(3):
+        uo, _, _ = await _step_both(adapter, golden, cyc, ui_in=0b001)
+        assert ((uo >> 2) & 1) == 0
+        cyc += 1
+
+    # Assert external ui_in[4]=1; must take 2 sync cycles before core sees it + drives pin
+    uo0, _, _ = await _step_both(adapter, golden, cyc, ui_in=0b001 | (1 << 4))
+    cyc += 1
+    assert ((uo0 >> 2) & 1) == 0, "External input bypassed 2-FF sync on cycle 0!"
+    uo1, _, _ = await _step_both(adapter, golden, cyc, ui_in=0b001 | (1 << 4))
+    cyc += 1
+    assert ((uo1 >> 2) & 1) == 0, "External input bypassed 2-FF sync on cycle 1!"
+    uo2, _, _ = await _step_both(adapter, golden, cyc, ui_in=0b001 | (1 << 4))
+    cyc += 1
+    assert ((uo2 >> 2) & 1) == 0, "WAIT should observe sync1=1 on cycle 2 and advance to SET!"
+    uo3, _, _ = await _step_both(adapter, golden, cyc, ui_in=0b001 | (1 << 4))
+    cyc += 1
+    assert ((uo3 >> 2) & 1) == 1, "Expected uo_out[2]=1 after 2-FF sync + WAIT + SET!"
+
+    # 2. Verify ena==0 freezes chip cleanly even right on a SPI commit edge (TX FIFO push & sw_rst)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)  # sw_rst core 0
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xCAFE, True, cyc)
+
+    # Begin a SPI write to SYS_CTRL=0x04 (sw_rst) and drop ena=0 mid-transfer, holding ena=0
+    # across the rising SCLK edge while toggling external pins wildly!
+    tx_bytes = [(0b01 << 6) | RegAddr.SYS_CTRL, 0x04]
+    for _ in range(6):
+        await _step_both(adapter, golden, cyc, ui_in=0b000, ena=1)
+        cyc += 1
+    for b_idx, b in enumerate(tx_bytes):
+        for bit_idx in range(7, -1, -1):
+            mosi = (b >> bit_idx) & 1
+            for _ in range(6):
+                await _step_both(adapter, golden, cyc, ui_in=(mosi << 2), ena=1)
+                cyc += 1
+            # On final bit of payload byte (commit edge!), freeze with ena=0 for 8 cycles
+            if b_idx == 1 and bit_idx == 0:
+                for freeze_i in range(8):
+                    await _step_both(
+                        adapter,
+                        golden,
+                        cyc,
+                        ui_in=(mosi << 2) | 0b010 | ((freeze_i & 1) << 4),
+                        uio_in=0xA5 if (freeze_i & 1) else 0x5A,
+                        ena=0,
+                    )
+                    cyc += 1
+                # Confirm TX FIFO is still non-empty (sw_rst did NOT fire while ena==0!)
+                assert len(golden.cores[0].tx_fifo) == 1
+            for _ in range(6):
+                await _step_both(adapter, golden, cyc, ui_in=(mosi << 2) | 0b010, ena=1)
+                cyc += 1
+    for _ in range(6):
+        await _step_both(adapter, golden, cyc, ui_in=0b001, ena=1)
+        cyc += 1
+
+    # After resuming ena=1, the deferred sw_rst completed cleanly -> TX FIFO is now empty
+    status, cyc = await _spi_read_reg(adapter, golden, RegAddr.SYS_STATUS, False, cyc)
+    assert ((status >> 3) & 1) == 1, f"Expected c0_tx_empty=1 after resumed sw_rst, status=0x{status:02X}"
+
+    # 3. Verify async-assert / 2-FF sync-release reset timing (rst_n 1 -> 0 -> 1)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 0x1234, True, cyc)
+    # Assert rst_n=0 for 2 cycles
+    for _ in range(2):
+        await _step_both(adapter, golden, cyc, ui_in=0x01, rst_n=0, ena=1)
+        cyc += 1
+    # Release rst_n=1 while trying to drive SPI CS_N=0 during the 2 sync-release cycles:
+    # both RTL and Golden must stay cleanly in reset for 2 cycles, then run on cycle 3.
+    for _ in range(2):
+        uo_r, uio_o_r, uio_oe_r = await _step_both(adapter, golden, cyc, ui_in=0x00, rst_n=1, ena=1)
+        assert uo_r == 0 and uio_o_r == 0 and uio_oe_r == 0
+        cyc += 1
+    # Return CS_N idle high and verify CORE0_DIV_INT was reset to default 1
+    for _ in range(6):
+        await _step_both(adapter, golden, cyc, ui_in=0x01, rst_n=1, ena=1)
+        cyc += 1
+    div_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_DIV_INT, True, cyc)
+    assert div_rb == 1, f"Expected CORE0_DIV_INT reset default 1, got {div_rb}"
+
+
 NATIVE_VERILATOR_TESTS = [
     ("test_host_spi_and_registers", run_test_host_spi_and_registers),
+    ("test_t22a_reset_sync_and_ena_freeze", run_test_t22a_reset_sync_and_ena_freeze),
     ("test_uart_tx_differential", run_test_uart_tx_differential),
     ("test_spi_and_i2c_differential", run_test_spi_and_i2c_differential),
     ("test_dual_core_loopback_and_irq", run_test_dual_core_loopback_and_irq),
@@ -516,6 +627,10 @@ if HAS_COCOTB:
     @cocotb.test()
     async def test_host_spi_and_registers(dut) -> None:
         await run_test_host_spi_and_registers(await start_cocotb_dut(dut))
+
+    @cocotb.test()
+    async def test_t22a_reset_sync_and_ena_freeze(dut) -> None:
+        await run_test_t22a_reset_sync_and_ena_freeze(await start_cocotb_dut(dut))
 
     @cocotb.test()
     async def test_uart_tx_differential(dut) -> None:

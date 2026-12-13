@@ -24,6 +24,9 @@ jobs:
         with:
           pdk: ihp-sg13cmos5l
 
+      - name: Strict GDS Sign-Off Metrics Gate (0 DRC/LVS/PDN/Overlap/Slew/Cap)
+        run: python3 tools/check_gds_signoff.py runs/wokwi/final/metrics.json
+
   precheck:
     needs: gds
     runs-on: ubuntu-26.04

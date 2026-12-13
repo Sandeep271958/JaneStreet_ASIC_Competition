@@ -228,7 +228,10 @@ endmodule
 
 module pe_top_formal (
     input wire       clk,
+    /* verilator lint_off SYNCASYNCNET */
     input wire       rst_n,
+    /* verilator lint_on SYNCASYNCNET */
+    input wire       rst_sync_n,
     input wire       ena,
     input wire [7:0] irq_flags,
     input wire [7:0] c0_irq_set,
@@ -244,17 +247,25 @@ module pe_top_formal (
         end
         past_valid <= 1'b1;
 
+        // Async-assert reset synchronizer must hold rst_sync_n low whenever !rst_n
+        if (!rst_n) begin
+            assert (!rst_sync_n);
+        end
+
         if (past_valid) begin
-            // Hardware reset clears all shared inter-core IRQ flags
-            if ($past(!rst_n)) begin
+            // Synchronized hardware reset clears all shared inter-core IRQ flags
+            if ($past(!rst_sync_n)) begin
                 assert (irq_flags == 8'h00);
+            end else if ($past(!ena)) begin
+                // Deselecting chip (ena==0) freezes IRQ flags cleanly
+                assert (irq_flags == $past(irq_flags));
             end else if ($past(ena && (irq_host_clr_mask == 8'hFF) && (c0_irq_set == 8'h00) && (c1_irq_set == 8'h00))) begin
                 // Host W1C clears sticky IRQ flags cleanly on the committed edge
                 assert (irq_flags == 8'h00);
             end
         end
 
-        cover (irq_flags == 8'h00 && past_valid);
+        cover (rst_sync_n && past_valid);
     end
 endmodule
 

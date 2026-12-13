@@ -41,6 +41,8 @@
   "RUN_MAGIC_DRC": false,
   "RUN_KLAYOUT_DRC": true,
   "RUN_KLAYOUT_XOR": false,
+  "ERROR_ON_PDN_VIOLATIONS": true,
+  "ERROR_ON_ILLEGAL_OVERLAPS": true,
 
   "FP_SIZING": "absolute",
   "TOP_MARGIN_MULT": 1,

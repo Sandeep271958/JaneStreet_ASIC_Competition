@@ -421,8 +421,10 @@ class TestProofProgramsAndExpectWaveforms(unittest.TestCase):
 
     def test_spi_master_proof_program(self) -> None:
         prog = pasm.assemble_file(PROGRAMS_DIR / "spi_master.pasm")
-        sim = ProtocolEmulatorGolden(clock_mhz=48.0)
+        sim = ProtocolEmulatorGolden(clock_mhz=60.0)
         sim.load_assembled(prog, core_id=0)
+        # DIV_INT=2 (7.5 Mbps @ 60 MHz, 4 clks/half-bit) cleanly clears external 2-FF MISO sync
+        sim.write_reg(RegAddr.CORE0_DIV_INT, 2)
         # OUT=SPI_MOSI(11), IN=EXT_IN0(20), SS_A=AUX_OUT0(12=SCLK), SS_B=AUX_OUT1(13=CS_N)
         sim.write_reg(RegAddr.CORE0_PIN_BASE, (20 << 10) | (11 << 5) | 11)
         sim.write_reg(RegAddr.CORE0_PIN_SIDE, (PIN_UNMAPPED << 10) | (13 << 5) | 12)
@@ -439,7 +441,7 @@ class TestProofProgramsAndExpectWaveforms(unittest.TestCase):
         mosi_captured = 0
         sclk_trace, csn_trace, mosi_trace, miso_trace = [], [], [], []
 
-        for _ in range(44):
+        for _ in range(84):
             ui = (miso_val << 4)  # EXT_IN0 = ui_in[4]
             sim.step(ui_in=ui)
             sclk = sim.get_pin("AUX_OUT0")

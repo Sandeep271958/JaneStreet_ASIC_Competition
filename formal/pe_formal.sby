@@ -51,6 +51,7 @@ top_bmc: read -formal -DFORMAL pe_plse.sv
 top_bmc: read -formal -DFORMAL pe_crossbar.sv
 top_bmc: read -formal -DFORMAL pe_host_spi.sv
 top_bmc: prep -top tt_um_sandeep271958_uplse
+top_bmc: async2sync
 
 fifo_bmc: read -formal -DFORMAL pe_fifo.sv
 fifo_bmc: prep -top pe_fifo

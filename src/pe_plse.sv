@@ -589,9 +589,11 @@ module pe_plse (
         end
     end
 
+    wire sw_rst_eff = ena && sw_rst;
+
     integer fi;
     always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst) begin
+        if (!rst_n || sw_rst_eff) begin
             crc_en_reg       <= 1'b0;
             crc_val_out      <= cfg_crc_init & crc_mask_w;
             nrzi_state       <= 1'b0;
@@ -658,26 +660,6 @@ module pe_plse (
                     filt_reg_high[fi]  <= next_filt_high[fi];
                 end
             end
-        end else begin
-            // Preserve synchronous SPI pulse sensitivity even while ena=0 and retire any pending mul
-            mul_pending_q  <= 1'b0;
-            bit_total_clks <= eff_total_clks;
-            if (line_ctrl_wr_pulse) begin
-                nrzi_state     <= 1'b0;
-                dm_state       <= 1'b0;
-                stuff_cnt      <= 3'd0;
-                last_bit       <= 1'b0;
-                last_bit_ticks <= 5'd1;
-                ticks_since_tx <= 5'd0;
-                seen_first_bit <= 1'b0;
-                just_stuffed   <= 1'b0;
-            end
-            if (crc_ctrl_wr_pulse) begin
-                crc_en_reg <= cfg_crc_ctrl[4];
-            end
-            if (crc_reset_pulse) begin
-                crc_val_out <= cfg_crc_init & crc_mask_w;
-            end
         end
     end
 
@@ -689,7 +671,7 @@ module pe_plse (
         .rst_n              (rst_n),
         .ena                (ena),
         .core_en            (core_en),
-        .sw_rst             (sw_rst),
+        .sw_rst             (sw_rst_eff),
         .cfg_line_ctrl      (cfg_line_ctrl),
         .line_ctrl_wr_pulse (line_ctrl_wr_pulse),
         .core_clk_en        (core_clk_en),

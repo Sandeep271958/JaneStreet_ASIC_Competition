@@ -311,5 +311,24 @@
   3. **Earlier Hard Freezes & Scope Cuts:** Pulled **RTL Feature Freeze (`v3.1-rtl-freeze`) to Jan 03** and **PnR/GDS/GLS Freeze (`v3.1-silicon-freeze`) to Jan 11**; **permanently cut** the custom Pyodide browser playground (`web/`) and Metal4 die art; **gated** the 16-tap crossbar TX delay-line shmoo pipe (`150 FFs`) on Dec 29 slack (`>= +2.0 ns`) while keeping lightweight deterministic fault triggers (`invert_1_bit`, `skip_stuff`, `corrupt_crc`) + software `TIME`/`DIV_INT` sweeps; demoted OpenOCD TCP bridge to conditional stretch; protected 5 full days (`Jan 13–17`, Sprint S6) for real RP2350 carrier/Pmod docs, public repo + live `tt-gds-action/viewer` Pages deployment, and a Jane Street-grade write-up.
   4. **Workspace Doc Synchronization:** Reconciled v2.0-baseline vs. v3.1-target status across `README.md`, `docs/info.md`, `docs/ARCHITECTURE.md`, `docs/IMPLEMENTATION_PLAN.md`, `Artifacts/MASTER_PROJECT_PLAN.md`, `Artifacts/README.md`, and `Artifacts/01_competition_specifications/rules_and_deadlines.md`.
 
+---
+
+### [2026-12-13] - Sprint S2 `T2.2a` Complete: SRAM Chassis Merged + Real-Silicon CDC / Reset / `ena` Hygiene & Strict CI Gate
+- **SRAM PDN & Behavioral Model Tooling Merged onto `main`:** Checked out `librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `trim_sram_lef.py`, `src/pdn_cfg.tcl`, `src/sram_bb.v` (with `.A_MEN(sram_men_q & ena)` integration contract), `test/sram_model/*`, `test/test_sram_smoke.py` (fixed clock `20 ns -> 16.666 ns` / 60 MHz), and `test/run_sram_smoke_verilator.py` onto `main` without disturbing the hardened baseline RTL.
+- **Real-Silicon Hygiene Implemented:**
+  1. **2-FF Async-Assert / Sync-Release Reset Synchronizer (`rst_sync_pipe` -> `rst_sync_n`)** in `src/tt_um_sandeep271958_uplse.v` so `set_false_path -from [get_ports rst_n]` scopes exclusively to the 2 synchronizer FFs' async `RESET_B` pins while synchronous reset release is fully timed across the 60 MHz clock tree (added `async2sync` to `formal/pe_formal.sby` `top_bmc` and reset-sync SVA in `formal/assertions.sv`).
+  2. **2-FF External Protocol Input Synchronizers** (`ui_in_sync0/1_q`, `uio_in_sync0/1_q`) in `src/pe_crossbar.sv`, cleanly bypassed only by internal synchronous loopback (`LOOPBACK_01`/`LOOPBACK_10`).
+  3. **Strict `ena == 0` Gating (Producer + Consumer Defense-in-Depth):** Gated combinational SPI commit strobes (`c0/1_imem_wr_en`, `c0/1_tx_push`, `c0/1_rx_pop`, `core0/1_sw_rst`, `irq_host_clr_mask`) on `ena` in `src/pe_host_spi.sv`, gated `imem_wr_en`/`sw_rst`/`host_tx_push`/`host_rx_pop` on `ena` in `src/pe_core.sv`, and removed `ena == 0` state mutations in `src/pe_plse.sv`.
+  4. **Strict GDS Sign-Off Gate (`tools/check_gds_signoff.py` + `src/config.json` + `.github/workflows/gds.yaml`):** Re-enabled `ERROR_ON_PDN_VIOLATIONS: true` and `ERROR_ON_ILLEGAL_OVERLAPS: true` and added an automated CI step failing on any non-zero setup, hold, max-slew, max-cap, max-fanout, DRT DRC, antenna, KLayout DRC, LVS, PDN, or Magic overlap violation.
+- **Real Bugs Caught During `T2.2a` Verification:**
+  - `test_t22a_reset_sync_and_ena_freeze` immediately caught a hardware-reset bug in `test/sim_golden.py` (`ProtocolEmulatorGolden.reset()` was not resetting Host SPI config registers such as `div_int` to power-on defaults on `!rst_n`, unlike real RTL). Fixed by re-instantiating `CoreModel` on hardware reset while keeping `sw_rst` config-preserving.
+  - External 2-FF MISO synchronizer confirmed real-silicon SPI Master turnaround physics (`spi_master.pasm` line 5): external MISO at 60 MHz cleanly clears at `DIV_INT=2` (`7.5 Mbps`, 4 clks/half-bit) rather than `DIV_INT=1` (`15 Mbps`, 2 clks/half-bit). Updated `test_golden.py` and `test_spi.py` accordingly.
+- **Local Verification Results (Executed After Final Edit):**
+  - `python3 test/test_golden.py`: **13/13 OK**.
+  - `verilator --lint-only -Wall` (RTL, `-DFORMAL --assert`, and `test/sram_model/`): **0 errors, 0 warnings**.
+  - `python3 test/verilator_harness.py --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols`: **`TESTS=21 PASS=21 FAIL=0`** (including new `test_t22a_reset_sync_and_ena_freeze` and `187,302` cumulative differential random cycles with `0` mismatches).
+  - `tools/check_gds_signoff.py` pass/fail unit self-test: **PASS**.
+
+
 
 

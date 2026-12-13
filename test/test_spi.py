@@ -121,6 +121,8 @@ async def run_test_spi_modes_0_to_3(adapter: DutAdapter) -> None:
         prog = pasm.assemble(asm_src)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
         cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
+        # DIV_INT=2 (7.5 Mbps @ 60 MHz) cleanly absorbs the external 2-FF MISO input synchronizer
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 2, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_EXEC_CTRL, (prog.wrap_end << 5) | prog.wrap_target, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (11 << 5) | 11, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_SIDE, (PIN_UNMAPPED << 10) | (13 << 5) | 12, True, cyc)
@@ -165,7 +167,7 @@ async def run_test_spi_modes_0_to_3(adapter: DutAdapter) -> None:
             on_step=step_slave,
         )
 
-        for _ in range(44):
+        for _ in range(84):
             uo, uio_out, uio_oe = await _step_both(adapter, golden, cyc, ui_in=0b001 | (miso_bit << 4))
             step_slave(uo, uio_out, uio_oe)
             cyc += 1

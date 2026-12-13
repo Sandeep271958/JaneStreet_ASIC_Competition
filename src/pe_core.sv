@@ -79,6 +79,11 @@ module pe_core #(
     output logic [4:0]  pc_out
 );
 
+    // Gate software reset and host access strobes on chip enable (T2.2a)
+    wire sw_rst_eff       = ena && sw_rst;
+    wire host_tx_push_eff = ena && host_tx_push;
+    wire host_rx_pop_eff  = ena && host_rx_pop;
+
     // -----------------------------------------------------------------------
     // 1. Synchronous 32 x 18-bit Instruction Register File (2-stage read mux)
     // -----------------------------------------------------------------------
@@ -90,7 +95,7 @@ module pe_core #(
             for (im_i = 0; im_i < 32; im_i = im_i + 1) begin
                 imem[im_i] <= 18'd0;
             end
-        end else if (imem_wr_en) begin
+        end else if (ena && imem_wr_en) begin
             imem[imem_wr_addr] <= imem_wr_data;
         end
     end
@@ -168,7 +173,7 @@ module pe_core #(
     assign last_eff_div_out = (div_cnt == 16'd0) ? cur_eff_div : last_eff_div;
 
     always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst) begin
+        if (!rst_n || sw_rst_eff) begin
             div_cnt      <= 16'd0;
             frac_accum   <= 8'd0;
             last_eff_div <= 16'd1;
@@ -201,8 +206,8 @@ module pe_core #(
     pe_fifo #(.WIDTH(16), .DEPTH(4)) u_tx_fifo (
         .clk         (clk),
         .rst_n       (rst_n),
-        .sw_rst      (sw_rst),
-        .wr_en       (host_tx_push),
+        .sw_rst      (sw_rst_eff),
+        .wr_en       (host_tx_push_eff),
         .wr_data     (host_tx_data),
         .rd_en       (tx_pop),
         .rd_data     (tx_rdata),
@@ -215,10 +220,10 @@ module pe_core #(
     pe_fifo #(.WIDTH(16), .DEPTH(4)) u_rx_fifo (
         .clk         (clk),
         .rst_n       (rst_n),
-        .sw_rst      (sw_rst),
+        .sw_rst      (sw_rst_eff),
         .wr_en       (rx_push),
         .wr_data     (rx_wdata),
-        .rd_en       (host_rx_pop),
+        .rd_en       (host_rx_pop_eff),
         .rd_data     (host_rx_data),
         .full        (rx_fifo_full),
         .empty       (rx_fifo_empty),
@@ -347,7 +352,7 @@ module pe_core #(
     pe_shifter u_shifter (
         .clk                   (clk),
         .rst_n                 (rst_n),
-        .sw_rst                (sw_rst),
+        .sw_rst                (sw_rst_eff),
         .pull_thresh           (pull_thresh),
         .push_thresh           (push_thresh),
         .out_shiftdir          (out_shiftdir),
@@ -733,7 +738,7 @@ module pe_core #(
     end
 
     always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst) begin
+        if (!rst_n || sw_rst_eff) begin
             pc_out         <= 5'd0;
             delay_cnt      <= 4'd0;
             reg_x          <= 16'd0;
@@ -777,7 +782,7 @@ module pe_core #(
         .rst_n        (rst_n),
         .ena          (ena),
         .core_en      (core_en),
-        .sw_rst       (sw_rst),
+        .sw_rst       (sw_rst_eff),
         .pc_out       (pc_out),
         .delay_cnt    (delay_cnt),
         .exec_pending (exec_pending),

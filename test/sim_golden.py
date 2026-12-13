@@ -1136,6 +1136,13 @@ class ProtocolEmulatorGolden:
         self.uio_oe = 0
         self.cycle_count = 0
 
+        # 2-FF async-assert / sync-release reset synchronizer (starts released for unit tests)
+        self._rst_sync_pipe = [1, 1]
+
+        # 2-FF external protocol input synchronizers (ui_in[7:0], uio_in[7:0])
+        self._ui_in_sync = [0, 0]
+        self._uio_in_sync = [0, 0]
+
         # Host SPI slave transaction state (with 2-FF CDC synchronizers)
         self._spi_cs_n_sync = [1, 1]
         self._spi_sclk_sync = [0, 0]
@@ -1154,9 +1161,9 @@ class ProtocolEmulatorGolden:
         self._pending_imem_writes: List[Tuple[int, int, int]] = []
         self._pending_rx_pops: List[int] = []
 
-    def reset(self) -> None:
-        for c in self.cores:
-            c.reset(clear_imem=False, clear_fifos=True)
+    def reset(self, keep_sync_pipe: bool = False) -> None:
+        # Hardware reset clears all Host SPI config registers, IMEM, FIFOs, PLSE, and cores
+        self.cores = [CoreModel(core_id=0), CoreModel(core_id=1)]
         self.core_en = [False, False]
         self.irq_flags = 0
         self.xbar_pin_map = 0
@@ -1165,6 +1172,10 @@ class ProtocolEmulatorGolden:
         self.uio_out = 0
         self.uio_oe = 0
         self.cycle_count = 0
+        if not keep_sync_pipe:
+            self._rst_sync_pipe = [1, 1]
+        self._ui_in_sync = [0, 0]
+        self._uio_in_sync = [0, 0]
         self._spi_cs_n_sync = [1, 1]
         self._spi_sclk_sync = [0, 0]
         self._spi_mosi_sync = [0, 0]
@@ -1514,15 +1525,24 @@ class ProtocolEmulatorGolden:
     def step(self, ui_in: int = 0, uio_in: int = 0, rst_n: int = 1, ena: int = 1) -> int:
         """Advance the entire ASIC by exactly 1 rising clock edge."""
         if rst_n == 0:
-            self.reset()
+            self._rst_sync_pipe = [0, 0]
+            self.reset(keep_sync_pipe=True)
+            return 0
+        rst_sync_n = self._rst_sync_pipe[1]
+        self._rst_sync_pipe = [1, self._rst_sync_pipe[0]]
+        if rst_sync_n == 0:
+            self.reset(keep_sync_pipe=True)
             return 0
         if ena == 0:
             return self.uo_out
 
         self._step_host_spi(ui_in)
 
-        # Build 24-bit physical input vector: [23:16]=ui_in, [15:8]=uo_out, [7:0]=uio_in
-        ext_bus = ((ui_in & 0xFF) << 16) | ((self.uo_out & 0xFF) << 8) | (uio_in & 0xFF)
+        # Build 24-bit physical input vector from 2-FF synchronized external pads:
+        # [23:16]=ui_in_sync1, [15:8]=uo_out (synchronous), [7:0]=uio_in_sync1
+        sync_ui_in = self._ui_in_sync[1]
+        sync_uio_in = self._uio_in_sync[1]
+        ext_bus = ((sync_ui_in & 0xFF) << 16) | ((self.uo_out & 0xFF) << 8) | (sync_uio_in & 0xFF)
 
         # Crossbar internal loopback routing
         c0_in_bus = ext_bus
@@ -1577,6 +1597,8 @@ class ProtocolEmulatorGolden:
         self.uo_out = new_uo
         self.uio_out = new_uio_out
         self.uio_oe = new_uio_oe
+        self._ui_in_sync = [ui_in & 0xFF, self._ui_in_sync[0]]
+        self._uio_in_sync = [uio_in & 0xFF, self._uio_in_sync[0]]
         self._commit_pending_spi_ops()
         self.cycle_count += 1
         return self.uo_out

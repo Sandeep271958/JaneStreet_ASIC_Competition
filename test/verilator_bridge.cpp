@@ -20,10 +20,14 @@ void* sim_create() {
     h->ctx = new VerilatedContext();
     h->dut = new Vtt_um_sandeep271958_uplse(h->ctx);
     h->dut->clk = 0;
-    h->dut->rst_n = 0;
+    // Generate a clean initial 1->0 edge on rst_n so async-assert rst_sync_pipe
+    // clears deterministically at t=0 even under --x-initial unique.
+    h->dut->rst_n = 1;
     h->dut->ena = 1;
     h->dut->ui_in = 0;
     h->dut->uio_in = 0;
+    h->dut->eval();
+    h->dut->rst_n = 0;
     h->dut->eval();
     return h;
 }
