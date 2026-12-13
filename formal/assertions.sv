@@ -98,9 +98,16 @@ module pe_plse_formal (
         past_valid <= 1'b1;
 
 `ifdef UNIT_PLSE_FORMAL
-        // In unit-level pe_plse proof, model the pe_host_spi write-pulse contract
-        if (past_valid && !$past(!rst_n || sw_rst) && !line_ctrl_wr_pulse) begin
-            assume (cfg_line_ctrl == $past(cfg_line_ctrl));
+        // In unit-level pe_plse proof, model the pe_host_spi register-freeze and write-pulse contract:
+        //   1. When !ena (outside reset), pe_host_spi freezes cfg_line_ctrl and line_ctrl_wr_pulse.
+        //   2. cfg_line_ctrl only changes on a cycle where line_ctrl_wr_pulse is asserted.
+        if (past_valid && !$past(!rst_n || sw_rst)) begin
+            if (!$past(ena)) begin
+                assume (cfg_line_ctrl == $past(cfg_line_ctrl));
+                assume (line_ctrl_wr_pulse == $past(line_ctrl_wr_pulse));
+            end else if (!line_ctrl_wr_pulse) begin
+                assume (cfg_line_ctrl == $past(cfg_line_ctrl));
+            end
         end
 `endif
 
