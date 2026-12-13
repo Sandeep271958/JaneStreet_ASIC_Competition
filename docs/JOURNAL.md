@@ -397,3 +397,18 @@
 
 
 
+
+---
+
+## 2026-12-13 — Milestone T2.5 Complete: Clean-Room Cross-Agent Verification & Empirical Bug Ledger (`d098010`)
+
+- **Strict Clean-Room Reference Implementation ([`test/clean_golden.py`](../test/clean_golden.py)):**
+  - Spawned isolated subagent `clean_room_verifier` (`5b3035bd-c66f-4bc3-a816-828372f066b6`) with zero read access to `src/`, `test/sim_golden.py`, `assembler/`, `formal/`, `docs/JOURNAL.md`, or `docs/IMPLEMENTATION_PLAN.md`.
+  - Clean-room authoring plus `1,132,180` clock edges of differential triage surfaced and locked **`24` architectural/timing specification contracts (`SPEC-01..24`)** into [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) §7.3–§7.4 (reset defaults, SPI `T` vs `T+1` CSR visibility, `@BRKPT`/`dbg_step` arm timing, pre-edge `timestamp_q`, stalled divider reload + `CDR_SYNC`, single-pop `OUT` `autopull`, synchronous pre-edge FIFO flags, `PUSH chain=1` `rx_ovf`, and full 24-bit `ext_bus`).
+- **Two Real RTL Bugs Caught Beyond Same-Author Testing (Logged in [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md)):**
+  - **`BUG-07` (`src/pe_crossbar.sv`, `src/tt_um_sandeep271958_uplse.v`):** `STATUS_IRQ` (`uo_out[1]`) omitted `c0_brkpt_hit | c1_brkpt_hit | trace_full` (bug mirrored identically in same-author `test/sim_golden.py`). Fixed cleanly via `alert_irq` port and verified in `test/test_t23_top_v31.py`.
+  - **`BUG-08` (`src/pe_host_spi.sv`):** Empty `C0_RX_FIFO`/`C1_RX_FIFO` SPI reads returned unmasked `pe_fifo.mem[rd_ptr]` stale ring-buffer data instead of `16'h0000`, caught at **Cycle `1,028,247` (`Round 21`)** by randomized differential fuzzing. Masked on `c*_rx_empty` in `read_reg_mux`.
+- **Verification & CI Closure (`T2.5`):**
+  - Added uninitialized SRAM (`X`) speculative-prefetch poisoning (`DIV_INT=1,2,3`) + tile deselection (`ena=0`) + fresh-instance power-cycle reload test to [`test/test_t25_clean_room.py`](../test/test_t25_clean_room.py) and `run_test_sram_x_init_and_deselection_reload` to [`test/test_core.py`](../test/test_core.py).
+  - Verified locally after final RTL edit: `test_golden.py` (`13/13 OK`), `test_t22b_fetch_core.py` (`4/4 PASS`), `test_t23_top_v31.py` (`8/8 PASS`), `verilator_harness.py` (`22/22 PASS` incl. `225,042` differential cycles), and `test_t25_clean_room.py` (**`4/4 PASS`**, **`106,100` active randomized ISA v3.1 cycles / `1,132,180` total clock edges incl. SPI with `0` RTL mismatches**).
+  - Remote CI on commit `d098010` (`s2/v31-sram-core`): `test` Run [`49140508137`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49140508137) (`formal-symbiyosys` 34s, `golden-and-verilator` 1m14s incl. `test_t25_clean_room.py`, `cocotb-rtl` 1m47s) **PASS**; `docs` Run [`49140508201`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49140508201) (33s) **PASS** (`gds` `49140508177` intentionally cancelled ahead of `T2.6` GDS closure).
