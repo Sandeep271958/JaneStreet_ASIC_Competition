@@ -248,7 +248,7 @@ module pe_core #(
 
     logic [4:0]  delay_cnt;
     logic        exec_pending;
-    logic [31:0] exec_instr;
+    logic [15:0] exec_instr;
 
     wire need_ir_now     = (delay_cnt == 5'd0) && !exec_pending;
     wire fetch_stall     = core_en && (div_cnt == 16'd0) && need_ir_now && !ir_valid;
@@ -362,6 +362,9 @@ module pe_core #(
     wire [15:0] pins_in_base16     = pins_in_shifted_24[15:0];
     wire [23:0] out_pin_mask_24    = (out_base < 5'd24) ? ({8'd0, width_to_mask16(out_count)} << out_base) : 24'd0;
     wire [23:0] set_pin_mask_24    = (set_base < 5'd24) ? ({8'd0, width_to_mask16(set_count) & 16'h001F} << set_base) : 24'd0;
+    wire [23:0] ss_mask_a_24       = (ss_pin_a  < 5'd24) ? (24'd1 << ss_pin_a)  : 24'd0;
+    wire [23:0] ss_mask_b_24       = (ss_pin_b  < 5'd24) ? (24'd1 << ss_pin_b)  : 24'd0;
+    wire [23:0] ss_mask_oe_24      = (ss_oe_pin < 5'd24) ? (24'd1 << ss_oe_pin) : 24'd0;
 
     // -----------------------------------------------------------------------
     // 5. Execution & Status Registers + Instruction Decode (ISA v3.1)
@@ -386,7 +389,7 @@ module pe_core #(
         tx_fifo_empty
     };
 
-    wire [23:0] active_instr = exec_pending ? exec_instr[23:0] : ir_word[23:0];
+    wire [23:0] active_instr = exec_pending ? {8'd0, exec_instr} : ir_word[23:0];
     wire        act_brkpt    = !exec_pending && ir_brkpt;
     wire        act_fault    = !exec_pending && ir_fault_arm;
     wire        act_tmark    = !exec_pending && ir_trace_mark;
@@ -431,28 +434,19 @@ module pe_core #(
     wire         isr_full_thresh;
 
     always_comb begin : comb_shifter_inputs
-        osr_pre_refill_en = 1'b0;
+        osr_pre_refill_en = autopull && osr_empty_thresh && !tx_fifo_empty;
         osr_shift_cnt     = inst_opnd[4:0];
         isr_shift_cnt     = inst_opnd[4:0];
-        isr_in_data       = 16'd0;
-
-        if (raw_core_clk_en && !plse_hold && (delay_cnt == 5'd0) && (!act_brkpt || brkpt_step_armed_q)) begin
-            if (inst_op == 4'b0011 && autopull && osr_empty_thresh && !tx_fifo_empty) begin
-                osr_pre_refill_en = 1'b1;
-            end
-            if (inst_op == 4'b0010) begin
-                case (inst_opnd[11:9])
-                    3'b000: isr_in_data = pins_in_base16;
-                    3'b001: isr_in_data = reg_x;
-                    3'b010: isr_in_data = reg_y;
-                    3'b011: isr_in_data = 16'd0;
-                    3'b100: isr_in_data = isr;
-                    3'b101: isr_in_data = osr;
-                    3'b110: isr_in_data = status_word;
-                    3'b111: isr_in_data = plse_crc_val[15:0];
-                endcase
-            end
-        end
+        case (inst_opnd[11:9])
+            3'b000: isr_in_data = pins_in_base16;
+            3'b001: isr_in_data = reg_x;
+            3'b010: isr_in_data = reg_y;
+            3'b011: isr_in_data = 16'd0;
+            3'b100: isr_in_data = isr;
+            3'b101: isr_in_data = osr;
+            3'b110: isr_in_data = status_word;
+            3'b111: isr_in_data = plse_crc_val[15:0];
+        endcase
     end
 
     pe_shifter u_shifter (
@@ -495,7 +489,7 @@ module pe_core #(
     logic [15:0] next_x, next_y, next_ts_anchor;
     logic        next_stalled;
     logic        next_exec_pending;
-    logic [31:0] next_exec_instr;
+    logic [15:0] next_exec_instr;
     logic        next_irq_wait_armed;
     logic        next_wait_edge_armed;
     logic        next_prev_wait_val;
@@ -513,8 +507,8 @@ module pe_core #(
     logic        taken;
     logic [2:0]  fidx;
     logic        pin_wr_to_out, pin_wr_to_oe, pin_wr_use_set;
-    logic [15:0] pin_wr_raw16;
-    logic [23:0] pin_wr_mask_24, pin_wr_val_24;
+    logic [15:0] pin_wr_raw16, oe_wr_raw16;
+    logic [23:0] pin_wr_mask_24, pin_wr_val_24, oe_wr_val_24;
     logic [4:0]  pin_wr_base;
     logic [15:0] alu_a, alu_b, alu_res;
 
@@ -590,9 +584,11 @@ module pe_core #(
         pin_wr_to_oe   = 1'b0;
         pin_wr_use_set = 1'b0;
         pin_wr_raw16   = 16'd0;
+        oe_wr_raw16    = 16'd0;
         pin_wr_mask_24 = 24'd0;
         pin_wr_base    = 5'd0;
         pin_wr_val_24  = 24'd0;
+        oe_wr_val_24   = 24'd0;
         alu_a          = 16'd0;
         alu_b          = 16'd0;
         alu_res        = 16'd0;
@@ -617,24 +613,19 @@ module pe_core #(
 
                 // 1. Concurrent 3-bit Dynamic OE Side-Set [23:21]
                 if (sideset_en) begin
-                    if (ss_pin_a < 5'd24) begin
-                        next_pin_out_mask[ss_pin_a] = 1'b1;
-                        next_pin_out_val[ss_pin_a]  = inst_side[2];
-                        next_pin_oe_mask[ss_pin_a]  = 1'b1;
-                        next_pin_oe_val[ss_pin_a]   = 1'b1;
-                    end
-                    if (ss_pin_b < 5'd24) begin
-                        next_pin_out_mask[ss_pin_b] = 1'b1;
-                        next_pin_out_val[ss_pin_b]  = inst_side[1];
-                        next_pin_oe_mask[ss_pin_b]  = 1'b1;
-                        next_pin_oe_val[ss_pin_b]   = 1'b1;
-                    end
+                    next_pin_out_mask = next_pin_out_mask | ss_mask_a_24;
+                    next_pin_out_val  = (next_pin_out_val & ~ss_mask_a_24) | (inst_side[2] ? ss_mask_a_24 : 24'd0);
+                    next_pin_oe_mask  = next_pin_oe_mask  | ss_mask_a_24;
+                    next_pin_oe_val   = next_pin_oe_val   | ss_mask_a_24;
+
+                    next_pin_out_mask = next_pin_out_mask | ss_mask_b_24;
+                    next_pin_out_val  = (next_pin_out_val & ~ss_mask_b_24) | (inst_side[1] ? ss_mask_b_24 : 24'd0);
+                    next_pin_oe_mask  = next_pin_oe_mask  | ss_mask_b_24;
+                    next_pin_oe_val   = next_pin_oe_val   | ss_mask_b_24;
                 end
                 if (sideset_oe_en) begin
-                    if (ss_oe_pin < 5'd24) begin
-                        next_pin_oe_mask[ss_oe_pin] = 1'b1;
-                        next_pin_oe_val[ss_oe_pin]  = inst_side[0];
-                    end
+                    next_pin_oe_mask = next_pin_oe_mask | ss_mask_oe_24;
+                    next_pin_oe_val  = (next_pin_oe_val & ~ss_mask_oe_24) | (inst_side[0] ? ss_mask_oe_24 : 24'd0);
                 end
 
                 // Clear pending inline EXEC override by default once executed
@@ -736,7 +727,6 @@ module pe_core #(
                                 3'b100: begin // PINDIRS
                                     pin_wr_to_oe   = 1'b1;
                                     pin_wr_use_set = 1'b0;
-                                    pin_wr_raw16   = osr_shifted_val;
                                 end
                                 3'b101: begin // PC
                                     branch_taken  = 1'b1;
@@ -749,7 +739,7 @@ module pe_core #(
                                 end
                                 3'b111: begin // EXEC
                                     next_exec_pending = 1'b1;
-                                    next_exec_instr   = {16'd0, osr_shifted_val};
+                                    next_exec_instr   = osr_shifted_val;
                                 end
                             endcase
 
@@ -837,7 +827,7 @@ module pe_core #(
                                 3'b010: next_y = mov_val;
                                 3'b011: begin
                                     next_exec_pending = 1'b1;
-                                    next_exec_instr   = {16'd0, mov_val};
+                                    next_exec_instr   = mov_val;
                                 end
                                 3'b100: begin
                                     branch_taken  = 1'b1;
@@ -871,7 +861,6 @@ module pe_core #(
                             3'b100: begin // PINDIRS
                                 pin_wr_to_oe   = 1'b1;
                                 pin_wr_use_set = 1'b1;
-                                pin_wr_raw16   = {11'd0, inst_opnd[4:0]};
                             end
                             3'b110: begin // XBAR_OD_LSB
                                 xbar_od_lsb_wr  = ena;
@@ -1003,17 +992,19 @@ module pe_core #(
                     default: ; // 1101..1111 NOP
                 endcase
 
-                // Shared 24-pin dynamic write shifter
+                // Shared 24-pin dynamic write shifter (OE decoupled from MOV/pins_in)
                 pin_wr_mask_24 = pin_wr_use_set ? set_pin_mask_24 : out_pin_mask_24;
                 pin_wr_base    = pin_wr_use_set ? set_base        : out_base;
                 pin_wr_val_24  = (pin_wr_base < 5'd24) ? (({8'd0, pin_wr_raw16} << pin_wr_base) & pin_wr_mask_24) : 24'd0;
+                oe_wr_raw16    = pin_wr_use_set ? {11'd0, inst_opnd[4:0]} : osr_shifted_val;
+                oe_wr_val_24   = (pin_wr_base < 5'd24) ? (({8'd0, oe_wr_raw16} << pin_wr_base) & pin_wr_mask_24) : 24'd0;
                 if (pin_wr_to_out) begin
                     next_pin_out_mask = next_pin_out_mask | pin_wr_mask_24;
                     next_pin_out_val  = (next_pin_out_val & ~pin_wr_mask_24) | pin_wr_val_24;
                 end
                 if (pin_wr_to_oe) begin
                     next_pin_oe_mask = next_pin_oe_mask | pin_wr_mask_24;
-                    next_pin_oe_val  = (next_pin_oe_val & ~pin_wr_mask_24) | pin_wr_val_24;
+                    next_pin_oe_val  = (next_pin_oe_val & ~pin_wr_mask_24) | oe_wr_val_24;
                 end
 
                 // Retirement, Trace Marker & Delay Update
@@ -1046,7 +1037,7 @@ module pe_core #(
             reg_y               <= 16'd0;
             ts_anchor_q         <= 16'd0;
             exec_pending        <= 1'b0;
-            exec_instr          <= 32'd0;
+            exec_instr          <= 16'd0;
             irq_wait_armed      <= 1'b0;
             wait_edge_armed_q   <= 1'b0;
             prev_wait_val_q     <= 1'b0;
@@ -1094,7 +1085,7 @@ module pe_core #(
     wire _unused_core_v31 = &{
         DEFAULT_OUT_BASE, DEFAULT_IN_BASE,
         cfg_shift_ctrl[15], cfg_pin_base[15], cfg_pin_side[15],
-        ir_word[31:24], exec_instr[31:24],
+        ir_word[31:24],
         osr_count, isr_next_cnt,
         fetch_stall_raw,
         tx_almost_full_unused, tx_count_unused,

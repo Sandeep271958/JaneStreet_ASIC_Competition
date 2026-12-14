@@ -131,6 +131,7 @@ module pe_fetch (
             refill_target_q <= 9'd0;
             resume_pc_q     <= 9'd0;
         end else if (ena) begin
+            sram_wdata_q <= imem_wr_data;
             case (fetch_state_q)
                 FETCH_IDLE: begin
                     ir_valid_q   <= 1'b0;
@@ -146,7 +147,6 @@ module pe_fetch (
                         fetch_state_q   <= FETCH_REFILL1;
                     end else if (imem_wr_en) begin
                         sram_addr_q  <= imem_wr_addr;
-                        sram_wdata_q <= imem_wr_data;
                         sram_men_q   <= 1'b1;
                         sram_wen_q   <= 1'b1;
                         sram_ren_q   <= 1'b0;
