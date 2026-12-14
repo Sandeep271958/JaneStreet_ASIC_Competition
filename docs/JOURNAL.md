@@ -428,3 +428,12 @@
     - `gl_test` (`151619576544`): **`TESTS=22 PASS=22 FAIL=0 SKIP=0`** (`6.17 ms` structural post-layout netlist w/ behavioral SRAMs, `5m 49s`).
     - `test` ([`49263969875`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49263969875)) & `docs` ([`49263969846`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49263969846)): **PASS**.
 - **Branch Integration:** Fast-forward merged `s2/v31-sram-core` into `main` and created `s3/uplse-v31` to start Sprint S3 (`T3.2` formal line-code compiler & Z3 prover -> `T3.1` 4-state U-PLSE FSM).
+
+---
+
+## 2026-12-14 — Milestone T3.2 Complete (`s3/uplse-v31`): Formal 4-State Line-Code Compiler & Z3 Prover (`tools/linecode_verify.py`)
+
+- **Delivered [`tools/linecode_verify.py`](../tools/linecode_verify.py) & [`test/test_linecode_verify.py`](../test/test_linecode_verify.py):**
+  - Encodes exact U-PLSE v3.1 4-state TX (`8 × 6-bit`, addr `0..7`) and RX (`16 × 5-bit`, addr `8..23`) `PLSE_FSM_PORT` LUTs for 9 single-wire invertible line codes (`nrz`, `nrzi`, `nrzi_inv`, `manchester_ieee`, `manchester_thomas`, `diff_manchester`, `bmc`, `miller`, `rz`) plus 4-state 3-level TX `mlt3`.
+  - Executes BFS reachability, 0-lookahead deterministic invertibility checks, automatic 16-entry RX LUT synthesis (including `line_err=1`/`bit_valid=0` on illegal wire transitions), exhaustive `(tx_state, rx_state)` product-automaton equivalence proofs, composite `(TX FSM × Hardware Bit-Stuffer)` longest-run DAG analysis (exact $R_{\max}$ and analytical CDR clock-drift bound $\pm\Delta f$), and SMT-LIB2 `z3` proof emission (`--z3`, wired into `formal-symbiyosys` in `.github/workflows/test.yaml`).
+- **Next Milestone:** **`T3.1`** — implement the 4-state TX/RX Mealy FSM LUTs (`PLSE_FSM_PORT`) in `src/pe_plse.sv` and `src/tt_um_sandeep271958_uplse.v`.
