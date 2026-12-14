@@ -5,6 +5,9 @@
 **Die Allocation:** Tiny Tapeout 8×4 Tiles (`1724.16 × 710.64 µm` die, `1208172.67 µm²` core area)  
 **Target Clock Frequency:** **60.0 MHz** (`CLOCK_PERIOD = 16.667 ns`, matched to RP2350 demo board `120 MHz / 2` integer PLL)
 
+> [!NOTE]
+> **Active `T2.6` Sign-Off Config (Dec 14, 2026 — See §6.6):** Sections 1–6.4 below record the Sprint S1 (`v2.0`) timing-closure history; Sections **6.5–6.6** cover the active **3× `RM_IHPSG13_1P_512x32_c2_bm_bist` SRAM + ISA v3.1** implementation (`SYNTH_STRATEGY: "AREA 2"`, `PL_TIMING_DRIVEN: true`, `MAX_FANOUT_CONSTRAINT: 7`, `MAX_WIRE_LENGTH: 450`, `constraint_pnr.sdc` `12.0 ns`, `Project.ExtendPowerStripes` + `Project.BufferSramBoundary`, `RSZ_DONT_TOUCH_RX: "^sram_(in|out)(buf|net)_"`), signed off at **`66.40 MHz` (`+1.6060 ns` slow setup, `+0.2015 ns` fast hold, `0` slew/cap/DRC/LVS, `10/10` precheck, `22/22` GLS)** in Run `49263969836`.
+
 ---
 
 ## 1. Architectural Choices for Physical Implementation
