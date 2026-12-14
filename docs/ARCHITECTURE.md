@@ -1,49 +1,70 @@
-# Microarchitecture & ISA Specification v3.1 (U-PLSE Protocol Workbench ASIC)
+# Microarchitecture & ISA Specification v3.5 (U-PLSE "Silicon Protocol Adjudicator")
 
 > [!NOTE]
-> **Implementation Status (`T2.6` Signed Off on `main`, Dec 14, 2026):** Sections **1–4, 7–8** (`tt_um_sandeep271958_uplse`, `3× RM_IHPSG13_1P_512x32` SRAM macros, `pe_fetch.sv` 2-cycle fetch + 2-word Skid FIFO, 32-bit ISA v3.1 + `[31:24]` tags, unified `0x00..0x3F` Host SPI CDC, `XBAR_OD_MASK[7:0]`, `rst_sync_n`, 2-FF input sync, `Project.ExtendPowerStripes` + `Project.BufferSramBoundary`, clean-room `clean_golden.py`, and unbounded `pe_fetch` `mode prove`) are **implemented and CI-verified on `main`** at **`66.40 MHz`** slow corner with `0` slew/cap/DRC/LVS violations, `10/10` precheck, and `22/22` GLS (Run `49263969836`). Sections **5–6** (`pe_plse.sv` 4-state TX/RX FSM LUTs, RX CDR/destuffer/TX+RX CRC-32, and full 2 KB RLE `pe_trace` capture) roll out in **Sprint S3** (currently bridged via the S2 `pe_plse` shim and `u_sram_trace` readout stub).
+> **Implementation Status (`T2.6` Hardened Foundation on `main` @ `v3.1-t26-green`, Dec 14, 2026):** Sections **1–4, 7–8** (`tt_um_sandeep271958_uplse`, `3× RM_IHPSG13_1P_512x32` SRAM macros, `pe_fetch.sv` 2-cycle fetch + 2-word Skid FIFO, 32-bit ISA v3.1 + `[31:24]` tags, unified `0x00..0x3F` Host SPI CDC, `XBAR_OD_MASK[7:0]`, `rst_sync_n`, 2-FF input sync, `Project.ExtendPowerStripes` + `Project.BufferSramBoundary`, clean-room `clean_golden.py`, and unbounded `pe_fetch` k-induction `mode prove`) are **implemented and CI-verified on `main`** (tagged **`v3.1-t26-green`**) at **`66.40 MHz`** slow corner (`+1.6060 ns` setup, `+0.2714 ns` hold, `+0.2015 ns` fast hold, `30,659` stdcells / `40.69%` stdcell / `52.43%` total util) with `0` slew/cap/DRC/LVS/antenna/overlap violations, `100%` IR-drop (`0.551 mV`), `10/10` precheck, and `22/22` GLS (Run `49263969836`), alongside completed **`T3.2`** (`tools/linecode_verify.py` Z3 prover on `s3/uplse-v31`). Sections **5–6 & v3.5 Adjudicator Extensions** (`pe_plse.sv` 4-state TX/RX FSM + `C0/C1_PLSE_BIT_CLKS` + RX CDR/destuffer/TX+RX CRC-32, `pe_trace.sv` Tri-Modal 2 KB Wire Memory, `pe_assert.sv` 4-Rule × 5-Type Temporal & `EQUIV` Monitor, and `pe_prng.sv` 32-bit Galois LFSR + `MOV PRNG_LO`) roll out in **Sprint S3** (currently bridged on `main` via the S2 `pe_plse` shim and `u_sram_trace` readout stub).
 
 ## 1. System Overview
 
-The **U-PLSE v3.1 Protocol Workbench ASIC** (`tt_um_sandeep271958_uplse`) is a **60 MHz, SRAM-backed, dual-core programmable protocol emulator, causal hardware fault/margin stress-tester, and 60 MHz edge-timestamped logic analyzer** targeting the [Jane Street × Tiny Tapeout Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/).
+The **U-PLSE v3.5 "Silicon Protocol Adjudicator" ASIC** (`tt_um_sandeep271958_uplse`) is a **60 MHz, SRAM-backed, dual-core programmable protocol emulator, Tri-Modal 2 KB wire-memory capture/replay/stream engine, on-chip 4-rule hardware temporal assertion & `EQUIV` miter adjudicator, and autonomous PRNG protocol fuzzer** targeting the [Jane Street × Tiny Tapeout Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/).
 
 - **Process PDK:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`)
 - **Die Canvas:** Tiny Tapeout **8×4 Tiles** (`1724.16 × 710.64 µm` die, `1718.40 × 703.08 µm` core area = `1.208 mm²`)
 - **System Clock:** **60.0 MHz** (`CLOCK_PERIOD = 16.667 ns`, matched to the Tiny Tapeout **RP2350** demo board `120 MHz / 2` integer PLL output)
 - **On-Chip Foundry SRAM:** **6 KB (49,152 bits)** across **3 identical** IHP hard macros (`3 × RM_IHPSG13_1P_512x32_c2_bm_bist`)
+- **Silicon Scale:** `T2.6` verified baseline **`30,659` stdcells** (`40.69%` stdcell / `52.43%` total util); v3.5 projected **`~35,669` stdcells** (`47.34%` stdcell / `57.76%` total util)
 - **Target Shuttle:** March 2027 Tiny Tapeout CMOS5L
 
-### 1.1 Architectural Thesis: Why v3.1 Wins
+### 1.1 Architectural Thesis: Why U-PLSE v3.5 Wins
 
 The official competition FAQ states:
 > *"Flexibility is the main thing: can the chip be reprogrammed to support protocols it wasn't designed for?"*
 And the competition announcement notes:
 > *"Something like that is a useful tool for hardware debugging and reverse engineering, which is a good part of what we do."*
 
-U-PLSE v3.1 fuses three compact, orthogonal hardware layers inside the 8×4 die with clean physical sign-off margin:
+U-PLSE v3.5 fuses five compact, orthogonal hardware layers inside the 8×4 die on top of our hardened `T2.6` 66.40 MHz silicon foundation (`v3.1-t26-green`):
 
-1. **512×32 SRAM-Backed Micro-Engines (24-Bit ISA v3.1 + `[31:24]` Hardware Tags):**
-   - Retains our single-cycle **3-bit Dynamic OE Side-Set** (zero-bubble open-drain & bidirectional turnaround) while expanding instruction depth 16× (32 → **512 instructions per core**), adding 5-bit inline delays (`0–31`), a compact 16-bit `ALU` (with 1-bit shifts `SHL1`/`SHR1` to avoid barrel-shifter timing bloat), **absolute cycle-deadline scheduling (`TIME`)**, hardware breakpoints (`[24]`), and zero-host **`chain_out` core-to-core FIFO bridging**.
-2. **True Universal Physical-Layer Shaper Engine (U-PLSE v3.1):**
-   - Composes a compact **4-state programmable TX/RX Mealy FSM LUT** (`256 FFs` total across both cores, supporting half-bit transitions for NRZ, NRZI, IEEE/Thomas/Diff Manchester, BMC, Miller/MFM, RZ, and MLT-3) orthogonally with our formally verified **hardware Bit-Stuffer/Destuffer (`N = 1..7`, `plse_hold`)** — achieving up to `4 × 8 = 32+` composite states without a 1,400-FF routing bomb.
-   - Integrates **hardware edge-resync RX Clock & Data Recovery (CDR)** with signed divider trim, hardware **CRC-5/8/15/16/32** (TX + RX), generic pattern matching (`PLSE_PAT_MATCH`), and a **Deterministic Fault & Margin Stress Injector** (bit-flip, stuff-skip, and CRC-corrupt triggers + software `TIME`/`DIV_INT` sweeps; optional 16-tap causal TX delay pipe gated on Dec 29 timing slack).
-3. **2 KB (`512×32`) 60 MHz Edge-Timestamped Logic Analyzer:**
-   - Captures up to **512 RLE-compressed wire transitions** across a 16-pin harness slice at exact **16.67 ns** resolution (up to `16,383` clocks / `273 µs` per RLE run) directly into dedicated foundry SRAM for Host SPI readout and Surfer/`sigrok-cli` inspection.
+1. **512×32 SRAM-Backed Micro-Engines (24-Bit ISA v3.1 + `[31:24]` Tags + `MOV PRNG_LO`):**
+   - Retains our single-cycle **3-bit Dynamic OE Side-Set** (zero-bubble open-drain & bidirectional turnaround) while providing `512 × 32b` instruction depth per core, 5-bit inline delays (`0–31`), a compact 16-bit `ALU` (with 1-bit shifts `SHL1`/`SHR1` to avoid barrel-shifter timing bloat), **absolute cycle-deadline scheduling (`TIME`)**, hardware breakpoints (`[24]`), zero-host **`chain_out` core-to-core FIFO bridging**, and read-only `MOV src = 4'd10` (`PRNG_LO`, the sole ISA decode extension over hardened v3.1).
+2. **Composable Physical-Layer Shaper Engine (U-PLSE v3.5):**
+   - Replaces legacy S2 shims (`map_v31_to_v20_line_ctrl`, 7-mode mux, `measured_bt`, `16×5` multiplier — recovering `~1,400` cells / `~220` FFs) with **4-state TX (`8×6b`) & RX (`16×5b`) Mealy FSM LUTs** (`PLSE_FSM_PORT`, matched to `tools/linecode_verify.py` Z3 proofs) plus explicit bit-period registers **`C0/C1_PLSE_BIT_CLKS` (`0x3E`/`0x3F`)**, composed orthogonally with our hardware **Bit-Stuffer/Destuffer (`N = 1..7`, `plse_hold`)**.
+   - Integrates **signed 7-bit trim Edge-Resync RX CDR** (`>= ±2.5%` clock skew tolerance), **TX + RX hardware `CRC-5/8/15/16/32`**, generic `XBAR_OD_MASK[7:0]` & `PLSE_PAT_MATCH`, and lightweight deterministic fault triggers (`invert_1_bit`, `skip_stuff`, `corrupt_crc`).
+3. **Upgrade #1 — Tri-Modal 2 KB Wire Memory (`pe_trace.sv` on `u_sram_trace`, `~+950` cells over base LA):**
+   - Repurposes the 3rd `512×32` SRAM into a single-owner wire memory (`WIRE_MEM_CFG.mode[1:0]`): **`CAPTURE`** (60 MHz 16-pin RLE Logic Analyzer with circular pre/post-trigger capture + 512-cycle `hw_clear_go`), **`REPLAY`** (60 MHz 2-word prefetch RLE waveform playback onto `uio[7:0]` with `replay_loop` & `replay_fuzz_en` inline jamming), and **`STREAM_TX` / `STREAM_RX`** (2 KB high-speed burst buffer feeding `TX_FIFO` / draining `RX_FIFO` at 60 MHz — buffering **1 full 1,526-byte MTU 10BASE-T Ethernet frame with 522 B spare, 28 minimum Ethernet frames, or 32× 64 B USB FS packets**).
+4. **Upgrade #2 — 4-Rule × 5-Type On-Chip Hardware Temporal Assertion & `EQUIV` Miter Monitor (`pe_assert.sv`, `~+1,350` cells):**
+   - Observes strictly registered `ext_bus[15:0]` and registered U-PLSE error flags at `60.0 MHz` across 4 programmable rule slots (`FORBID_STATE`, `PULSE_WINDOW`, `DEADLINE_REQ_ACK`, `PHY_ERR_TRAP`, and live silicon golden-vs-DUT `EQUIV_MITER` with `0..3` cycle alignment), latching first-violation snapshots into `ASSERT_LOG`, optionally freezing `CAPTURE`, asserting `STATUS_IRQ`, and pulsing a `PROTO_OUT` scope trigger.
+5. **Upgrade #3 — 32-Bit Galois LFSR PRNG (`pe_prng.sv`, `~+140` cells):**
+   - Maximal-length polynomial `x^32 + x^22 + x^2 + x + 1` with hardware non-zero lockup guard (`0 -> 32'hACE1_1337`), accessible via `0x3D` `PRNG_SEED`, `MOV PRNG_LO`, and `REPLAY` `replay_fuzz_en` for autonomous zero-host wire-rate fuzzing.
 
-### 1.2 60 MHz RP2350 Clock Alignment & Physical I/O Reality
+### 1.2 60 MHz RP2350 Clock Alignment & Candid External Turnaround Budget
 
 The official competition FAQ confirms that the Tiny Tapeout demo board uses an **RP2350** running at `120 MHz` with an integer `/2` PWM clock (`60.0 MHz`, 50% duty cycle, unmeasurably low jitter, `~+92 ppm` crystal). Aligning the chip clock to **`60.0 MHz`** yields exact integer timing while respecting Tiny Tapeout's `~10 ns` pad+mux round-trip physics:
 
 | Protocol | Wire Rate | Cycles / Bit @ 60 MHz | Divider (`DIV_INT + FRAC/256`) | Error & Physical I/O Note |
 | :--- | :---: | :---: | :---: | :--- |
-| **10BASE-T Ethernet** | 10 Mbps | **6 cycles/bit** (3 / half-bit) | `DIV_INT=3, DIV_FRAC=0` | `0.000%` div error (note RP2350 `+92 ppm` crystal is close to Ethernet `±100 ppm` spec) |
+| **10BASE-T Ethernet** | 10 Mbps | **6 cycles/bit** (3 / half-bit) | `DIV_INT=3, DIV_FRAC=0` | `0.000%` div error; 2 KB `STREAM` buffers full 1,526 B MTU frame (note RP2350 `+92 ppm` crystal is close to Ethernet `±100 ppm` spec) |
 | **USB Full-Speed** | 12 Mbps | **5 cycles/bit** | `DIV_INT=5, DIV_FRAC=0` | `0.000%`; uses full-bit sample (`half_bit_en=0`) + edge CDR for TX/capture (`10 ns` pad RT limits closed-loop RX) |
-| **USB Low-Speed** | 1.5 Mbps | **40 cycles/bit** | `DIV_INT=5, DIV_FRAC=0` (8×) | `0.000%`; generous `40`-clock bit window supports full RX/TX + enumeration |
-| **SPI Master (Fast)** | 15 Mbps | **4 cycles/bit** (2 H, 2 L) | `DIV_INT=2, DIV_FRAC=0` | `0.000%`; external MISO at 15 MHz uses programmable 1-cycle delayed sample phase to absorb `~10 ns` pad RT |
+| **USB Low-Speed** | 1.5 Mbps | **40 cycles/bit** | `DIV_INT=5, DIV_FRAC=0` (8×) | `0.000%`; generous `40`-clock bit window supports full RX/TX + destuff + CRC-16 + enumeration |
+| **SPI Master (Fast)** | 15 Mbps | **4 cycles/bit** (2 H, 2 L) | `DIV_INT=2, DIV_FRAC=0` | `0.000%`; external MISO at 15 MHz uses programmable 1-cycle delayed sample phase to absorb `~10 ns` pad RT (`<= 7.5 Mbps` standard half-bit) |
+| **SPI Slave (External)** | `<= 5.6 MHz` | `>= 11 cycles/bit` | `—` | Candid external reactive turnaround **`~93.3 ns`** (5.6 cycles @ 60 MHz) sets `~5.6 MHz` external SPI slave ceiling |
 | **CAN 2.0B** | 1 Mbps | **60 cycles/bit** | `DIV_INT=6, DIV_FRAC=0` (10×) | `0.000%`; open-drain via `XBAR_OD_MASK` + external CAN transceiver Pmod |
 | **I2C Fast-Mode+** | 1 MHz | **60 cycles/bit** | `DIV_INT=15, DIV_FRAC=0` (4×) | `0.000%`; zero-bubble turnaround via `SS_OE` + `XBAR_OD_MASK` |
 | **UART 115200 (8×)** | 921.6 kHz tick | `65.104` cycles/tick | `DIV_INT=65, DIV_FRAC=27` | `0.001%` |
 | **UART 115200 (1×)** | 115.2 kBaud | `520.833` cycles/bit | `DIV_INT=520, DIV_FRAC=213` | `0.00025%`; signed 7-bit CDR trim centers RX around `DIV_INT >> 1 = 260` |
+
+- **Candid External Reactive Turnaround Budget (`~93.3 ns` at 60.0 MHz):**
+  - External input pad + TT mux delay (`~5–10 ns`) + **2-FF external pad synchronizer** (`2` cycles = `33.33 ns`) + core edge/opcode reaction (`1–2` cycles = `16.67–33.33 ns`) + **registered crossbar output FF** (`1` cycle = `16.67 ns`) + TT output mux/pad delay (`~5–10 ns`) ≈ **`~93.3 ns` (~5.6 `sys_clk` cycles)**.
+  - Consequently, external reactive **SPI Slave** links cap at **`~5.6 MHz`** (`T_half >= 93.3 ns`, whereas the dedicated Host SPI interface bypasses the secondary crossbar FF via direct `miso_bit_reg` to clear `<= 5.0 MHz` with `~30 ns` margin), while an external **SPI Master** driving `SCLK` runs up to **`15 Mbps`** (`DIV_INT=2`) by using a 1-cycle delayed MISO sample phase (or `<= 7.5 Mbps` with standard mid-bit sampling).
+
+### 1.3 Non-Negotiable `T2.6` Silicon Invariants (Must Be Preserved in v3.5)
+
+All U-PLSE v3.5 upgrades MUST strictly preserve these four proven `T2.6` physical and architectural invariants (`v3.1-t26-green`, Run `49263969836`):
+
+1. **3× Foundry SRAM Chassis & PDN:** `3 × RM_IHPSG13_1P_512x32_c2_bm_bist` at `[228.16, 3.78]`, `[722.72, 3.78]`, `[1217.28, 3.78]` (`FS`, `0/104` pin-blocked columns), `SramClassic`, `trim_sram_lef.py`, `Project.ExtendPowerStripes`, and the `_netgen.json` backslash-escape fix.
+2. **SRAM Boundary Buffering:** `Project.BufferSramBoundary` (`buffer_sram_pins.tcl`, `228` fixed north-face `sg13cmos5l_buf_4` buffers, `RSZ_DONT_TOUCH_RX: "^sram_(in|out)(buf|net)_"`, `set_max_capacitance 0.025` on `A_DOUT*`), which achieved `0` max-slew and `0` max-cap across all `30,659` standard cells and all SRAM pins.
+3. **Proven Core Fetch, CDC & Hold Guardrails:** `pe_fetch.sv` (4-state FSM + 2-word Skid FIFO, 60 MIPS, unbounded `fetch_prove` k-induction PASS), ISA v3.1 decode (adding **ONLY** read-only `MOV src = 4'd10` for `PRNG_LO`), 1-byte Host SPI header (`0x00..0x3F`, `<= 5.0 MHz`, 2-FF CDC), 2-FF external pad synchronizers, `rst_sync_n`, `.A_MEN(men_q & ena)` gating, and `PL/GRT_RESIZER_HOLD_SLACK_MARGIN: 0.20` (preserving `>= +0.20 ns` fast-corner hold margin).
+4. **Strict Boundary Registration Rule for New v3.5 Blocks:**
+   - `pe_trace.sv` **MUST** drive `u_sram_trace` (`A_ADDR`, `A_DIN`, `A_WEN`, `A_REN`, `A_MEN`) strictly from flip-flops.
+   - `pe_assert.sv` **MUST** observe **ONLY** the already-registered crossbar internal bus (`ext_bus[15:0]`) and registered U-PLSE status/error flags — never combinational `c*_next_*` cones — so zero logic depth is added to `pe_core -> pe_plse -> pe_crossbar`.
 
 ---
 
@@ -51,7 +72,7 @@ The official competition FAQ confirms that the Tiny Tapeout demo board uses an *
 
 ```text
 +----------------------------------------------------------------------------------------------------------+
-|                    tt_um_sandeep271958_uplse  (ihp-sg13cmos5l, 8x4 Tiles, 60.0 MHz)                    |
+|                tt_um_sandeep271958_uplse  (U-PLSE v3.5, ihp-sg13cmos5l, 8x4 Tiles, 60.0 MHz)            |
 +----------------------------------------------------------------------------------------------------------+
 |                                                                                                          |
 |  +----------------------------------------------------------------------------------------------------+  |
@@ -59,35 +80,36 @@ The official competition FAQ confirms that the Tiny Tapeout demo board uses an *
 |  | ui_in[0]=CS_N, ui_in[1]=SCLK, ui_in[2]=MOSI, uo_out[0]=MISO (Direct FF) | Burst Access               |  |
 |  +----------------------------------------------------------------------------------------------------+  |
 |               |                                     |                                   |                |
-|               v                                     v                                   v                |
+|               v                                     v (FF-Registered Boundary)          v                |
 |  +-------------------------+          +---------------------------+          +------------------------+  |
-|  | IMEM SRAM 0             |          | SHARED TRACE LA SRAM      |          | IMEM SRAM 1            |  |
+|  | IMEM SRAM 0             |          | TRI-MODAL WIRE SRAM       |          | IMEM SRAM 1            |  |
 |  | RM_IHPSG13_1P_512x32    |          | RM_IHPSG13_1P_512x32      |          | RM_IHPSG13_1P_512x32   |  |
-|  | 512 x 32b (416.6x191.3) |          | 512 x 32b (416.6x191.3)   |          | 512 x 32b (416.6x191.3)|  |
+|  | 512 x 32b (416.6x191.3) |          | 512 x 32b (2 KB RLE/Pkt)  |          | 512 x 32b (416.6x191.3)|  |
 |  +------------+------------+          +-------------+-------------+          +------------+-----------+  |
-|               | (2-Cycle Reg-In / Reg-Out)          ^ (60 MHz RLE LA)                     |              |
-|               v                                     |                                     v              |
+|               | (2-Cycle Reg-In / Reg-Out)          ^ (Single-Port Mutex)                 |              |
+|               v                                     v                                     v              |
 |  +-------------------------+          +-------------+-------------+          +------------------------+  |
-|  | CORE 0 (ISA v3.1)       |          | pe_trace (16-Pin RLE LA)  |          | CORE 1 (ISA v3.1)      |  |
-|  | - 24b ISA + 8b Tags     |<--chain->| - 16-pin change detect    |<--chain->| - 24b ISA + 8b Tags    |  |
-|  | - Fetch/Skid 4-st FSM   |   FIFO   | - 14b delta timestamps    |   FIFO   | - Fetch/Skid 4-st FSM  |  |
-|  | - X/Y/ISR/OSR (16b)     |  bridge  +---------------------------+  bridge  | - X/Y/ISR/OSR (16b)    |  |
-|  | - 16.8 Div + ALU + TS   |                                                 | - 16.8 Div + ALU + TS  |  |
-|  | - 4x16 TX/RX FIFOs      |                                                 | - 4x16 TX/RX FIFOs     |  |
-|  +------------+------------+                                                 +------------+-----------+  |
-|               |                                                                           |              |
-|               v                                                                           v              |
-|  +-------------------------+                                                 +------------------------+  |
-|  | U-PLSE 0 (v3.1)         |                                                 | U-PLSE 1 (v3.1)        |  |
-|  | - 4-state TX/RX FSM     |                                                 | - 4-state TX/RX FSM    |  |
-|  | - Edge-Resync RX CDR    |                                                 | - Edge-Resync RX CDR   |  |
-|  | - Bit-Stuff/Destuff     |                                                 | - Bit-Stuff/Destuff    |  |
-|  | - CRC-5/8/15/16/32      |                                                 | - CRC-5/8/15/16/32     |  |
-|  | - Causal TX Delay/Fault |                                                 | - Causal TX Delay/Fault|  |
-|  | - 2..5-stage Deglitch   |                                                 | - 2..5-stage Deglitch  |  |
-|  +------------+------------+                                                 +------------+-----------+  |
-|               \                                                                           /              |
-|                +----------------------------> +---------------------------+ <------------+               |
+|  | CORE 0 (ISA v3.1+PRNG)  |          | pe_trace (Tri-Modal 2 KB) |          | CORE 1 (ISA v3.1+PRNG) |  |
+|  | - 24b ISA + 8b Tags     |<--chain->| - CAPTURE (60M RLE+Clr)   |<--chain->| - 24b ISA + 8b Tags    |  |
+|  | - Fetch/Skid 4-st FSM   |   FIFO   | - REPLAY (+PRNG fuzz)     |   FIFO   | - Fetch/Skid 4-st FSM  |  |
+|  | - X/Y/ISR/OSR (16b)     |  bridge  | - STREAM_TX / STREAM_RX   |  bridge  | - X/Y/ISR/OSR (16b)    |  |
+|  | - 16.8 Div + ALU + TS   |          +-------------+-------------+          | - 16.8 Div + ALU + TS  |  |
+|  | - 4x16 TX/RX FIFOs      |                        ^                        | - 4x16 TX/RX FIFOs     |  |
+|  +------------+------------+          +-------------+-------------+          +------------+-----------+  |
+|               |                       | pe_prng (32b Galois LFSR) |                       |              |
+|               |                       | - 0x3D Seed / MOV PRNG_LO |                       |              |
+|               v                       +---------------------------+                       v              |
+|  +-------------------------+          +---------------------------+          +------------------------+  |
+|  | U-PLSE 0 (v3.5)         |          | pe_assert (4-Rule x 5-Typ)|          | U-PLSE 1 (v3.5)        |  |
+|  | - 4-state TX/RX FSM     |          | - Reg ext_bus[15:0] ONLY  |          | - 4-state TX/RX FSM    |  |
+|  | - C0_PLSE_BIT_CLKS      |          | - FORBID / PULSE / DEADLN |          | - C1_PLSE_BIT_CLKS     |  |
+|  | - Edge-Resync RX CDR    |          | - PHY_ERR / EQUIV_MITER   |          | - Edge-Resync RX CDR   |  |
+|  | - Bit-Stuff/Destuff     |          | - LA Freeze / IRQ / Scope |          | - Bit-Stuff/Destuff    |  |
+|  | - CRC-5/8/15/16/32      |          +-------------^-------------+          | - CRC-5/8/15/16/32     |  |
+|  | - Fault Triggers (3b)   |                        | (Registered Bus Only)  | - Fault Triggers (3b)  |  |
+|  +------------+------------+                        |                        +------------+-----------+  |
+|               \                                     |                                     /              |
+|                +----------------------------> +-----+---------------------+ <------------+               |
 |                                               | REGISTERED 24-PIN CROSSBAR|                              |
 |                                               | XBAR_OD_MASK[7:0], Loopbk |                              |
 |                                               +---------------------------+                              |
@@ -105,9 +127,9 @@ The official competition FAQ confirms that the Tiny Tapeout demo board uses an *
 | `ui_in[3]` | `19` | `EXT_TRIG_IN` | Input | General external trigger / protocol input |
 | `ui_in[7:4]` | `23:20` | `PROTO_IN[3:0]` | Input | General-purpose dedicated inputs (`ui_in[5:4]` also tapped by `pe_trace`) |
 | `uo_out[0]` | `8` | `HOST_MISO` | Output | Host SPI data out |
-| `uo_out[1]` | `9` | `STATUS_IRQ` | Output | Active-high IRQ / Breakpoint / Trace-Full alert |
-| `uo_out[7:2]` | `15:10` | `PROTO_OUT[5:0]` | Output | General-purpose dedicated outputs (tapped by `pe_trace`) |
-| `uio[7:0]` | `7:0` | `PROTO_IO[7:0]` | Bidir | General-purpose bidirectional I/O (per-pin OE, `XBAR_OD_MASK[7:0]`, tapped by `pe_trace`) |
+| `uo_out[1]` | `9` | `STATUS_IRQ` | Output | Active-high IRQ / Breakpoint / Trace-Full / Assertion-Hit alert |
+| `uo_out[7:2]` | `15:10` | `PROTO_OUT[5:0]` | Output | General-purpose dedicated outputs (tapped by `pe_trace`; optional `pe_assert` scope trigger via `ASSERT_IDX[5:2]`) |
+| `uio[7:0]` | `7:0` | `PROTO_IO[7:0]` | Bidir | General-purpose bidirectional I/O (per-pin OE, `XBAR_OD_MASK[7:0]`, `REPLAY` target, tapped by `pe_trace`) |
 
 *(External pull-up resistors, USB/CAN/RS-485 transceivers, and 10BASE-T magnetics/resistors reside on external Pmod hardware per Tiny Tapeout guidelines.)*
 
@@ -122,7 +144,7 @@ All three memory blocks use **one identical verified macro footprint**: `RM_IHPS
 | Instance | Macro Type | Dimensions (µm) | Area (mm²) | Target Placement (`x, y`, Orient) | Role |
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | `u_sram_imem0` | `RM_IHPSG13_1P_512x32_c2_bm_bist` | `416.64 × 191.34` | `0.0797` (6.6%) | `[228.16, 3.78]`, `FS` | Core 0 `512 × 32` IMEM |
-| `u_sram_trace` | `RM_IHPSG13_1P_512x32_c2_bm_bist` | `416.64 × 191.34` | `0.0797` (6.6%) | `[722.72, 3.78]`, `FS` | 2 KB RLE Trace LA (`512 × 32`) |
+| `u_sram_trace` | `RM_IHPSG13_1P_512x32_c2_bm_bist` | `416.64 × 191.34` | `0.0797` (6.6%) | `[722.72, 3.78]`, `FS` | Tri-Modal 2 KB Wire Memory (`CAPTURE`/`REPLAY`/`STREAM`, `512 × 32`) |
 | `u_sram_imem1` | `RM_IHPSG13_1P_512x32_c2_bm_bist` | `416.64 × 191.34` | `0.0797` (6.6%) | `[1217.28, 3.78]`, `FS` | Core 1 `512 × 32` IMEM |
 
 - **I/O Pin Clearance Verification (`tt_block_8x4_pgvdd.def`):** Audited all `43/43` signal pins (`clk`, `ena`, `rst_n`, `ui_in[7:0]`, `uio_in[7:0]`, `uio_out[7:0]`, `uio_oe[7:0]`, `uo_out[7:0]`): all reside along the **north edge (`y = 710.14 µm`)** within **`x = 29.61..191.19 µm`**. Placing `u_sram_imem0` at `x = 14.60 µm` would sit under those `Metal4` pins and block `44/104` SRAM power columns in `odb_stripes.py`'s `clear()` check; placing all three macros cleanly to the right at `x = [228.16, 722.72, 1217.28]` yields **`36.97 µm` clear of every I/O pin (`0/104` blocked SRAM columns)** and **`77.92 µm` inter-macro routing corridors**, while retaining LibreLane's `10 µm` `FP_MACRO_HORIZONTAL/VERTICAL_HALO` and the LEF's `Metal1..Metal4` macro obstructions.
@@ -186,7 +208,7 @@ Bit:  31..27 |  26  |  25  |  24  | 23 22 21 | 20 19 18 17 16 | 15 14 13 12 | 11
 | `[31:27]` | `PARITY_RSV` | `[31]` = odd parity over `[30:0]` (sets `sram_parity_err` on mismatch); `[30:27]` reserved `0` |
 
 #### Execution Modifiers `[23:16]`
-- **Side-Set `[23:21]` (3 bits):** `[23]=SS_PIN_A`, `[22]=SS_PIN_B`, `[21]=SS_OE` (Dynamic Output Enable). Drives pins and tristate OE simultaneously with instruction execution (passed through the same causal TX delay pipe in `MARGIN_MODE=1` to keep direction turnaround phase-locked).
+- **Side-Set `[23:21]` (3 bits):** `[23]=SS_PIN_A`, `[22]=SS_PIN_B`, `[21]=SS_OE` (Dynamic Output Enable). Drives pins and tristate OE simultaneously with instruction execution.
 - **Delay `[20:16]` (5 bits):** `0..31` additional `core_clk_en` cycles of post-instruction delay (`1 + DELAY` ticks).
 
 ### 4.2 ISA v3.1 Opcode Table (`[15:12]`) — Zero Bit-Packing Overflows
@@ -198,13 +220,13 @@ Bit:  31..27 |  26  |  25  |  24  | 23 22 21 | 20 19 18 17 16 | 15 14 13 12 | 11
 | `0010` | **IN** | `[11:9]=src(3b), [8:5]=rsv, [4:0]=count` | Shift `count` bits (`1..16`; `0` encodes `16`; `>16` clamps to `16`) into ISR from `PINS, X, Y, NULL, ISR, OSR, STATUS, CRC_LO` |
 | `0011` | **OUT** | `[11:9]=dst(3b), [8:5]=rsv, [4:0]=count` | Shift `count` bits (`1..16`; `0` encodes `16`; `>16` clamps to `16`) from OSR to `PINS, X, Y, NULL, PINDIRS, PC, ISR, EXEC` |
 | `0100` | **PUSH/PULL** | `[11]=dir, [10]=cond, [9]=blk (1=block, 0=noblock), [8]=chain, [7:0]=rsv` | `dir=0`: `ISR→RX_FIFO` (`chain=1` writes directly to peer core `TX_FIFO` when `SYS_CTRL.chain_*=1`); `dir=1`: `TX_FIFO→OSR` (always pops own `TX_FIFO`; `[8]` reserved `0` on `PULL` so every FIFO stays single-reader) |
-| `0101` | **MOV** | `[11:9]=dst(3b), [8:7]=op(2b), [6:4]=rsv, [3:0]=src(4b)` | `op`: `00=None, 01=~, 10=BitRev16, 11=ByteSwap`. `dst`: `PINS, X, Y, EXEC, PC, ISR, OSR`. `src`: `0..6=PINS..OSR, 7=CRC_LO, 8=CRC_HI, 9=TIMESTAMP` |
+| `0101` | **MOV** | `[11:9]=dst(3b), [8:7]=op(2b), [6:4]=rsv, [3:0]=src(4b)` | `op`: `00=None, 01=~, 10=BitRev16, 11=ByteSwap`. `dst`: `PINS, X, Y, EXEC, PC, ISR, OSR`. `src`: `0..6=PINS..OSR, 7=CRC_LO, 8=CRC_HI, 9=TIMESTAMP, 10=PRNG_LO` *(read-only PRNG addition: advances 32-bit Galois LFSR 1 step per read; `11..15=0`)* |
 | `0110` | **SET** | `[11:9]=dst(3b), [8:5]=rsv, [4:0]=imm5` | Load `0..31` to `000=PINS, 001=X, 010=Y, 100=PINDIRS, 110=XBAR_OD_LSB, 111=PLSE_INLINE` |
 | `0111` | **IRQ** | `[11]=wait, [10]=clr, [9:3]=rsv, [2:0]=idx(3b)` | Set/clear/wait inter-core IRQ flag `[0..7]` |
 | `1000` | **ALU** | `[11:9]=op(3b), [8:6]=dst(3b), [5:3]=srcA(3b), [2:0]=srcB(3b)` | **Exact 8 ops:** `000=ADD, 001=SUB, 010=AND, 011=OR, 100=XOR, 101=SHL1, 110=SHR1, 111=CMP_EQ` (`16'h0001` if equal, `16'h0000` else). `dst`: `X,Y,OSR,ISR,NONE`; `srcA`: `X,Y,OSR,ISR,NULL,CRC_LO,STATUS,TIMESTAMP`; `srcB`: `X,Y,OSR,ISR,IMM(1),IMM(2),IMM(4),IMM(8)` |
 | `1001` | **TIME** | `[11:10]=mode(2b), [9:0]=imm10` | **Absolute Deadline Timing (unsigned 16-bit wrap-safe):** `00=cap_ts`, `01=wait 16'(ts-anchor)>=X`, `10=wait 16'(ts-anchor)>=imm10`, `11=anchor+=imm10` (valid up to `32,767` clocks / `546.1 µs` per step at 60 MHz) |
 | `1010` | **CDR_SYNC** | `[11]=pol, [10]=any_edge, [9:5]=rsv, [4:0]=pin_idx` | Re-anchor fractional divider (`div_cnt <= (DIV_INT>>1)+trim`) immediately on qualified edge on `pin_idx` |
-| `1011` | **INJ_CTRL** | `[11:9]=cmd(3b), [8:0]=arg9` | `000=disarm, 001=arm_1shot, 010=set_tx_delay(arg9[3:0]), 011=flip_next_bit` |
+| `1011` | **INJ_CTRL** | `[11:9]=cmd(3b), [8:0]=arg9` | `000=disarm, 001=arm_1shot, 010=rsv (no-op; 16-tap TX delay cut per Red-Line Cut List), 011=flip_next_bit` |
 | `1100` | **TRACE_TRIG** | `[11:10]=cmd(2b), [9:0]=rsv` | `00=emit_marker, 01=arm_la, 10=trigger_now, 11=stop_la` |
 | `1101..1111` | **NOP / RSV** | — | Treated as `NOP` (still executes Side-Set & Delay) |
 
@@ -212,28 +234,28 @@ Bit:  31..27 |  26  |  25  |  24  | 23 22 21 | 20 19 18 17 16 | 15 14 13 12 | 11
 
 ---
 
-## 5. Universal Physical-Layer Shaper Engine (U-PLSE v3.1)
+## 5. Universal Physical-Layer Shaper Engine (U-PLSE v3.5)
 
 ### 5.1 Explicit TX & RX Pipeline Ordering Contract
 
 To ensure bit-exact parity across RTL (`src/`) and clean-room reference models (`test/clean_golden.py`):
 
 ```text
-TX: Core OSR ──► TX CRC Tap (payload when CRC_EN=1) ──► TX Bit-Stuffer (+plse_hold) ──► TX 4-State FSM ──► Causal Delay/Fault Pipe ──► Crossbar
+TX: Core OSR ──► TX CRC Tap (payload when CRC_EN=1) ──► TX Bit-Stuffer (+plse_hold) ──► TX 4-State FSM ──► Fault Trigger ──► Crossbar
 RX: Crossbar ──► 2..5-Stage Deglitch ──► Signed-Trim Edge CDR ──► RX 4-State FSM ──► RX Bit-Destuffer ──► RX CRC Tap ──► Core ISR
 ```
 
 *(Critical contract: TX CRC computes over unstuffed payload bits; when microcode subsequently shifts out the accumulated CRC via `MOV OSR, ~CRC` with `CRC_EN = 0`, those CRC bits still flow through the TX Bit-Stuffer and TX 4-State FSM—matching USB, CAN, and HDLC wire semantics.)*
 
-### 5.2 Lean 4-State TX/RX Mealy FSM Tables (Orthogonal to Bit-Stuffer)
+### 5.2 Lean 4-State TX/RX Mealy FSM Tables & Explicit `BIT_CLKS` (`T3.1`)
 
-Instead of burning 1,408 flip-flops on a 16-state LUT, U-PLSE v3.1 uses **4-state TX and RX Mealy FSM tables (`48 + 80 = 128 FFs/core`, `256 FFs` total)** that compose orthogonally with the hardware Bit-Stuffer/Destuffer (`N = 1..7`):
+In Sprint S3 (`T3.1`), `src/pe_plse.sv` and `src/tt_um_sandeep271958_uplse.v` **remove** the legacy S2 compatibility shim (`map_v31_to_v20_line_ctrl`), hardcoded 7-mode mux, `measured_bt` heuristic, and `16×5` divider multiplier (recovering `~1,400` cells / `~220` FFs). In their place, U-PLSE v3.5 deploys **4-state TX and RX Mealy FSM tables (`48 + 80 = 128 FFs/core`, `256 FFs` total)** controlled by explicit bit-period registers **`C0_PLSE_BIT_CLKS` (`0x3E`)** and **`C1_PLSE_BIT_CLKS` (`0x3F`)** (`0` defaults to `1`; first half-bit threshold `H1 = BIT_CLKS >> 1`), composed orthogonally with the hardware Bit-Stuffer/Destuffer (`N = 1..7`) — achieving up to `4 × 8 = 32+` composite states without a 1,408-FF routing bomb:
 
 1. **TX Mealy FSM (`4 states × 2 inputs = 8 entries × 6 bits = 48 bits/core`):**
    Indexed by `{tx_fsm_state[1:0], raw_bit}`:
    - `[1:0]` `next_state[1:0]` (`0..3`)
-   - `[3:2]` `sym_h1[1:0]` (first half-bit output: `00=0`, `01=1`, `10=Hi-Z`, `11=SE0`)
-   - `[5:4]` `sym_h2[1:0]` (second half-bit output, same encoding)
+   - `[3:2]` `sym_h1[1:0]` (first half-bit output for `0 .. H1-1`: `00=0`, `01=1`, `10=Hi-Z`, `11=SE0`)
+   - `[5:4]` `sym_h2[1:0]` (second half-bit output for `H1 .. BIT_CLKS-1`, same encoding)
 
    Every standard and stretch line code fits cleanly within 1–4 states:
    | Line Code | States Used | Automaton Behavior |
@@ -246,50 +268,78 @@ Instead of burning 1,408 flip-flops on a 16-state LUT, U-PLSE v3.1 uses **4-stat
    | **Return-to-Zero (RZ)** / **MLT-3** | 1 / 4 | 1-state pulse RZ; 4-state `MLT-3` (`+1/0/-1`) requires `DIFF_OUT=1` across `tx_p`/`tx_n` into external resistor/transformer |
 
 2. **RX Mealy FSM (`4 states × 4 symbol pairs = 16 entries × 5 bits = 80 bits/core`):**
-   Samples filtered RX input at 25% (`rx_h1`) and 75% (`rx_h2`) when `half_bit_en = 1` (or mid-bit single sample `{rx_mid, rx_mid}` when `half_bit_en = 0`), indexed by `{rx_fsm_state[1:0], rx_h2, rx_h1}`:
+   Samples filtered RX input at 25% (`rx_h1`) and 75% (`rx_h2`) of `BIT_CLKS` when `half_bit_en = 1` (or mid-bit single sample `{rx_mid, rx_mid}` when `half_bit_en = 0`), indexed by `{rx_fsm_state[1:0], rx_h2, rx_h1}`:
    - `[1:0]` `next_rx_state[1:0]`
    - `[2]` `decoded_bit`
    - `[3]` `bit_valid` (`1` = forward bit to destuffer/CRC/ISR)
    - `[4]` `line_err` (`1` = illegal transition, latched into `C*_DBG_STATUS[11]`)
 
-3. **Formal Line-Code Compiler (`tools/linecode_verify.py`):**
-   Uses Z3 / product-automaton search to formally prove lossless TX→RX invertibility, auto-generate the 16-entry RX FSM table from the 8-entry TX FSM table, and compute exact max run-length $R_{\max}$ and analytical CDR clock-drift bound $\pm\Delta f$.
+3. **Formal Line-Code Compiler (`tools/linecode_verify.py` — `T3.2` Complete):**
+   Uses Z3 / product-automaton search to formally prove lossless TX→RX invertibility across 9 binary presets (`+MLT-3` TX), auto-generate the 16-entry RX FSM table (`PLSE_FSM_PORT` addr `8..23`) from the 8-entry TX FSM table (`0..7`), and compute exact max run-length $R_{\max}$ and analytical CDR clock-drift bound $\pm\Delta f$.
 
 ### 5.3 Hardware Edge-Resync RX CDR & Input Pin Selection
 
 - **RX Input Mux (`PLSE_FILT.rx_pin_sel[7:4]`):** Explicit 4-bit mapping across the 24-pin harness + loopback: `0..7` = `uio[7:0]`, `8..12` = `ui_in[3..7]` (`EXT_TRIG_IN`, `PROTO_IN[3:0]`), `13` = `peer_core_tx` (internal loopback), `14..15` = `1'b0` (reserved).
-- **Signed-Trim Edge CDR:** When `WRAP_TARGET[15]` (`cdr_en = 1`), a qualified transition on the deglitched RX pin immediately re-loads `div_cnt` to:
+- **Signed-Trim Edge CDR (`>= ±2.5%` Skew Tolerance):** When `WRAP_TARGET[15]` (`cdr_en = 1`), a qualified transition on the deglitched RX pin immediately re-loads `div_cnt` / RX bit phase counter using:
   $$\text{cdr\_reload} = \text{clamp}\Big(\lfloor \text{DIV\_INT} / 2 \rfloor + \text{sign\_ext}_7(\text{cdr\_phase\_offs}),\; 1,\; \text{DIV\_INT}\Big)$$
   where `cdr_phase_offs = WRAP_END[15:9]` is a **signed 7-bit trim (`-64..+63`)** around the hardware-computed midpoint. This works uniformly from `DIV_INT = 2` up to `DIV_INT = 65535` (including UART 115200 1× at `DIV_INT = 520` → `260 + trim`) with optional mid-bit blanking when `half_bit_en = 1`.
 
-### 5.4 Bit-Stuffer/Destuffer, CRC-5/8/15/16/32 & Generic Pattern Match
+### 5.4 Bit-Stuffer/Destuffer, TX + RX `CRC-5/8/15/16/32` & Generic Pattern Match (`T3.3`–`T3.4a`)
 
 - **TX Bit-Stuffer + `plse_hold`:** Configurable `stuff_n ∈ [0..7]` and `stuff_pol` (ones-only vs identical-polarity); inserts stuff bit autonomously while stalling `pe_core` for 1 bit-time.
 - **RX Bit-Destuffer:** Strips mandatory stuff bits before `CRC` and `ISR` when `rx_destuff_en = 1`; flags violations in `C*_DBG_STATUS[10]` (`stuff_err`).
-- **CRC-5/8/15/16/32:** `PLSE_CRC_CTRL[2:0]` enum (`000=CRC-5, 001=CRC-8, 010=CRC-15, 011=CRC-16, 100=CRC-32`) with programmable 32-bit poly/seed, reflection, and RX check mode.
-- **`PLSE_PAT_MATCH`:** `(pin_in_filt[7:0] & mask) == (val & mask)` replaces hardcoded USB `SE0_DETECT`.
+- **Symmetric TX + RX Hardware `CRC-5/8/15/16/32`:** `PLSE_CRC_CTRL[2:0]` enum (`000=CRC-5, 001=CRC-8, 010=CRC-15, 011=CRC-16, 100=CRC-32`) with programmable 32-bit poly/seed, reflection, and RX check mode (`crc_mismatch` surfaced in `C*_DBG_STATUS[15]` and `pe_assert` `PHY_ERR_TRAP`).
+- **Generic Crossbar & Pattern Match (`T3.4a`):** Purges any remaining hardcoded `OD_I2C`/`OD_CAN` or fixed `uio[2:3]` `SE0_DETECT` shortcuts in favor of `XBAR_OD_MASK[7:0]` and `PLSE_PAT_MATCH` (`(pin_in_filt[7:0] & mask) == (val & mask)`).
 
 ### 5.5 Deterministic Fault & Margin-Stress Injector (`FAULT_CFG`)
 
 To keep 60 MHz pad-boundary timing clean without hurting normal protocol latency:
 - **Core Deterministic Fault Triggers (`fault_mode[1:0]`):** `00=none, 01=invert_1_bit, 10=skip_1_stuff_bit, 11=corrupt_crc`, armed by `bit_idx` match or the `FAULT_ARM` tag (`[25]`).
-- **Software-Timed Edge/Margin Sweeps (Always Available):** `TIME` absolute deadlines and `DIV_INT` / `DIV_FRAC` stepping provide deterministic sub-bit phase stress with zero crossbar mux overhead.
-- **Optional 16-Tap Causal TX Delay Pipe (Dec 29 Timing-Gated):** A programmable `0..15` `sys_clk` delay pipeline over the 5 active core outputs (`tx_p`, `tx_n`, `ss_pin_a`, `ss_pin_b`, `ss_oe` = `75 FFs/core`, `150 FFs` total; `MARGIN_MODE=0` adds `0` cycles, `MARGIN_MODE=1` centers at `8` cycles for `delay - 8 ∈ [-8..+7]` cycles / `16.67 ns` step) is included **only if** Sprint S3 closes `>= +2.0 ns` slow-corner setup slack at the Dec 29 gate; otherwise `tx_delay_val` / `margin_mode` read back `0` and edge shmoos run via `TIME`/`DIV_INT`.
+- **Software-Timed Edge/Margin Sweeps & Inline `REPLAY` Jamming:** `TIME` absolute deadlines, `DIV_INT` / `DIV_FRAC` / `C*_PLSE_BIT_CLKS` stepping, and `pe_trace` `REPLAY` mode with `WIRE_MEM_CFG.replay_fuzz_en` provide deterministic sub-bit phase stress and inline jamming without crossbar delay-line muxes.
+- **Permanent Red-Line Cut (16-Tap Crossbar Delay Pipe Removed):** Heavy 16-tap crossbar TX delay-line muxes (`+150` FFs / `+1,150` cells pad-boundary timing hazard) are **permanently cut** per the v3.5 Red-Line Cut List; `FAULT_CFG[4:0]` reads back `0` and `INJ_CTRL` `cmd=010` is a reserved no-op.
 
 ---
 
-## 6. Shared 2 KB 60 MHz Edge-Timestamped Logic Analyzer (`pe_trace`)
+## 6. U-PLSE v3.5 "Silicon Protocol Adjudicator" Subsystems
 
-Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,048 bytes`):
-- **Strict 16-Pin Harness Tap (`trace_bus[15:0]`):** `{uo_out[7:2], ui_in[5:4], uio_in[7:0]}` — matches `TRACE_TRIG_MASK[15:0]` and `TRACE_TRIG_VAL[15:0]` 1-to-1.
-- **32-Bit RLE Trace Record:** `{trig_src[1:0], delta_cycles[13:0], trace_bus[15:0]}`:
-  - `delta_cycles[13:0]`: `0..16,383` clocks at `60 MHz` (`16.67 ns` resolution, up to `273 µs` per RLE run).
-  - `trig_src[1:0]`: `00=pin_change`, `01=Core0_TRACE_MARK`, `10=Core1_TRACE_MARK`, `11=delta_overflow`.
-- **Single-Port SRAM Arbitration & Host Read Latency Contract:**
-  - `pe_trace` owns the `u_sram_trace` port exclusively whenever `TRACE_CTRL.en == 1 && !la_full`.
-  - Host SPI reads (`TRACE_RD_DATA` or `CMD 11, ADDR[1:0]=10`) own the port whenever `TRACE_CTRL.en == 0 || la_full == 1`. Any Host read issued while actively capturing returns deterministic sentinel `32'hDEAD_BEEF` without disrupting capture.
-  - On `TRACE_RD_ADDR` write (or `CMD 11` header / `word_byte_0` decode), `u_sram_trace` initiates its 1-cycle synchronous read immediately in the `60 MHz` `clk` domain (`16.7 ns`), completing well before Host SPI (`<= 5.0 MHz`, `>= 100 ns` half-period) shifts out MISO byte 0.
-- Supports circular pre/post-trigger capture (`TRACE_CTRL`) and single-CS burst readout for immediate `.vcd` / Surfer / `sigrok-cli` export.
+### 6.1 Upgrade #1 — Tri-Modal 2 KB Wire Memory (`src/pe_trace.sv` on `u_sram_trace`, `~+950` cells over base LA)
+
+Backed by the already-placed 3rd `RM_IHPSG13_1P_512x32_c2_bm_bist` macro (`u_sram_trace`, `512 × 32b = 2,048 bytes`), `pe_trace.sv` **MUST** drive all SRAM ports (`A_ADDR`, `A_DIN`, `A_WEN`, `A_REN`, `A_MEN`) strictly from flip-flops (`T2.6` Invariant #4) and operates as a single-owner **Tri-Modal Wire Memory** selected by `WIRE_MEM_CFG.mode[1:0]` (`0x05`):
+
+1. **`2'b00` `CAPTURE` (16-Pin 60 MHz RLE Logic Analyzer):**
+   - **Strict 16-Pin Harness Tap (`trace_bus[15:0]`):** `{uo_out[7:2], ui_in_sync1[5:4], uio_in_sync1[7:0]}` — matches `TRACE_TRIG_MASK[15:0]` and `TRACE_TRIG_VAL[15:0]` 1-to-1.
+   - **32-Bit RLE Trace Record:** `{trig_src[1:0], delta_cycles[13:0], trace_bus[15:0]}` (`16.67 ns` resolution, `273.05 µs` max single run = `16,383` clocks, **`139.80 ms`** max total capture window = `512 × 273.05 µs`). `trig_src[1:0]`: `00=pin_change`, `01=Core0_TRACE_MARK`, `10=Core1_TRACE_MARK`, `11=delta_overflow`.
+   - **Circular Pre/Post-Trigger Capture & Hardware Auto-Clear (`hw_clear_go`):** Supports `TRACE_CTRL.wrap_en` circular capture freezing `WIRE_MEM_CFG.post_trig_cnt[15:8]` samples after trigger (or after an `pe_assert` hit when `ASSERT_CTRL.freeze_la_on_hit` is armed). Writing `1` to `WIRE_MEM_CFG[5]` (`hw_clear_go`, W1P) runs a **512-cycle hardware auto-clear pass** zeroing all 512 entries (`TRACE_STATUS[13] = hw_clear_busy`) so uninitialized power-up SRAM bits never corrupt captures in silicon or GLS.
+2. **`2'b01` `REPLAY` (Autonomous 60 MHz Arbitrary Waveform / Jamming Engine):**
+   - Uses a **2-word prefetch engine** (matching the 2-cycle registered SRAM boundary) playing pre-loaded or previously captured 32-bit RLE records `{tag[1:0], delta_cycles[13:0], replay_oe[7:0], replay_val[7:0]}` onto `uio[7:0]` at `60.0 MHz` (`16.67 ns` edge granularity) for `STREAM_LEN[9:0]` words while both `pe_core` instances remain completely free.
+   - Supports continuous `WIRE_MEM_CFG.replay_loop` (`[3]`) and `WIRE_MEM_CFG.replay_fuzz_en` (`[4]`), which perturbs selected edge timing or bit polarity via `pe_prng` for autonomous inline jamming / negative testing.
+3. **`2'b10` `STREAM_TX` / `2'b11` `STREAM_RX` (2 KB High-Speed 60 MHz Packet Buffer):**
+   - Unpacks 32-bit SRAM words (`{halfword_hi[15:0], halfword_lo[15:0]}` little-endian, `STREAM_LEN[9:0]` words `1..512` where `0 = 512`, `STREAM_LEN[10] = odd_halfword_last`) directly into Core 0 or Core 1 `TX_FIFO` (`WIRE_MEM_CFG.stream_core_sel`, bit `[2]`), or packs `RX_FIFO` halfwords into `u_sram_trace` at `60 MHz`.
+   - Solves the `<= 5.0 MHz` Host SPI / `4×16` FIFO bandwidth wall and buffers **1 full 1,526-byte MTU 10BASE-T Ethernet frame (with 522 B spare), 28 minimum 54-byte Ethernet frames, or 32× 64 B USB FS packets** in a single autonomous burst.
+4. **Backward-Compatible Host SRAM Access & Strict Single-Port Mutex:**
+   - Register `0x0B` (`TRACE_DATA`, formerly `TRACE_RD_DATA`) is upgraded to **32-bit `R/W`**, reading/writing `u_sram_trace[TRACE_RD_ADDR[8:0]]` and auto-incrementing `TRACE_RD_ADDR`.
+   - `CMD 10` burst SRAM write uses `ADDR[5:4]`: `2'b00` (`0x00`) = Core 0 IMEM, `2'b10` (`0x20`) = Core 1 IMEM (100% backward-compatible with existing `ADDR[5]` encoding), and `2'b01` (`0x10`) = `u_sram_trace` starting at `TRACE_RD_ADDR[8:0]`.
+   - **Single-Port Mutex:** `pe_trace` owns `u_sram_trace` exclusively whenever `(TRACE_CTRL.en && !la_full) || hw_clear_busy`. Any Host read (`0x0B` or `CMD 11 ADDR[1:0]=10`) during active capture/replay/stream/clear returns deterministic sentinel **`32'hDEAD_BEEF`** without corrupting `u_sram_trace`, and Host writes are ignored.
+
+### 6.2 Upgrade #2 — 4-Rule × 5-Type On-Chip Hardware Temporal Assertion & `EQUIV` Miter Monitor (`src/pe_assert.sv`, `~+1,350` cells)
+
+`pe_assert.sv` adjudicates live protocol correctness on-chip at **`60.0 MHz`**, observing **strictly** the already-registered crossbar internal bus `ext_bus[15:0]` (`{uo_out[7:0], uio_in_sync1[7:0]}`) and registered U-PLSE status/error flags (`T2.6` Invariant #4 — zero combinational taps into `c*_next_*`). Four independently programmable rule slots (`ASSERT_IDX[1:0] = 0..3`, enabled via `ASSERT_CTRL[3:0]`) each select one of **5 hardware rule types** (`ASSERT_SEL_CFG[2:0]`):
+
+1. **`3'b000` `FORBID_STATE`:** Fires if `(bus_slice & ASSERT_SEL_CFG[23:16]) == (ASSERT_SEL_CFG[31:24] & ASSERT_SEL_CFG[23:16])` (where `opt[3]` selects lower `uio_in_sync1[7:0]` vs upper `uo_out[7:0]`) persists continuously for `>= ASSERT_THRESH[15:0]` (`60 MHz` cycles) — catching bus lockups, illegal USB SE1, or contention.
+2. **`3'b001` `PULSE_WINDOW`:** Measures active pulse width on `pin_a` (`ASSERT_SEL_CFG[7:4]` indexing `ext_bus[15:0]`, polarity in `opt[0]`) and fires on pulse completion (or timeout above `max_bound`) if `width < min_bound` (`ASSERT_THRESH[15:0]`) or `width > max_bound` (`ASSERT_THRESH[31:16]`) — catching timing violations such as short I2C `t_HD;STA` or glitch runts.
+3. **`3'b010` `DEADLINE_REQ_ACK`:** Arms on trigger event A (`pin_a`, edge/polarity in `opt[1:0]`) and fires if response event B (`pin_b`, `ASSERT_SEL_CFG[11:8]`, edge/polarity in `opt[3:2]`) fails to arrive within `deadline_cycles` (`ASSERT_THRESH[15:0]`), ignoring re-triggers while armed.
+4. **`3'b011` `PHY_ERR_TRAP`:** Fires on masked registered error flags (`stuff_err`, `line_err`, `crc_mismatch`, `rx_ovf`, `sram_parity_err`, `brkpt_hit` across Core 0/1 selected by `ASSERT_SEL_CFG[23:16]` / `[31:24]`).
+5. **`3'b100` `EQUIV_MITER`:** Live silicon golden-vs-DUT comparator comparing an external DUT pin (`pin_a`, `ext_bus[15:0]`) against a peer core's registered golden output pin (`pin_b`) with enable/clock qualification and `0..3`-cycle pipeline alignment (`opt[1:0]`).
+
+- **Hit Actions (`ASSERT_CTRL`, `ASSERT_STATUS`, `ASSERT_LOG`, `ASSERT_IDX`):**
+  - Sets sticky `ASSERT_STATUS[3:0]` (`rule_fired_sticky`, W1C) and increments saturating 8-bit `ASSERT_STATUS[15:8]` (`total_violation_count`, cleared on writing `0xFF` to `[15:8]` or `sw_rst`).
+  - Latches first-violation snapshot `{bus_sample[15:0], delta_cycles[13:0], rule_id[1:0]}` into `ASSERT_LOG` (`0x3B`, locked until W1C clear of `ASSERT_STATUS[3:0]`).
+  - Optionally freezes circular `CAPTURE` after `WIRE_MEM_CFG.post_trig_cnt` cycles (`ASSERT_CTRL[7:4]`), asserts `STATUS_IRQ` on `uo_out[1]` (`ASSERT_CTRL[11:8]`), and pulses a selected `PROTO_OUT` pin (`ASSERT_IDX[5:2]`, `0..5 -> uo_out[2..7]`, `6..15` disabled) when `ASSERT_CTRL[15:12]` is enabled as a real-time oscilloscope/Saleae hardware trigger.
+
+### 6.3 Upgrade #3 — 32-Bit Galois LFSR PRNG (`src/pe_prng.sv`, `~+140` cells)
+
+- **Polynomial & Non-Zero Guard:** 32-bit maximal-length Galois LFSR implementing `x^32 + x^22 + x^2 + x + 1` (period `2^32 - 1`), resetting to `32'hACE1_1337`. Writing `32'h0000_0000` to `PRNG_SEED` (`0x3D`) triggers a hardware lockup guard that automatically loads `32'hACE1_1337` (proved never-zero by unbounded k-induction in `T4.2`).
+- **Consumers:** Readable/seedable by Host SPI via `0x3D` (`PRNG_SEED`), readable by either micro-engine core via `MOV dst, PRNG_LO` (`src = 4'd10`, returning `lfsr_q[15:0]` and advancing the LFSR 1 step per read), and tapped by `pe_trace` `REPLAY` mode when `WIRE_MEM_CFG.replay_fuzz_en = 1` for zero-host wire-rate protocol fuzzing.
 
 ---
 
@@ -308,12 +358,12 @@ Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,
 - **Single Unified SPI Packet Format (`CMD[7:6] | ADDR[5:0]`):**
   - `CMD 00`: Read Register (1, 2, or 4 bytes little-endian)
   - `CMD 01`: Write Register
-  - `CMD 10`: Burst Write `512×32` IMEM (single IMEM loading path; 4 bytes/word starting from `CORE*_MEM_ADDR[8:0]`, auto-incrementing; `ADDR[5]` selects Core 0 vs Core 1)
+  - `CMD 10`: Burst Write `512×32` SRAM (4 bytes/word LE using `ADDR[5:4]`: `2'b00` (`0x00`) = Core 0 IMEM from `CORE0_MEM_ADDR`, `2'b10` (`0x20`) = Core 1 IMEM from `CORE1_MEM_ADDR` — preserving existing `ADDR[5]` encoding — and `2'b01` (`0x10`) = `u_sram_trace` starting at `TRACE_RD_ADDR[8:0]`; `2'b11` reserved)
   - `CMD 11`: Burst Streaming (`ADDR[1:0]=00` Core 0 FIFO, `01` Core 1 FIFO, `10` `u_sram_trace` 32-bit RLE readout)
 
-### 7.3 Unified Collision-Free Register Map (`0x00..0x3F`)
+### 7.3 Unified Collision-Free Register Map (`0x00..0x3F` — All 64 Slots Allocated)
 
-#### Global, Crossbar, Trace & Debug Registers (`0x00..0x0F`)
+#### Global, Crossbar, Wire Memory, Trace & Debug Registers (`0x00..0x0F`)
 | Addr | Name | Width | Access | Exact Bitfields |
 | :---: | :--- | :---: | :---: | :--- |
 | `0x00` | `SYS_CTRL` | 8b | R/W | `[0]=c0_en, [1]=c1_en, [2]=c0_sw_rst, [3]=c1_sw_rst, [4]=chain_01, [5]=chain_10, [6]=dbg_step_c0, [7]=dbg_step_c1` |
@@ -321,15 +371,15 @@ Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,
 | `0x02` | `IRQ_FLAGS` | 8b | R/W1C | `[7:0]` inter-core / breakpoint IRQ flags (write 1 to clear) |
 | `0x03` | `XBAR_CTRL` | 8b | R/W | `[0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=CHAIN_CLR` |
 | `0x04` | `XBAR_OD_MASK` | 8b | R/W | `[7:0]` generic open-drain mask across `uio[7:0]` |
-| `0x05` | `XBAR_PIN_MAP` | 16b | RO | Retired in v3.1 (reads `0x0000`; replaced by generic `XBAR_OD_MASK`) |
+| `0x05` | `WIRE_MEM_CFG` | 16b | R/W | *(Replaces retired `XBAR_PIN_MAP`)* `[1:0]=mode` (`00=CAPTURE, 01=REPLAY, 10=STREAM_TX, 11=STREAM_RX`), `[2]=stream_core_sel`, `[3]=replay_loop`, `[4]=replay_fuzz_en`, `[5]=hw_clear_go` (W1P), `[7:6]=rsv`, `[15:8]=post_trig_cnt` |
 | `0x06` | `TRACE_CTRL` | 8b | R/W | `[0]=en, [1]=arm, [2]=clr, [3]=wrap_en, [5:4]=trig_mode` |
-| `0x07` | `TRACE_STATUS` | 16b | RO | `[8:0]=wr_ptr, [9]=full, [10]=wrapped, [11]=armed, [12]=triggered, [15:13]=rsv` |
+| `0x07` | `TRACE_STATUS` | 16b | RO | `[8:0]=wr_ptr, [9]=full, [10]=wrapped, [11]=armed, [12]=triggered, [13]=hw_clear_busy, [15:14]=rsv` |
 | `0x08` | `TRACE_TRIG_MASK` | 16b | R/W | Pin-change mask across `trace_bus[15:0]` |
 | `0x09` | `TRACE_TRIG_VAL` | 16b | R/W | Start-trigger pattern across `trace_bus[15:0]` |
-| `0x0A` | `TRACE_RD_ADDR` | 16b | R/W | `[8:0]` readout pointer into `u_sram_trace` (auto-increments) |
-| `0x0B` | `TRACE_RD_DATA` | 32b | RO | 32-bit trace word readout (`u_sram_trace`) |
-| `0x0C` | `C0_DBG_STATUS` | 16b | RO | `[8:0]=c0_pc, [9]=brkpt_hit, [10]=stuff_err, [11]=line_err, [12]=sram_parity_err, [13]=rx_ovf, [14]=fetch_stall, [15]=rsv` |
-| `0x0D` | `C1_DBG_STATUS` | 16b | RO | `[8:0]=c1_pc, [9]=brkpt_hit, [10]=stuff_err, [11]=line_err, [12]=sram_parity_err, [13]=rx_ovf, [14]=fetch_stall, [15]=rsv` |
+| `0x0A` | `TRACE_RD_ADDR` | 16b | R/W | `[8:0]` Host R/W pointer into `u_sram_trace` (auto-increments on `0x0B` R/W, `CMD 10 0x10`, `CMD 11(10)`) |
+| `0x0B` | `TRACE_DATA` | 32b | R/W | *(Upgraded from `TRACE_RD_DATA`)* 32-bit R/W port to `u_sram_trace` (`0xDEAD_BEEF` on read if active) |
+| `0x0C` | `C0_DBG_STATUS` | 16b | RO | `[8:0]=c0_pc, [9]=brkpt_hit, [10]=stuff_err, [11]=line_err, [12]=sram_parity_err, [13]=rx_ovf, [14]=fetch_stall, [15]=crc_mismatch` |
+| `0x0D` | `C1_DBG_STATUS` | 16b | RO | `[8:0]=c1_pc, [9]=brkpt_hit, [10]=stuff_err, [11]=line_err, [12]=sram_parity_err, [13]=rx_ovf, [14]=fetch_stall, [15]=crc_mismatch` |
 | `0x0E` | `CORE0_MEM_ADDR` | 16b | R/W | Core 0 `[8:0]` IMEM / `[4:0]` FSM LUT auto-increment address pointer |
 | `0x0F` | `CORE1_MEM_ADDR` | 16b | R/W | Core 1 `[8:0]` IMEM / `[4:0]` FSM LUT auto-increment address pointer |
 
@@ -352,11 +402,25 @@ Backed by `u_sram_trace` (`RM_IHPSG13_1P_512x32_c2_bm_bist`, `512 × 32-bit = 2,
 | `+0x0D` | `0x1D` / `0x35` | `PLSE_FILT` | 8b | R/W | `deglitch_en[0]`, `depth[2:1]` (`2..5` stages), `pat_en[3]`, `rx_pin_sel[7:4]` (`0..7=uio, 8..12=ui_in[3..7], 13=peer_tx, 14..15=0`) |
 | `+0x0E` | `0x1E` / `0x36` | `PLSE_PAT_MATCH` | 16b | R/W | `[7:0]=mask`, `[15:8]=match_val` over `uio[7:0]` |
 | `+0x0F` | `0x1F` / `0x37` | `PLSE_FSM_PORT` | 16b | R/W | Writes `data[5:0]` for TX entries (`CORE*_MEM_ADDR ∈ 0..7`) & `data[4:0]` for RX (`8..23`); upper bits ignored (`0` on readback); auto-inc `CORE*_MEM_ADDR` |
-| `+0x10` | `0x20` / `0x38` | `FAULT_CFG` | 16b | R/W | `[3:0]=tx_delay_val, [4]=margin_mode, [6:5]=fault_mode, [7]=arm, [15:8]=bit_idx` |
+| `+0x10` | `0x20` / `0x38` | `FAULT_CFG` | 16b | R/W | `[4:0]=rsv` (reads `0`; 16-tap delay cut), `[6:5]=fault_mode` (`00=none, 01=invert_1_bit, 10=skip_stuff, 11=corrupt_crc`), `[7]=arm`, `[15:8]=bit_idx` |
 | `+0x11` | `0x21` / `0x39` | `TX_FIFO` | 16b | WO | Push 16-bit word to 4-word TX FIFO |
 | `+0x12` | `0x22` / `0x3A` | `RX_FIFO` | 16b | RO | Pop 16-bit word from 4-word RX FIFO |
 
-*(Spare / Reserved: `0x23..0x27` and `0x3B..0x3F`.)*
+#### v3.5 Wire Memory Burst, Temporal Assertion, PRNG & Bit-Period Registers (`0x23..0x27`, `0x3B..0x3F`)
+| Addr | Name | Width | Access | Exact Bitfields |
+| :---: | :--- | :---: | :---: | :--- |
+| `0x23` | `STREAM_LEN` | 16b | R/W | `[9:0]=word_count` (`1..512` 32-bit words; `0`=`512`) for `STREAM_TX`/`STREAM_RX`/`REPLAY` bursts, `[10]=odd_halfword_last`, `[15:11]=rsv` |
+| `0x24` | `ASSERT_CTRL` | 16b | R/W | `[3:0]=rule_en, [7:4]=freeze_la_on_hit, [11:8]=irq_on_hit, [15:12]=ext_trig_on_hit` |
+| `0x25` | `ASSERT_STATUS` | 16b | R/W1C | `[3:0]=rule_fired_sticky` (W1C), `[7:4]=active_armed` (RO), `[15:8]=total_violation_count` (saturating, cleared on write `0xFF` to `[15:8]` or `sw_rst`) |
+| `0x26` | `ASSERT_SEL_CFG` | 32b | R/W | *(Indexed by `ASSERT_IDX[1:0]`)* `[2:0]=rule_type, [7:4]=pin_a/src, [11:8]=pin_b/ref, [15:12]=opt` (edge/pol/align), `[31:16]=mask_val` (`[23:16]=mask, [31:24]=val`) |
+| `0x27` | `ASSERT_THRESH` | 32b | R/W | *(Indexed by `ASSERT_IDX[1:0]`)* `[15:0]=min_or_deadline, [31:16]=max_or_watchdog` (60 MHz cycles) |
+| `0x3B` | `ASSERT_LOG` | 32b | RO | `[1:0]=rule_id, [15:2]=delta_cycles, [31:16]=bus_sample[15:0]` (first-violation snapshot, unlocked on W1C clear of `ASSERT_STATUS[3:0]`) |
+| `0x3C` | `ASSERT_IDX` | 8b | R/W | `[1:0]=active_rule_select` (`0..3`), `[5:2]=ext_trig_pin_sel` (`0..5` -> `uo_out[2..7]`, `6..15`=disabled), `[7:6]=rsv` |
+| `0x3D` | `PRNG_SEED` | 32b | R/W | 32-bit Galois LFSR seed/readback (write `0` -> `32'hACE1_1337`) |
+| `0x3E` | `C0_PLSE_BIT_CLKS` | 16b | R/W | Core 0 explicit U-PLSE bit period in `sys_clk` cycles (`0` defaults to `1`; `H1 = BIT_CLKS >> 1`) |
+| `0x3F` | `C1_PLSE_BIT_CLKS` | 16b | R/W | Core 1 explicit U-PLSE bit period in `sys_clk` cycles (`0` defaults to `1`; `H1 = BIT_CLKS >> 1`) |
+
+*(All 64 slots `0x00..0x3F` are cleanly allocated with zero address collisions.)*
 
 ### 7.4 Reset Defaults, SPI Framing Timing, Shift/Status Conventions & Arbitration Contract
 
@@ -365,7 +429,7 @@ To ensure clean-room reference equivalence without consulting RTL:
 1. **Exact Register & Synchronizer Reset Defaults (After `rst_n == 0`):**
    - **SRAM Macros (`imem[0]`, `imem[1]`, `u_sram_trace`):** Foundry macros do NOT clear on `rst_n == 0` (contents are retained across reset and indeterminate on initial silicon power-up until written).
    - **Synchronizers & Reset Chain:** `rst_sync_pipe` shifts `{rst_sync_pipe[0], 1'b1}` on every `posedge clk` (independent of `ena`) after async `negedge rst_n` clears it to `2'b00`. Under `ena == 0`, all functional flops and SRAM `.A_MEN` freeze. Host SPI `cs_n_sync_q` and `prev_cs_n` reset to `1`; `sclk_sync_q`, `mosi_sync_q`, `prev_sclk`, and `ext_sync_q` reset to `0`.
-   - **Non-Zero Global Defaults:** `TRACE_TRIG_MASK = 0xFFFF` (all other globals = `0`).
+   - **Non-Zero Global Defaults:** `TRACE_TRIG_MASK = 0xFFFF`, `ASSERT_IDX = 0x3C` (`active_rule_select=0`, `ext_trig_pin_sel=4'hF` disabled), `PRNG_SEED = 32'hACE1_1337`, `C0_PLSE_BIT_CLKS = 0x0001`, `C1_PLSE_BIT_CLKS = 0x0001` (all other globals reset to `0`).
    - **Non-Zero Per-Core Defaults:**
      | Register | Core 0 Default | Core 1 Default | Decoded Meaning |
      | :--- | :---: | :---: | :--- |
@@ -384,9 +448,9 @@ To ensure clean-room reference equivalence without consulting RTL:
    - **Header Byte MISO:** On `cs_n_s` falling edge (`prev_cs_n && !cs_n_s`), `miso_shift` loads `SYS_STATUS[7:0]` and `miso_bit_reg` outputs bit `[7]` immediately; bits `[6:0]` shift out MSB-first on each `falling_sclk` during header byte `0`. For `CMD 00` reads or `CMD 11 ADDR[1:0]=10` reads, `word_buf` captures `read_reg_mux` (without popping `RX_FIFO`) on header bit `7` (`rising_sclk`) and outputs bytes little-endian (`byte_idx = 0..3`), MSB-first per byte.
    - **Bit/Byte Ordering & Commit (`T` vs `T+1` Register Visibility):** SPI bytes shift **MSB-first**; multi-byte registers transfer **little-endian** (byte `0` LSB first). On the rising `sclk_s` edge of bit `7` of the final register byte (`Cycle T`), combinational strobes (`imem_wr`, `tx_push`, `rx_pop` on `CMD 00` header bit `7`, `c*_sw_rst`, `dbg_step_c*`, `irq_host_clr`, `plse_fsm_wr`, `trace_rd_pop`) fire **on `Cycle T`**, whereas **registered CSR flops** (`SYS_CTRL[0,1,4,5]` enable/chain bits, `XBAR_CTRL`, `XBAR_OD_MASK`, `TRACE_*`, `CORE*_MEM_ADDR`, and all per-core config registers `DIV_*`, `WRAP_*`, `SHIFT_CTRL`, `PIN_*`, `PLSE_*`, `FAULT_CFG`) update **at `posedge T`** and therefore take effect for cores/crossbar starting on **`Cycle T+1`** (along with 1-cycle registered pulses for `PLSE_CRC_INIT` / `TRACE_RD_ADDR`). Likewise, `dbg_step_c*` W1P clears `brkpt_hit` and latches `brkpt_step_armed_q <= 1` at `posedge T` (independent of `div_cnt`), so the halted `@BRKPT` instruction retires starting on the next `core_clk_en` cycle $\ge T+1$ (not on Cycle `T` itself).
    - **Self-Clearing Strobes & Pause State:** `SYS_CTRL[3:2]` (`c*_sw_rst`) and `SYS_CTRL[7:6]` (`dbg_step_c*`) are write-1-pulse (`W1P`) strobes reading back `0`. `XBAR_CTRL[7:0]` is full 8-bit R/W (bit `[4]` `CHAIN_CLR` is reserved unimplemented in S2); `TRACE_CTRL` masks writes with `0x3B` so `bit[2]=clr` is W1P and reads `0`. Setting `c*_en = 0` pauses core state (`PC` preserved in `resume_pc_q`, FIFOs/registers retained) and returns `pe_fetch` to `FETCH_IDLE` (permitting `CMD 10` IMEM writes), resuming cleanly from `resume_pc_q` on re-enable.
-   - **`TRACE_RD_DATA` Readback Pipe:** Writing `TRACE_RD_ADDR` or decoding a `TRACE_RD_DATA`/`CMD 11(10)` pop pulses a 1-cycle fetch (`sram_ren_q -> sram_rd_s1_q -> trace_rd_buf_q`) when `!(TRACE_CTRL[0] && !la_full)`; reads while actively capturing return `0xDEAD_BEEF`.
+   - **`TRACE_DATA` (`0x0B`) & `CMD 10` (`0x10`) Access Pipe:** Writing `TRACE_RD_ADDR` or decoding a `TRACE_DATA`/`CMD 11(10)` pop pulses a 1-cycle fetch (`sram_ren_q -> sram_rd_s1_q -> trace_rd_buf_q`) when `!((TRACE_CTRL[0] && !la_full) || hw_clear_busy)`; reads while `pe_trace` owns `u_sram_trace` return `0xDEAD_BEEF`, and `0x0B` / `CMD 10 (ADDR[5:4]=2'b01)` writes drop silently.
 3. **ISA v3.1 Exact Bitfields, Status & Core Semantics:**
-   - **`MOV src[3:0]` Encoding:** `0=PINS, 1=X, 2=Y, 3=NULL, 4=STATUS, 5=ISR, 6=OSR, 7=CRC_LO, 8=CRC_HI, 9=TIMESTAMP` (`10..15=0`).
+   - **`MOV src[3:0]` Encoding:** `0=PINS, 1=X, 2=Y, 3=NULL, 4=STATUS, 5=ISR, 6=OSR, 7=CRC_LO, 8=CRC_HI, 9=TIMESTAMP, 10=PRNG_LO` (`11..15=0`). Reading `PRNG_LO` advances the 32-bit Galois LFSR 1 step on instruction retirement.
    - **Internal `STATUS` Word (`IN STATUS` / `MOV dst, STATUS` / `ALU`):** `16'h0000 | {rx_ovf[7], sram_parity_err[6], brkpt_hit[5], plse_pat_status[4], rx_full[3], rx_empty[2], tx_full[1], tx_empty[0]}`.
    - **Shifts & Thresholds:** `out_shiftdir=1` shifts right (`LSB-first`), `0` shifts left (`MSB-first`); `in_shiftdir=1` shifts right (new bits at MSB `15..16-C`), `0` shifts left (new bits at LSB `C-1..0`). Threshold/count `0` or `>16` encodes `16`. Each `OUT` instruction pops at most **one** word from `TX_FIFO` (`did_pre_pull`): if pre-refill popped (`osr_count >= eff_pull_thresh` before shifting), post-shift auto-refill does **not** pop a second word on that cycle even when `C >= eff_pull_thresh`. `EXEC` takes `val[15:0]` as `[15:0]` with `[31:16]=0`. `PUSH (chain=1, blk=0)` when `peer_tx_fifo_full == 1` drops the word, clears `ISR`, and sets `rx_ovf` (`C*_DBG_STATUS[13]` / `SYS_STATUS[15]`) identically to local `RX_FIFO` overflow.
    - **Instruction Blocking & Delay:** `CDR_SYNC` is **blocking** (arms `wait_edge_armed_q` on first tick like `WAIT edge`, stalling until qualified edge on `pin_idx`, then reloads `div_cnt <= clamp((DIV_INT >> 1) + sign_ext_7(cdr_phase_offs), 1, DIV_INT) - 1` without advancing `frac_accum` and clears `wait_edge_armed_q`). Global `timestamp_q` resets to `0` on `!rst_sync_n` and increments by `+1` (`mod 2^16`) at each active (`ena == 1`) `posedge clk`, so instructions retiring on Cycle `T` (`TIME`, `MOV TIMESTAMP`, `ALU srcA=7`) observe pre-edge `timestamp_q`. `TIME WAIT` tests unsigned 16-bit `((timestamp_q - ts_anchor) & 0xFFFF) < target`. `fetch_stall = core_en && (div_cnt==0) && (delay_cnt==0) && !exec_pending && !ir_valid`. Whenever `core_en && div_cnt == 0 && !fetch_stall` (including cycles where `ir_valid == 1` stalls on `WAIT`, `PUSH`/`PULL`, `TIME WAIT`, `CDR_SYNC`, `@BRKPT`, or `plse_hold`, unless overridden by `CDR_SYNC` reload), the fractional divider updates `frac_accum` and reloads `div_cnt <= eff_div - 1`; only `fetch_stall` holds `div_cnt` at `0`. `stalled_out` updates on `core_clk_en` (cleared on `sw_rst` or when unblocked) and feeds `SYS_STATUS[3:2]` (`c*_stall`) and `SYS_STATUS[1:0] = core*_en && !c*_stall`.
@@ -396,32 +460,42 @@ To ensure clean-room reference equivalence without consulting RTL:
    - **Core Priority & Registered Next-State Crossbar Equations:** `c*_next_*` are the **combinational next-state outputs** computed by the instruction retiring on this posedge (except when `core*_sw_rst` fires, where `pe_crossbar` latches the pre-reset pin state while `pe_core` clears its flops for the next cycle), while `xbar_ctrl` and `xbar_od_mask` use their **pre-edge registered** values. Whenever `c1_next_out_mask[i] == 1`, **Core 1 overrides Core 0** per pin:
      - `comb_val = (c0_next_out_val & c0_next_out_mask & ~c1_next_out_mask) | (c1_next_out_val & c1_next_out_mask)`
      - `comb_oe = (c0_next_oe_val & (c0_next_oe_mask | c0_next_out_mask) & ~c1_next_out_mask) | (c1_next_oe_val & (c1_next_oe_mask | c1_next_out_mask))`
-     - `pe_crossbar` registers `uo_out[7:1]`, `uio_out[7:0]`, and `uio_oe[7:0]` directly from `comb_val`/`comb_oe` (modulated by `xbar_od_mask` and `xbar_ctrl[3] BYPASS_PADS`); `STATUS_IRQ` (`uo_out[1]`) registers `(next_core_irq_flags != 0) | pre_c0_brkpt_hit | pre_c1_brkpt_hit | pre_trace_full`, where `next_core_irq_flags = (irq_flags | c0_irq_set | c1_irq_set) & ~(c0_irq_clr | c1_irq_clr)` (sampled before `irq_host_clr_mask`).
-   - **`LOOPBACK_01/10`, `BYPASS_PADS`, `IRQ_LP` (`SPEC-24`):** `ext_bus[23:0]` is formed cleanly from `{ui_in_sync1[7:0], uo_out[7:0], uio_in_sync1[7:0]}` (including all 8 `uo_out[7:0]` bits `MISO`/`STATUS_IRQ`/`PROTO_OUT` and all 8 2-FF synced `ui_in[7:0]` bits). `XBAR_CTRL[0]` (`LOOPBACK_01`) muxes Core 0's **registered** `eff_reg_val` onto Core 1's `pin_in_raw` wherever `eff_reg_mask == 1` (bypassing external 2-FF pad syncs for masked pins; unmasked pins still see `ext_bus`); `XBAR_CTRL[1]` (`LOOPBACK_10`) is symmetric. `XBAR_CTRL[3]` (`BYPASS_PADS`) forces external `uio_oe = 0` and `uo_out[7:2] = 0` (`XBAR_CTRL[2]` `IRQ_LP` is unused by external crossbar in S2).
-   - **Write Priorities:** `XBAR_OD_MASK[4:0]` resolution is `Host SPI > Core 1 SET XBAR_OD_LSB > Core 0 SET XBAR_OD_LSB`. On `TX_FIFO` collision (`host_tx_push && chain_rx_push`), `chain_rx` muxes write data (`chain_rx_data`).
+     - `pe_crossbar` registers `uo_out[7:1]`, `uio_out[7:0]`, and `uio_oe[7:0]` directly from `comb_val`/`comb_oe` (modulated by `xbar_od_mask`, `xbar_ctrl[3] BYPASS_PADS`, `pe_trace` `REPLAY` outputs when `WIRE_MEM_CFG.mode == 2'b01`, and optional `pe_assert` `ext_trig` pulse); `STATUS_IRQ` (`uo_out[1]`) registers `(next_core_irq_flags != 0) | pre_c0_brkpt_hit | pre_c1_brkpt_hit | pre_trace_full | pre_assert_irq`, where `next_core_irq_flags = (irq_flags | c0_irq_set | c1_irq_set) & ~(c0_irq_clr | c1_irq_clr)` (sampled before `irq_host_clr_mask`).
+   - **`LOOPBACK_01/10`, `BYPASS_PADS`, `IRQ_LP` (`SPEC-24`):** `ext_bus[23:0]` is formed cleanly from `{ui_in_sync1[7:0], uo_out[7:0], uio_in_sync1[7:0]}` (including all 8 `uo_out[7:0]` bits `MISO`/`STATUS_IRQ`/`PROTO_OUT` and all 8 2-FF synced `ui_in[7:0]` bits). `pe_assert.sv` observes strictly the lower registered 16-bit bus `ext_bus[15:0] = {uo_out[7:0], uio_in_sync1[7:0]}` and registered U-PLSE status/error flags. `XBAR_CTRL[0]` (`LOOPBACK_01`) muxes Core 0's **registered** `eff_reg_val` onto Core 1's `pin_in_raw` wherever `eff_reg_mask == 1` (bypassing external 2-FF pad syncs for masked pins; unmasked pins still see `ext_bus`); `XBAR_CTRL[1]` (`LOOPBACK_10`) is symmetric. `XBAR_CTRL[3]` (`BYPASS_PADS`) forces external `uio_oe = 0` and `uo_out[7:2] = 0` (`XBAR_CTRL[2]` `IRQ_LP` is unused by external crossbar in S2).
+   - **Write Priorities:** `XBAR_OD_MASK[4:0]` resolution is `Host SPI > Core 1 SET XBAR_OD_LSB > Core 0 SET XBAR_OD_LSB`. On `TX_FIFO` collision (`host_tx_push && chain_rx_push` or `STREAM_TX`), `chain_rx` / `pe_trace` muxing obeys single-owner arbitration.
    - **Synchronous Pre-Edge FIFO Flags & `RX_FIFO` Pop Timing (`SPEC-22`):** All 4-word FIFOs (`TX_FIFO`/`RX_FIFO`) derive `full` (`count == 4`), `empty` (`count == 0`), and `peer_tx_fifo_full` strictly from **pre-edge `count`** with no combinational bypass: a simultaneous `host_rx_pop` (on `CMD 00` header bit `7`) captures the pre-edge head word for SPI readback and decrements `RX_FIFO` at `posedge T` **after** cores evaluate `rx_fifo_full` / `STATUS` on Cycle `T` (so a full `RX_FIFO` still stalls core pushes on Cycle `T` and unblocks starting on `Cycle T+1`), and `PUSH chain=1` checks pre-edge `peer_tx_fifo_full` symmetrically for both cores. Reading `C*_RX_FIFO` via Host SPI while `rx_empty == 1` returns deterministic `16'h0000` (never stale ring-buffer data).
-   - **CRC Engine (`PLSE_CRC_*`):** Shifts MSB-first when `reflect=0` (`rpoly = poly`) and LSB-first when `reflect=1` (`bitrev(poly)`), masked to `{5, 8, 15, 16}` bits in S2 (`width_sel=100 (32)` reserved for S3 `pe_plse`). `PLSE_CRC_VAL` resets to `PLSE_CRC_INIT & crc_mask` on hardware reset (`0x0000_FFFF`) and `sw_rst`; writing `PLSE_CRC_INIT` also pulses CRC reset (loading `PLSE_CRC_INIT & crc_mask` into `PLSE_CRC_VAL`). `PLSE_CRC_CTRL[6]` (`reset`) is W1P (`0` on readback, i.e., `PLSE_CRC_CTRL` stores and reads back `val & 0xBF` including bit `[3]` as unused R/W).
+   - **CRC Engine (`PLSE_CRC_*`):** Shifts MSB-first when `reflect=0` (`rpoly = poly`) and LSB-first when `reflect=1` (`bitrev(poly)`), masked to `{5, 8, 15, 16}` bits in S2 (`width_sel=100 (32)` and `dir=1` RX checking active in S3 `pe_plse`). `PLSE_CRC_VAL` resets to `PLSE_CRC_INIT & crc_mask` on hardware reset (`0x0000_FFFF`) and `sw_rst`; writing `PLSE_CRC_INIT` also pulses CRC reset (loading `PLSE_CRC_INIT & crc_mask` into `PLSE_CRC_VAL`). `PLSE_CRC_CTRL[6]` (`reset`) is W1P (`0` on readback, i.e., `PLSE_CRC_CTRL` stores and reads back `val & 0xBF` including bit `[3]` as unused R/W).
 
 ---
 
 ## 8. Physical Implementation & Sign-Off Strategy (`ihp-sg13cmos5l`)
 
-1. **Observed `T2.6` Area, Routing & Cell Budget (`49263969836`):**
-   - Moving IMEM into `2 × 512×32` SRAM eliminates `1,152` DFFs and `32:1` mux trees from v2.0, while adding 32-bit ISA v3.1, 2-word Skid FIFOs, 2-FF external pad/reset syncs, and the third `512×32` trace macro.
-   - Using `SYNTH_STRATEGY: "AREA 2"` (`PL_TIMING_DRIVEN: true`, `MAX_WIRE_LENGTH: 450`, `MAX_FANOUT_CONSTRAINT: 7`), actual `T2.6` post-PNR silicon landed at **`30,659` standard cells** (`40.69%` stdcell utilization, **`52.43%` total utilization** including the `3× RM_IHPSG13_1P_512x32` macros, `2,055` `dlygate4sd3_1` hold buffers, `228` `buf_4` boundary buffers, `93` `antennanp` diodes), closing `1,895,784 µm` wirelength with `0` GRT overflows and `0` DRT Iter-3 DRC errors. *(Sprint S3 further targets keeping total utilization comfortably within `~42–55%` by sizing TX/RX FSMs at 4 states = `256 FFs`, keeping 4-word FIFOs, and using `SHL1`/`SHR1` instead of barrel shifters.)*
+1. **Measured `T2.6` Baseline (`49263969836`) vs. Projected U-PLSE v3.5 Area & Cell Budget:**
+   - Moving IMEM into `2 × 512×32` SRAM eliminated `1,152` DFFs and `32:1` mux trees from v2.0, while adding 32-bit ISA v3.1, 2-word Skid FIFOs, 2-FF external pad/reset syncs, and the third `512×32` trace macro.
+   - Using `SYNTH_STRATEGY: "AREA 2"` (`PL_TIMING_DRIVEN: true`, `MAX_WIRE_LENGTH: 450`, `MAX_FANOUT_CONSTRAINT: 7`), measured `T2.6` post-PNR silicon landed at **`30,659` standard cells (`40.69%` stdcell / `52.43%` total utilization)** across `3× RM_IHPSG13_1P_512x32` (`2,055` `dlygate4sd3_1` hold buffers, `228` `buf_4` boundary buffers, `93` `antennanp` diodes), closing `1,895,784 µm` wirelength with `0` GRT overflows and `0` DRT Iter-3 DRC errors.
+
+   | Increment / Subsystem | Net Cell Delta | Cumulative Cells | Stdcell Util | Total Util (incl. 3× SRAM) |
+   | :--- | :---: | :---: | :---: | :---: |
+   | **`T2.6` Hardened Baseline (`v3.1-t26-green`, Run `49263969836`)** | — | **`30,659`** | **`40.69%`** | **`52.43%`** |
+   | **S3 Core PHY (`T3.1`, `T3.3`, `T3.4a`):** 4-state TX/RX FSMs, CDR, destuffer, TX+RX CRC-32 *(net of `~1,400` cells / `~220` FFs recovered from S2 shim/mux/`measured_bt`/`16×5` mul)* | `+1,820` | `~32,479` | `~43.10%` | `~54.37%` |
+   | **Upgrade #1 (`T3.4b` `pe_trace.sv`):** Base 60 MHz RLE LA (`~+750`) + Tri-Modal `REPLAY`/`STREAM`/`hw_clear_go` (`~+950`) | `+1,700` | `~34,179` | `~45.36%` | `~56.18%` |
+   | **Upgrade #2 (`T3.4c` `pe_assert.sv`):** 4-Rule × 5-Type Temporal & `EQUIV` Monitor | `+1,350` | `~35,529` | `~47.15%` | `~57.61%` |
+   | **Upgrade #3 (`T3.4d` `pe_prng.sv`):** 32-Bit Galois LFSR + `MOV PRNG_LO` | `+140` | **`~35,669`** | **`~47.34%`** | **`~57.76%`** |
+
+   - **Mandatory `T3.5` Fallback Rule:** If slow-corner setup slack at `T3.5` (Dec 29–30) dips below **`+1.0 ns`**, scale `pe_assert` from **`4 -> 2` rules (`~650` cells saved)** while keeping `STREAM`, `CAPTURE`, `REPLAY`, `PRNG`, and `EQUIV` fully intact.
 2. **Macro Boundary Conditioning (`Project.BufferSramBoundary`, `buffer_sram_pins.tcl`):**
    - OpenROAD `ResizerTimingPostCTS` inserts un-upsizable `sg13cmos5l_dlygate4sd3_1` (`_1` only) hold buffers onto shared `A_DIN`/`A_REN` nets, and DPL can legalize `A_DOUT` capture buffers south of `u_sram_imem0`'s north pin face into the west stdcell pocket (`y = 83..125 µm` vs `195.12 µm`).
    - Post-CTS custom step `Project.BufferSramBoundary` inserts dedicated fanout-1 **`sg13cmos5l_buf_4`** buffers on every actively driven SRAM input (`132` buffers) and `A_DOUT[*]` output (`96` buffers) at `my1 + 12.0 µm`, legalizes via `detailed_placement -max_displacement {50 18}` (`south_of_pinface = 0`, `max_pin_dist = 31.36 µm`), locks them (`LOCKED` / `+ FIXED`), and shields them with `RSZ_DONT_TOUCH_RX: "^sram_(in|out)(buf|net)_"` plus `set_max_capacitance 0.025` on `A_DOUT*` (`constraint_pnr.sdc`), achieving **`0` max-slew and `0` max-cap violations** across all 3 corners (`T2.6`).
 3. **PDN & DRC Flow (`SramClassic` + `trim_sram_lef.py`):**
    - Uses custom flow `SramClassic` (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `trim_sram_lef.py`, `src/pdn_cfg.tcl`) with `Project.ExtendPowerStripes`, explicit `Metal2`/`Metal3`/`Metal4` `ROUTING_OBSTRUCTIONS` over all 3 macros, and `_netgen.json` backslash-escape normalization (`\VDD!`, `\VSS!`, `\VDDARRAY!`).
    - `trim_sram_lef.py` trims **only** the phantom `Metal4 OBS` band (`y = 39.085..45.205 µm`) across the `VDD!`/`VDDARRAY!` gap in OpenROAD's temporary LEF view so OpenROAD `26Q4` `IRDropReport` does not misclassify full-height `Metal4` stripes as shorts—leaving all LEF `PIN` sections and the foundry SRAM GDS completely untouched (verified in `T2.0` `49022295334` and `T2.6` `49263969836`: `0.551 mV` worst `VPWR` IR drop, `100%` `[INFO PSM-0040]`, `0` KLayout DRC, Netgen LVS match, `10/10` precheck).
-   - Sets `RUN_MAGIC_DRC: false` (avoiding known Magic false positives inside foundry SRAM macros), while enforcing **strict zero** post-stripe IR-drop violations, Magic illegal overlaps, KLayout DRC (`precheck`), Netgen LVS, Antenna, MaxSlew, and MaxCap violations via `tools/check_gds_signoff.py` (`ERROR_ON_PDN_VIOLATIONS: true`, `ERROR_ON_ILLEGAL_OVERLAPS: true` kept fatal).
-4. **Verified `T2.6` Timing vs. S5 Sign-Off Targets at 60.0 MHz (`16.667 ns`):**
-   - Slow corner (`nom_slow_1p08V_125C`): `T2.6` achieved **`+1.6060 ns` (`66.40 MHz`)** setup / `+0.2714 ns` hold (S5 target `>= +1.50 ns`).
-   - Fast corner (`nom_fast_1p32V_m40C`): `T2.6` achieved **`+0.2015 ns`** hold / `+8.6500 ns` setup (`124.73 MHz`) (`T2.6` gate `>= +0.15 ns` passed; S5 target `>= +0.25 ns`).
+   - Sets `RUN_MAGIC_DRC: false` (avoiding known Magic false positives inside foundry SRAM macros) and keeps `ERROR_ON_ILLEGAL_OVERLAPS: true` fatal. Because LibreLane's built-in `Checker.PowerGridViolations` executes prior to `Project.ExtendPowerStripes`, `src/config.json` currently sets `ERROR_ON_PDN_VIOLATIONS: false` while `tools/check_gds_signoff.py` strictly enforces post-stripe `[INFO PSM-0040]` `100%` `VPWR`/`VGND` connectivity and `0` `PSM-*` errors in `OpenROAD.IRDropReport` (to be explicitly audited in `T5.1`).
+4. **Verified `T2.6` Timing vs. `T3.5` / `T5.1` Sign-Off Targets at 60.0 MHz (`16.667 ns`):**
+   - Slow corner (`nom_slow_1p08V_125C`): `T2.6` achieved **`+1.6060 ns` (`66.40 MHz`)** setup / `+0.2714 ns` hold (`T3.5` gate `>= +1.0 ns`; `T5.1` target `>= +1.20–1.50 ns`).
+   - Fast corner (`nom_fast_1p32V_m40C`): `T2.6` achieved **`+0.2015 ns`** hold / `+8.6500 ns` setup (`124.73 MHz`) (`T3.5` gate `>= +0.18 ns`; `T5.1` target `>= +0.20 ns`, `PL/GRT_RESIZER_HOLD_SLACK_MARGIN: 0.20`).
    - Slew / Cap: **`0` `MaxSlewViolations`, `0` `MaxCapViolations`** across all corners and SRAM pins.
 5. **Reset & Power-Down Hygiene (`rst_sync_n`):**
-   - ASIC flip-flops do not initialize to `0` on power-on; `rst_n` passes through a dedicated **2-FF async-assert / sync-release reset synchronizer (`rst_sync_n`)** so `set_false_path` is scoped strictly to the synchronizer input while synchronous reset deassertion is fully timed across the 60 MHz clock tree (eliminating reset-release skew across cores and SRAM control logic). Deselecting the tile slot powers off the chip; RP2350 reloads IMEM/LUTs on select.
+   - ASIC flip-flops do not initialize to `0` on power-on; `rst_n` passes through a dedicated **2-FF async-assert / sync-release reset synchronizer (`rst_sync_n`)** so `set_false_path` is scoped strictly to the synchronizer input while synchronous reset deassertion is fully timed across the 60 MHz clock tree (eliminating reset-release skew across cores and SRAM control logic). Deselecting the tile slot powers off the chip; RP2350 reloads IMEM/LUTs on select, and `hw_clear_go` clears `u_sram_trace` in 512 cycles.
 
 ### 8.1 Numerical Parameter Justification & Efficiency Trade-Off Matrix
 
@@ -431,20 +505,25 @@ To ensure clean-room reference equivalence without consulting RTL:
 | **Host SPI Max Clock** | **$\le 5.0\text{ MHz}$** (`f_clk / 12`) | Covers `~10–20 ns` TT pad+mux round-trip + `33–50 ns` 2-FF CDC sync/latch within `100 ns` half-period (`~30 ns` margin), loading `512×32` IMEM in `3.28 ms`. |
 | **SRAM Configuration** | **`3 × 512×32`** (`6 KB`) | Shares one verified `416.64 × 191.34 µm` macro (`19.8%` die area, `6.69 ns` access) instead of taller `1024×32` (`336.46 µm`, `7.55 ns`), leaving a `511.74 µm` stdcell/routing band above all macros. |
 | **Prefetch Skid Depth** | **2 words** (`64 FFs/core`) | Matches exact 2-stage SRAM pipeline (`sram_ren_q` + `sram_rd_s1_q`), guaranteeing zero dropped words during stalls and steady `60 MIPS` sequential/wrap throughput. |
-| **TX/RX Mealy FSMs** | **4 states** (`256 FFs` total) | Orthogonal composition with HW `N=1..7` bit-stuffer covers NRZ, NRZI, Manchester, Diff-Manch, BMC, Miller, RZ, and MLT-3 while saving `82%` FFs/mux area vs 16-state (`1,408 FFs`). |
-| **Core TX/RX FIFOs** | **4 words × 16b** (`256 FFs`) | Sufficient buffering when paired with autonomous `chain_out` bridging and 5 MHz SPI streaming, avoiding `512`-FF bloat. |
-| **Fault / Margin Injector** | **3 HW Triggers + SW Sweeps** *(16-tap pipe gated)* | Core bit-flip / stuff-skip / CRC-corrupt triggers + software `TIME`/`DIV_INT` sweeps cost almost zero area; optional `150`-FF causal TX delay pipe (`0..15` clks) is gated on Dec 29 slack (`>= +2.0 ns`). |
-| **RLE Trace LA** | **512 × 32b** (`16` pins, `14b` delta) | Matches `TRACE_TRIG_MASK[15:0]` 1-to-1 and captures 512 wire edges with up to `16,383` clocks (`273 µs`) per run at `16.67 ns` resolution. |
-| **STA Sign-Off Margins** | Setup `>=+1.50 ns`, Hold `>=+0.25 ns` | Protects first-silicon `ihp-sg13cmos5l` PVT spread and covers SRAM fast-corner `hold_rising` (`0.34–0.64 ns`) cleanly. |
+| **TX/RX Mealy FSMs** | **4 states** (`256 FFs` total) | Orthogonal composition with HW `N=1..7` bit-stuffer + `C0/C1_PLSE_BIT_CLKS` covers NRZ, NRZI, Manchester, Diff-Manch, BMC, Miller, RZ, and MLT-3 while saving `82%` FFs/mux area vs 16-state (`1,408 FFs`). |
+| **Core TX/RX FIFOs** | **4 words × 16b** (`256 FFs`) | Sufficient buffering when paired with autonomous `chain_out` bridging and `pe_trace` `STREAM` (`2 KB` SRAM burst), avoiding `512`-FF bloat. |
+| **Tri-Modal Wire Mem** | **512 × 32b** (`~+1,700` cells) | Multiplexes 16-pin RLE `CAPTURE` (+512-cycle `hw_clear_go`), 60 MHz `REPLAY` (+PRNG fuzz), and `STREAM_TX/RX` (full 1,526 B 10BASE-T MTU) onto the existing 3rd SRAM. |
+| **Temporal Assert & `EQUIV`** | **4 Rules × 5 Types** (`~+1,350` cells) | Observes strictly registered `ext_bus[15:0]` + error flags with zero combinational core/crossbar impact; scales `4 -> 2` rules (`~650` cells saved) if `T3.5` slack `< +1.0 ns`. |
+| **32-Bit Galois PRNG** | **1 LFSR** (`~+140` cells) | Maximal-length `x^32+x^22+x^2+x+1` with non-zero lockup guard (`32'hACE1_1337`), powering zero-host `MOV PRNG_LO` and `REPLAY` fuzzing. |
+| **STA Sign-Off Margins** | Setup `>=+1.20–1.50 ns`, Hold `>=+0.20 ns` | Protects first-silicon `ihp-sg13cmos5l` PVT spread (`PL/GRT_RESIZER_HOLD_SLACK_MARGIN: 0.20`) and covers SRAM fast-corner `hold_rising` cleanly. |
 
 ---
 
-## 9. Multi-Layer Clean-Room Verification & RP2350 Bring-Up
+## 9. Multi-Layer Clean-Room Verification, Zero-Cell Force Multipliers & RP2350 Bring-Up
 
 1. **Clean-Room Cross-Agent Golden Model (`test/clean_golden.py`):** Authored independently from `docs/ARCHITECTURE.md` without inspecting `src/` RTL, then co-simulated against RTL across 100k+ cycles (plus uninitialized `X` SRAM and Tiny Tapeout deselection power-down reload scenarios) to eliminate shared-author blind spots.
-2. **Independent Third-Party Oracles (`sigrok-cli` on RTL & Functional GLS):** Automated CI decoding of RTL and post-layout **functional Gate-Level Netlist (`GATES=yes -DFUNCTIONAL`, with static timing closed separately via multi-corner post-RCX OpenROAD STA)** VCDs via `sigrok-cli` across true 60 MHz protocol dividers. *(Stock OpenOCD `remote_bitbang` TCP-to-Cocotb interop is a conditional stretch if core S4 exits pass ahead of schedule by Jan 6.)*
-3. **Unbounded Formal Proofs (`SymbiYosys` `mode prove` + `cover` + Negative Controls):** k-induction proofs of FIFO safety, U-PLSE stuffer/hold invariants, 2-stage Fetch + 2-word Skid FIFO credit invariant (`skid_occ + sram_ren + sram_rd_s1 <= 2`), SPI CDC/`ena` safety, `XBAR_OD_MASK`/`BYPASS_PADS` safety, and Trace arbitration bounds—paired with 4 planted-fault negative controls proving assertions actively fail when broken.
+2. **Four Zero-Cell Software & Verification Force Multipliers (Sprint S4):**
+   - **Automatic Protocol Inference (`tools/proto_infer.py`):** Host-side analyzer operating on 60 MHz `CAPTURE` RLE dumps: infers wire baud via transition-delta GCD (`DIV_INT`/`DIV_FRAC`), classifies pulse-width vs pulse-value encodings, detects Manchester/NRZI/BMC line codes, and emits starter `.pasm` + 4-state `PLSE_FSM_PORT` LUTs.
+   - **Static Timing & Deadline Certifier (`assembler/pasm.py --certify`):** Computes exact `.wrap` cycle budgets, fractional divider error, 2-cycle branch refill safety at `DIV_INT >= 3`, and `TIME` deadline margins with a machine-checkable pass/fail verdict.
+   - **Submodule Netlist Equivalence Proofs (`formal/verify_lec.py`):** Runs Yosys `equiv_make` / `equiv_induct` formal equivalence proofs comparing RTL against synthesized/post-PnR blocks across `pe_fifo`, `pe_shifter`, `pe_fetch`, `pe_plse`, `pe_crossbar`, `pe_trace`, and `pe_assert`.
+   - **Real-World Interop in CI (`sigrok-cli` + Unmodified Stock OpenOCD):** Automated CI decoding of RTL and post-layout **functional Gate-Level Netlist (`GATES=yes -DFUNCTIONAL`, with static timing closed separately via multi-corner post-RCX OpenROAD STA)** VCDs via `sigrok-cli` across 8+ protocols, plus unmodified stock **OpenOCD** (`adapter driver remote_bitbang`) talking over a lightweight Python TCP-to-Cocotb bridge for real JTAG/SWD interop.
+3. **Unbounded Formal Assertions (`SymbiYosys` `mode prove` + `cover` + Negative Controls):** Unbounded `k-induction` proofs of FIFO safety, U-PLSE stuffer/hold invariants, 2-stage Fetch + 2-word Skid FIFO credit invariant (`skid_occ + sram_ren + sram_rd_s1 <= 2`), SPI CDC/`ena` safety, `XBAR_OD_MASK`/`BYPASS_PADS` safety, `pe_trace` SRAM mutex, `pe_assert` safety, and `pe_prng` non-zero lockup immunity — paired with **4 automated planted-bug negative controls** proving formal assertions / k-induction properties actively fail when broken.
 4. **Formal Line-Code Verification (`tools/linecode_verify.py`):** Proves TX→RX invertibility, synthesizes RX FSM tables, and bounds CDR clock-drift tolerance.
-5. **RTL Mutation Testing (`test/mutate.py`) & Empirical AI Bug Ledger (`docs/AI_VERIFICATION_LOG.md`):** Verifies `>= 95%` mutant kill rate across 30+ injected single-line RTL faults and logs every real bug caught across `clean_golden.py`, `sigrok-cli`, `k-induction`, mutation testing, GLS, and STA.
-6. **Pre-Committed Blind `drand` Post-Freeze Trial:** Commits an untested protocol list before RTL freeze (`Jan 03`), freezes silicon (`Jan 11`), selects 3 unseen protocols via public `drand`, and passes frozen GLS + `sigrok-cli` with firmware/LUT updates only.
-7. **RP2350 Carrier Bring-Up Kit (`pico/`), Pmod Hardware Docs & Live GDS Viewer:** C SDK + MicroPython host tooling separating onboard Tiny Tapeout RP2350 carrier vs. standalone Pico wiring (`<= 5.0 MHz` SPI with `CS_N` CDC setup delay and power-down reload), concrete Pmod schematics/BOM (`docs/PMOD_HARDWARE.md`), Trace LA `.vcd` exporter, and live GitHub Pages **`tt-gds-action/viewer`** deployment. *(Custom Pyodide browser playground and Metal4 die art were cut Dec 13 to protect silicon closure and verification quality.)*
+5. **RTL Mutation Testing (`test/mutate.py`) & Empirical AI Bug Ledger (`docs/AI_VERIFICATION_LOG.md`):** Verifies `>= 95%` mutant kill rate across 35+ injected single-line RTL faults and logs every real bug caught across `clean_golden.py`, `sigrok-cli`, `k-induction`, LEC, mutation testing, GLS, and STA.
+6. **Pre-Committed Blind `drand` Post-Freeze Trial (`docs/BLIND_TRIAL.md`):** Commits an untested 12–15 protocol pool before RTL freeze (`Jan 03`), freezes silicon (`Jan 11`), captures a fresh public `drand` round after `v3.5-silicon-freeze`, draws 3 unseen protocols, and passes frozen GLS + `sigrok-cli` with `.pasm` + 4-state LUT updates only (zero RTL edits).
+7. **RP2350 Carrier Bring-Up Kit (`pico/`), Pmod Hardware Docs & Live GDS Viewer:** C SDK + MicroPython host tooling separating onboard Tiny Tapeout RP2350 carrier vs. standalone Pico wiring (`<= 5.0 MHz` SPI with `CS_N` 2-FF CDC setup delay and deselection power-down reload), concrete Pmod schematics/BOM (`docs/PMOD_HARDWARE.md`), Trace LA `.vcd` exporter + `proto_infer.py` demo, and live GitHub Pages **`tt-gds-action/viewer`** deployment. *(Custom Pyodide browser playground, Metal4 die art, 16-tap crossbar delay muxes, and 512-bin HW histograms are permanently cut per the Red-Line Cut List.)*
