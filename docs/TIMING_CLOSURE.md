@@ -133,4 +133,25 @@
   - **`gl_test` (`34s`, `150960888572`):** **`TESTS=3 PASS=3 FAIL=0 SKIP=0`** (`test_reset_and_io_hygiene`, `test_three_banks_byte_mask_and_address_bits`, `test_random_sram_stress_and_ena_gate`) on the post-layout structural gate netlist with IHP behavioral SRAM Verilog models.
   - **`test` (`49022295349`) & `docs` (`49022295323`):** **PASS** (`formal-symbiyosys` 8/8, `cocotb-rtl` 3/3, `golden-and-verilator` 13/13 + `95`-word 3-bank Verilator smoke).
 
+### 6.6 Run `49263969836` (`s2/v31-sram-core` `1192892`, Dec 14) — Sprint S2 `T2.6` Physical Reality Checkpoint #1 Sign-Off
+
+- **Diagnostic Progression (Attempts #2 → #6 across Real ISA v3.1 + 3× `512×32` SRAM RTL):**
+  | Metric | Attempt #2 (`32158ce`) | Attempt #3 (`c7d6c43`) | Attempt #4 (`92f2518`, `49242683643`) | **Attempt #6 (`1192892`, `49263969836`)** |
+  | :--- | :---: | :---: | :---: | :---: |
+  | **`nom_slow` Setup WS (`Fmax`)** | `-1.359 ns` (`55.48 MHz`) | `-0.778 ns` (`57.32 MHz`) | `+2.0772 ns` (`68.54 MHz`) | **`+1.6060 ns` (`66.40 MHz`, `0` viols)** |
+  | **`nom_fast` Hold WS** | `+0.1508 ns` | `+0.2018 ns` | `+0.2006 ns` | **`+0.2015 ns` (`0` viols)** |
+  | **Max-Slew / Max-Cap Viols** | `7` / `1` | `23` / `9` | `18` / `6` *(SRAM pins only; `0` stdcell)* | **`0` / `0` across ALL corners & pins** |
+  | **Stdcell Count / Util / Total Util** | `29,782` / `39.3%` / `51.3%` | `33,631` / `43.8%` / `55.0%` | `30,413` / `40.3%` / `52.1%` | **`30,659` / `40.69%` / `52.43%`** |
+  | **KLayout DRC / LVS / Ant / Overlap** | `—` | `—` | `0 / 0 / 0 / 0` | **`0 / 0 / 0 / 0` + `10/10` Precheck** |
+
+- **Root Causes & Surgical Closure Fixes (`4b46668` → `92f2518` → `1192892`):**
+  1. **Combinational Depth & Area/Routing Relief (`4b46668`):** Narrowed `exec_instr` decode (`32b -> 16b`), precomputed one-hot 24-bit side-set masks, decoupled `osr_pre_refill_en`/`isr_in_data` from core stall cones, and switched `src/config.json` to `SYNTH_STRATEGY: "AREA 2"`, `PL_TIMING_DRIVEN: true`, `MAX_WIRE_LENGTH: 450`, and tighter slew/cap margins (`40/45` GPL, `50/55` GRT). Attempt #4 closed `68.54 MHz` with `0` stdcell violations across all 30,413 cells.
+  2. **Deterministic North-Face SRAM Boundary Buffering (`Project.BufferSramBoundary`, `buffer_sram_pins.tcl`, `1192892`):** Eliminated the remaining 18 SRAM input slew violations (`sg13cmos5l_dlygate4sd3_1` hold buffers sharing `A_DIN`/`A_REN` with internal gates and `_1`-only `and2_1` on `A_MEN`) and 6 `u_sram_imem0/A_DOUT` max-cap violations (buffers legalized south of the north pin face in the west stdcell pocket) by inserting **`228` `sg13cmos5l_buf_4` boundary buffers** (`132` input + `96` output) post-CTS at `my1 + 12.0 µm`, legalizing via `detailed_placement -max_displacement {50 18}` (`south_of_pinface=0`, `max_pin_dist=31.36 µm`), locking them (`+ FIXED`), and shielding them from post-GRT resizer unbuffering via `RSZ_DONT_TOUCH_RX: "^sram_(in|out)(buf|net)_"` plus `set_max_capacitance 0.025` on `A_DOUT*`.
+- **Verified Post-RCX STA & Physical Sign-Off (`49263969836` / `tt_um_sandeep271958_uplse`):**
+  - **`nom_slow_1p08V_125C`:** Setup WS = **`+1.6060 ns`** (**`Fmax = 66.40 MHz`**), Hold WS = **`+0.2714 ns`**, `0` setup/hold/slew/cap violations.
+  - **`nom_typ_1p20V_25C`:** Setup WS = **`+6.1688 ns`** (**`Fmax = 95.25 MHz`**), Hold WS = **`+0.2282 ns`**, `0` violations.
+  - **`nom_fast_1p32V_m40C`:** Setup WS = **`+8.6500 ns`** (**`Fmax = 124.73 MHz`**), Hold WS = **`+0.2015 ns`**, `0` violations.
+  - **Area, Routing & Sign-Off:** `30,659` stdcells + `3× RM_IHPSG13_1P_512x32_c2_bm_bist` (`40.69%` stdcell / `52.43%` total util), `2,055` `dlygate4sd3_1`, `1,895,784 µm` wirelength (`Metal2: 654,125 µm`, `Metal3: 1,132,462 µm`, `Metal4: 109,196 µm`, `TopMetal1: 0 µm`, `211,391` vias), `0` DRT DRC, `0` KLayout DRC (`6,661,079` polygons), `0` Netgen LVS (`Circuits match uniquely.`), `0` Antenna (`93` `antennanp`), `0` Magic overlaps, `1` soft antenna-diode fanout marker (`<= 15`), `IRDropReport`: `[INFO PSM-0040]` 100% `VPWR`/`VGND` connected (`ir__drop__worst = 0.551 mV`, `ir__voltage__worst = 1.2 V`, `VGND` worst `0.930 mV`, avg `5.63e-5 V` / `5.77e-5 V`).
+  - **Downstream CI Verification (`49263969836`, `49263969875`, `49263969846`):** `tools/check_gds_signoff.py` **PASS**, `precheck` **10/10 PASS** (`8m 19s`), `gl_test` **`TESTS=22 PASS=22 FAIL=0 SKIP=0`** (`6.17 ms` structural GLS w/ behavioral SRAMs, `5m 49s`), `test` (`formal-symbiyosys`, `golden-and-verilator`, `cocotb-rtl`) **PASS**, `docs` **PASS**.
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).

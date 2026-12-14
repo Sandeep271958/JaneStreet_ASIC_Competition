@@ -412,3 +412,19 @@
   - Added uninitialized SRAM (`X`) speculative-prefetch poisoning (`DIV_INT=1,2,3`) + tile deselection (`ena=0`) + fresh-instance power-cycle reload test to [`test/test_t25_clean_room.py`](../test/test_t25_clean_room.py) and `run_test_sram_x_init_and_deselection_reload` to [`test/test_core.py`](../test/test_core.py).
   - Verified locally after final RTL edit: `test_golden.py` (`13/13 OK`), `test_t22b_fetch_core.py` (`4/4 PASS`), `test_t23_top_v31.py` (`8/8 PASS`), `verilator_harness.py` (`22/22 PASS` incl. `225,042` differential cycles), and `test_t25_clean_room.py` (**`4/4 PASS`**, **`106,100` active randomized ISA v3.1 cycles / `1,132,180` total clock edges incl. SPI with `0` RTL mismatches**).
   - Remote CI on commit `d098010` (`s2/v31-sram-core`): `test` Run [`49140508137`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49140508137) (`formal-symbiyosys` 34s, `golden-and-verilator` 1m14s incl. `test_t25_clean_room.py`, `cocotb-rtl` 1m47s) **PASS**; `docs` Run [`49140508201`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49140508201) (33s) **PASS** (`gds` `49140508177` intentionally cancelled ahead of `T2.6` GDS closure).
+
+---
+
+## 2026-12-14 — Milestone T2.6 Complete & Sprint S2 Merged to `main` (`1192892` / Run `49263969836`)
+
+- **Physical Reality Checkpoint #1 Sign-Off (`T2.6` Hard Gate — ALL PASS):**
+  - Closed **60.0 MHz** silicon sign-off across full ISA v3.1 dual cores + **3× `RM_IHPSG13_1P_512x32_c2_bm_bist` SRAMs** via RTL cone/fanout narrowing (`4b46668`), `AREA 2` + `PL_TIMING_DRIVEN` + `MAX_WIRE_LENGTH=450`, and custom post-CTS step `Project.BufferSramBoundary` ([`buffer_sram_pins.tcl`](../buffer_sram_pins.tcl), [`librelane_plugin_sram_pdn.py`](../librelane_plugin_sram_pdn.py)) inserting `228` north-face `sg13cmos5l_buf_4` boundary buffers (`132` input + `96` output, `south_of_pinface=0`, `max_pin_dist=31.36 µm`) protected by `RSZ_DONT_TOUCH_RX: "^sram_(in|out)(buf|net)_"`.
+  - **Verified Attempt #6 CI Metrics (Run [`49263969836`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49263969836), commit `1192892`):**
+    - `nom_slow_1p08V_125C`: Setup WS **`+1.6060 ns`** (**`Fmax = 66.40 MHz`**), Hold WS **`+0.2714 ns`** (`0` viols).
+    - `nom_typ_1p20V_25C`: Setup WS **`+6.1688 ns`** (**`Fmax = 95.25 MHz`**), Hold WS **`+0.2282 ns`** (`0` viols).
+    - `nom_fast_1p32V_m40C`: Setup WS **`+8.6500 ns`** (**`Fmax = 124.73 MHz`**), Hold WS **`+0.2015 ns`** (`0` viols).
+    - `0` max-slew, `0` max-cap across all 30,659 stdcells and all SRAM pins (`40.69%` stdcell / `52.43%` total util), `1` soft antenna-diode fanout marker (`<= 15`), `0` DRT DRC, `0` antenna (`93` diodes), `0` KLayout DRC (`6,661,079` polygons), `0` Netgen LVS (`Circuits match uniquely.`), `0` Magic overlaps, `[INFO PSM-0040]` 100% `VPWR`/`VGND` connectivity (`0.551 mV` worst `VPWR` drop, `0.930 mV` `VGND`), `tools/check_gds_signoff.py` **PASS**.
+    - `precheck` (`151619576578`): **10/10 PASS** (`8m 19s`).
+    - `gl_test` (`151619576544`): **`TESTS=22 PASS=22 FAIL=0 SKIP=0`** (`6.17 ms` structural post-layout netlist w/ behavioral SRAMs, `5m 49s`).
+    - `test` ([`49263969875`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49263969875)) & `docs` ([`49263969846`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/49263969846)): **PASS**.
+- **Branch Integration:** Fast-forward merged `s2/v31-sram-core` into `main` and created `s3/uplse-v31` to start Sprint S3 (`T3.2` formal line-code compiler & Z3 prover -> `T3.1` 4-state U-PLSE FSM).
