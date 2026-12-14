@@ -1,7 +1,7 @@
 # Microarchitecture & ISA Specification v3.1 (U-PLSE Protocol Workbench ASIC)
 
 > [!NOTE]
-> **Implementation Status (Dec 13, 2026):** This document is the authoritative **v3.1 target specification** currently being built across Sprints S2–S5 (`docs/IMPLEMENTATION_PLAN.md`). The hardened baseline currently on `main` (`c920d92`, `65.12 MHz`, `10/10` precheck, `20/20` GLS) runs v2.0 RTL (`32×18` DFF IMEM), while the `3 × 512×32` foundry SRAM physical chassis is already GDS/precheck/GLS verified on `s2/t20-sram-smoke` (`277ea24`, Run `49022295334`).
+> **Implementation Status (`T2.6` Signed Off on `main`, Dec 14, 2026):** Sections **1–4, 7–8** (`tt_um_sandeep271958_uplse`, `3× RM_IHPSG13_1P_512x32` SRAM macros, `pe_fetch.sv` 2-cycle fetch + 2-word Skid FIFO, 32-bit ISA v3.1 + `[31:24]` tags, unified `0x00..0x3F` Host SPI CDC, `XBAR_OD_MASK[7:0]`, `rst_sync_n`, 2-FF input sync, `Project.ExtendPowerStripes` + `Project.BufferSramBoundary`, clean-room `clean_golden.py`, and unbounded `pe_fetch` `mode prove`) are **implemented and CI-verified on `main`** at **`66.40 MHz`** slow corner with `0` slew/cap/DRC/LVS violations, `10/10` precheck, and `22/22` GLS (Run `49263969836`). Sections **5–6** (`pe_plse.sv` 4-state TX/RX FSM LUTs, RX CDR/destuffer/TX+RX CRC-32, and full 2 KB RLE `pe_trace` capture) roll out in **Sprint S3** (currently bridged via the S2 `pe_plse` shim and `u_sram_trace` readout stub).
 
 ## 1. System Overview
 
@@ -406,20 +406,20 @@ To ensure clean-room reference equivalence without consulting RTL:
 
 ## 8. Physical Implementation & Sign-Off Strategy (`ihp-sg13cmos5l`)
 
-1. **Realistic Area & Flip-Flop Budget:**
-   - Moving IMEM into `2 × 512×32` SRAM eliminates `1,152` DFFs and `32:1` mux trees from v2.0.
-   - Trimming FSM LUTs to 4-state (`256 FFs` total), keeping 4-word FIFOs (`256 FFs` total), and using `SHL1`/`SHR1` keeps total design FFs around **`~1,275 FFs`** and total standard-cell count around **`~11,000–15,000` cells** (`~30–40%` utilization across the `0.969 mm²` stdcell region) — providing generous Metal2/Metal3 routing margin.
-2. **Macro Boundary Conditioning:**
-   - All SRAM inputs are FF-registered (`A_ADDR` transition `< 0.595 ns`, fast-corner `hold_rising` up to `0.64 ns` protected by `PL_RESIZER_HOLD_SLACK_MARGIN = 0.20`, `GRT_RESIZER_HOLD_SLACK_MARGIN = 0.30`).
-   - All `A_DOUT` pins feed a single buffered capture FF (`<= 0.02 pF << 0.064 pF` `.lib` limit).
+1. **Observed `T2.6` Area, Routing & Cell Budget (`49263969836`):**
+   - Moving IMEM into `2 × 512×32` SRAM eliminates `1,152` DFFs and `32:1` mux trees from v2.0, while adding 32-bit ISA v3.1, 2-word Skid FIFOs, 2-FF external pad/reset syncs, and the third `512×32` trace macro.
+   - Using `SYNTH_STRATEGY: "AREA 2"` (`PL_TIMING_DRIVEN: true`, `MAX_WIRE_LENGTH: 450`, `MAX_FANOUT_CONSTRAINT: 7`), actual `T2.6` post-PNR silicon landed at **`30,659` standard cells** (`40.69%` stdcell utilization, **`52.43%` total utilization** including the `3× RM_IHPSG13_1P_512x32` macros, `2,055` `dlygate4sd3_1` hold buffers, `228` `buf_4` boundary buffers, `93` `antennanp` diodes), closing `1,895,784 µm` wirelength with `0` GRT overflows and `0` DRT Iter-3 DRC errors. *(Sprint S3 further targets keeping total utilization comfortably within `~42–55%` by sizing TX/RX FSMs at 4 states = `256 FFs`, keeping 4-word FIFOs, and using `SHL1`/`SHR1` instead of barrel shifters.)*
+2. **Macro Boundary Conditioning (`Project.BufferSramBoundary`, `buffer_sram_pins.tcl`):**
+   - OpenROAD `ResizerTimingPostCTS` inserts un-upsizable `sg13cmos5l_dlygate4sd3_1` (`_1` only) hold buffers onto shared `A_DIN`/`A_REN` nets, and DPL can legalize `A_DOUT` capture buffers south of `u_sram_imem0`'s north pin face into the west stdcell pocket (`y = 83..125 µm` vs `195.12 µm`).
+   - Post-CTS custom step `Project.BufferSramBoundary` inserts dedicated fanout-1 **`sg13cmos5l_buf_4`** buffers on every actively driven SRAM input (`132` buffers) and `A_DOUT[*]` output (`96` buffers) at `my1 + 12.0 µm`, legalizes via `detailed_placement -max_displacement {50 18}` (`south_of_pinface = 0`, `max_pin_dist = 31.36 µm`), locks them (`LOCKED` / `+ FIXED`), and shields them with `RSZ_DONT_TOUCH_RX: "^sram_(in|out)(buf|net)_"` plus `set_max_capacitance 0.025` on `A_DOUT*` (`constraint_pnr.sdc`), achieving **`0` max-slew and `0` max-cap violations** across all 3 corners (`T2.6`).
 3. **PDN & DRC Flow (`SramClassic` + `trim_sram_lef.py`):**
-   - Uses custom flow `SramClassic` (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `trim_sram_lef.py`, `src/pdn_cfg.tcl`) with `Project.ExtendPowerStripes` (`EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER: true`), explicit `Metal2`/`Metal3`/`Metal4` `ROUTING_OBSTRUCTIONS` over all 3 macros, and `_netgen.json` backslash-escape normalization (`\VDD!`, `\VSS!`, `\VDDARRAY!`).
-   - `trim_sram_lef.py` trims **only** the phantom `Metal4 OBS` band (`y = 39.085..45.205 µm`) across the `VDD!`/`VDDARRAY!` gap in OpenROAD's temporary LEF view so OpenROAD `26Q4` `IRDropReport` does not misclassify full-height `Metal4` stripes as shorts—leaving all LEF `PIN` sections and the foundry SRAM GDS completely untouched (verified in `T2.0` Run `49022295334`: `0.02%` IR drop, `0` KLayout DRC, Netgen LVS match, `10/10` precheck).
-   - Sets `RUN_MAGIC_DRC: false` (avoiding known Magic false positives inside foundry SRAM macros), while enforcing **strict zero** PDN violations, Magic illegal overlaps, KLayout DRC (`precheck`), Netgen LVS, Antenna, MaxSlew, and MaxCap violations in CI (`ERROR_ON_PDN_VIOLATIONS` / `ERROR_ON_ILLEGAL_OVERLAPS` kept fatal).
-4. **Timing Closure Targets at 60.0 MHz (`16.667 ns`):**
-   - Slow corner (`nom_slow_1p08V_125C`): Setup WNS `>= +1.50 ns`.
-   - Fast corner (`nom_fast_1p32V_m40C`): Hold WNS `>= +0.25 ns`.
-   - Slew / Cap: `0` `MaxSlewViolations`, `0` `MaxCapViolations`.
+   - Uses custom flow `SramClassic` (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `trim_sram_lef.py`, `src/pdn_cfg.tcl`) with `Project.ExtendPowerStripes`, explicit `Metal2`/`Metal3`/`Metal4` `ROUTING_OBSTRUCTIONS` over all 3 macros, and `_netgen.json` backslash-escape normalization (`\VDD!`, `\VSS!`, `\VDDARRAY!`).
+   - `trim_sram_lef.py` trims **only** the phantom `Metal4 OBS` band (`y = 39.085..45.205 µm`) across the `VDD!`/`VDDARRAY!` gap in OpenROAD's temporary LEF view so OpenROAD `26Q4` `IRDropReport` does not misclassify full-height `Metal4` stripes as shorts—leaving all LEF `PIN` sections and the foundry SRAM GDS completely untouched (verified in `T2.0` `49022295334` and `T2.6` `49263969836`: `0.551 mV` worst `VPWR` IR drop, `100%` `[INFO PSM-0040]`, `0` KLayout DRC, Netgen LVS match, `10/10` precheck).
+   - Sets `RUN_MAGIC_DRC: false` (avoiding known Magic false positives inside foundry SRAM macros), while enforcing **strict zero** post-stripe IR-drop violations, Magic illegal overlaps, KLayout DRC (`precheck`), Netgen LVS, Antenna, MaxSlew, and MaxCap violations via `tools/check_gds_signoff.py` (`ERROR_ON_PDN_VIOLATIONS: true`, `ERROR_ON_ILLEGAL_OVERLAPS: true` kept fatal).
+4. **Verified `T2.6` Timing vs. S5 Sign-Off Targets at 60.0 MHz (`16.667 ns`):**
+   - Slow corner (`nom_slow_1p08V_125C`): `T2.6` achieved **`+1.6060 ns` (`66.40 MHz`)** setup / `+0.2714 ns` hold (S5 target `>= +1.50 ns`).
+   - Fast corner (`nom_fast_1p32V_m40C`): `T2.6` achieved **`+0.2015 ns`** hold / `+8.6500 ns` setup (`124.73 MHz`) (`T2.6` gate `>= +0.15 ns` passed; S5 target `>= +0.25 ns`).
+   - Slew / Cap: **`0` `MaxSlewViolations`, `0` `MaxCapViolations`** across all corners and SRAM pins.
 5. **Reset & Power-Down Hygiene (`rst_sync_n`):**
    - ASIC flip-flops do not initialize to `0` on power-on; `rst_n` passes through a dedicated **2-FF async-assert / sync-release reset synchronizer (`rst_sync_n`)** so `set_false_path` is scoped strictly to the synchronizer input while synchronous reset deassertion is fully timed across the 60 MHz clock tree (eliminating reset-release skew across cores and SRAM control logic). Deselecting the tile slot powers off the chip; RP2350 reloads IMEM/LUTs on select.
 
