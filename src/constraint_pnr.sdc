@@ -20,13 +20,10 @@ set_output_delay -clock clk -min 0.5 [get_ports {uo_out[*] uio_out[*] uio_oe[*]}
 set_max_fanout 7 [current_design]
 set_max_transition 1.5 [current_design]
 
-# Pin-scoped SRAM electrical guards (P&R only; signoff uses official Liberty 0.064 pF / 0.595 ns):
-# Force near-macro A_DOUT buffering and crisp A_MEN/A_WEN/A_REN/A_ADDR/A_DIN slews after hold insertion.
+# Pin-scoped SRAM output capacitance guard (P&R only; signoff uses Liberty 0.064 pF / 0.595 ns):
+# Force near-macro A_DOUT buffering; SRAM input pins inherit native Liberty 0.595 ns slow / 0.380 ns
+# fast max_transition limits scaled by DESIGN_REPAIR_MAX_SLEW_PCT / GRT_DESIGN_REPAIR_MAX_SLEW_PCT.
 set sram_dout_pins [get_pins -quiet {u_sram_imem0/A_DOUT* u_sram_imem1/A_DOUT* u_sram_trace/A_DOUT*}]
 if {[llength $sram_dout_pins] > 0} {
     set_max_capacitance 0.030 $sram_dout_pins
-}
-set sram_in_pins [get_pins -quiet {u_sram_imem0/A_MEN u_sram_imem0/A_WEN u_sram_imem0/A_REN u_sram_imem0/A_ADDR* u_sram_imem0/A_DIN* u_sram_imem1/A_MEN u_sram_imem1/A_WEN u_sram_imem1/A_REN u_sram_imem1/A_ADDR* u_sram_imem1/A_DIN* u_sram_trace/A_MEN u_sram_trace/A_REN u_sram_trace/A_ADDR*}]
-if {[llength $sram_in_pins] > 0} {
-    set_max_transition 0.30 $sram_in_pins
 }
