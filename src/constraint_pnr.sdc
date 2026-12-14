@@ -25,5 +25,5 @@ set_max_transition 1.5 [current_design]
 # fast max_transition limits scaled by DESIGN_REPAIR_MAX_SLEW_PCT / GRT_DESIGN_REPAIR_MAX_SLEW_PCT.
 set sram_dout_pins [get_pins -quiet {u_sram_imem0/A_DOUT* u_sram_imem1/A_DOUT* u_sram_trace/A_DOUT*}]
 if {[llength $sram_dout_pins] > 0} {
-    set_max_capacitance 0.030 $sram_dout_pins
+    set_max_capacitance 0.025 $sram_dout_pins
 }

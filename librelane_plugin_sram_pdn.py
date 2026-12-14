@@ -14,9 +14,22 @@ from decimal import Decimal
 
 from librelane.config import Variable
 from librelane.steps import Step
+from librelane.steps.common_variables import dpl_variables
 from librelane.steps.odb import OdbpyStep
+from librelane.steps.openroad import OpenROADStep
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+@Step.factory.register()
+class BufferSramBoundary(OpenROADStep):
+    id = "Project.BufferSramBoundary"
+    name = "Buffer SRAM Signal Pin Boundary"
+
+    config_vars = OpenROADStep.config_vars + dpl_variables
+
+    def get_script_path(self):
+        return os.path.join(HERE, "buffer_sram_pins.tcl")
 
 
 @Step.factory.register()
