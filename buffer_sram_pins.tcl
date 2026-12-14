@@ -1,10 +1,7 @@
 # Post-CTS SRAM boundary buffering step (Project.BufferSramBoundary).
 #
-# Runs in place of (or immediately after) OpenROAD.ResizerTimingPostCTS — wait:
-# note that in config.json this substitutes +OpenROAD.ResizerTimingPostCTS? Wait:
-# Check: "+OpenROAD.ResizerTimingPostCTS" in LibreLane substituting_steps runs
-# AFTER OpenROAD.ResizerTimingPostCTS (because of the '+' prefix)!
-# Let us verify that in this comment: yes, '+' means insert AFTER the named step!
+# Runs immediately after OpenROAD.ResizerTimingPostCTS via "+OpenROAD.ResizerTimingPostCTS"
+# in src/config.json.
 #
 # Purpose:
 #   1. Buffer every actively driven SRAM signal input (A_MEN, A_WEN, A_REN,
@@ -14,7 +11,7 @@
 #   2. Buffer every active A_DOUT[*] output pin on RM_IHPSG13_1P_* macros with a
 #      dedicated sg13cmos5l_buf_4 placed right north of the macro pin face, isolating
 #      the 0.064 pF A_DOUT pin from downstream detour wire capacitance.
-#   3. Legalize via detailed_placement -max_displacement {50 25}, verify zero
+#   3. Legalize via detailed_placement -max_displacement {50 18}, verify zero
 #      buffers fall south of the north pin face, LOCK them, and write views.
 
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
@@ -59,7 +56,7 @@ foreach macro_inst $sram_macros {
     set mx1 [$mbox xMax]
     set my1 [$mbox yMax]
 
-    set target_y [expr {$my1 + int(6.0 * $::dbu)}]
+    set target_y [expr {$my1 + int(12.0 * $::dbu)}]
     set max_y [expr {$core_ymax - int(10.0 * $::dbu)}]
     if { $target_y > $max_y } {
         set target_y $max_y
@@ -174,7 +171,7 @@ puts "\[INFO\] BufferSramBoundary: inserted $n_in_buf input buffers and $n_out_b
 source $::env(SCRIPTS_DIR)/openroad/common/dpl_cell_pad.tcl
 remove_fillers
 
-log_cmd detailed_placement -max_displacement [list 50 25]
+log_cmd detailed_placement -max_displacement [list 50 18]
 check_placement -verbose
 
 set south_count 0
