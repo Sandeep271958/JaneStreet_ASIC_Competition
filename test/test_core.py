@@ -249,6 +249,32 @@ async def _spi_load_program(
     return cyc
 
 
+async def _spi_load_fsm_lut(
+    adapter: DutAdapter,
+    golden: ProtocolEmulatorGolden,
+    core_id: int,
+    preset_name: str,
+    cyc: int,
+):
+    """Compile a `tools/linecode_verify.py` preset and load all 24 LUT entries over Host SPI."""
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from linecode_verify import PRESETS, verify_line_code
+
+    spec = PRESETS[preset_name]
+    rep = verify_line_code(spec, use_z3=False)
+    mem_addr_reg = RegAddr.CORE0_MEM_ADDR if (core_id & 1) == 0 else RegAddr.CORE1_MEM_ADDR
+    fsm_port_reg = RegAddr.CORE0_FSM_PORT if (core_id & 1) == 0 else RegAddr.CORE1_FSM_PORT
+    cyc = await _spi_write_reg(adapter, golden, mem_addr_reg, 0, 2, cyc)
+    for w in rep.tx_packed:
+        cyc = await _spi_write_reg(adapter, golden, fsm_port_reg, w, 2, cyc)
+    if rep.rx_packed is not None:
+        for w in rep.rx_packed:
+            cyc = await _spi_write_reg(adapter, golden, fsm_port_reg, w, 2, cyc)
+    return spec, cyc
+
+
 # ---------------------------------------------------------------------------
 # Differential Test Scenarios (Shared by Cocotb & Native Verilator)
 # ---------------------------------------------------------------------------

@@ -211,9 +211,10 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
         .wrap
         """)
         sim.load_assembled(prog, core_id=0)
+        sim.load_linecode_preset(0, "nrzi")
         sim.write_reg(RegAddr.CORE0_PIN_BASE, (0 << 10) | (2 << 5) | 2)  # out=USB_DP(2)
         sim.write_reg(RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16)  # out_shiftdir=1, autopull
-        # PLSE_CFG: LINE_MODE=NRZI(1), STUFF_N=6, STUFF_POL=0, DIFF_OUT=1
+        sim.write_reg(RegAddr.C0_PLSE_BIT_CLKS, 1)
         sim.write_reg(RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.NRZI, stuff_n=6, stuff_pol=0, diff_out=True))
         sim.enable_cores(core0=True)
 
@@ -292,7 +293,9 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
         .wrap
         """)
         sim.load_assembled(prog, core_id=0)
+        sim.load_linecode_preset(0, "manchester_ieee")
         sim.write_reg(RegAddr.CORE0_DIV_INT, 4)  # 4 sys clks/bit (2 clks per half-bit)
+        sim.write_reg(RegAddr.C0_PLSE_BIT_CLKS, 4)
         sim.write_reg(RegAddr.CORE0_PIN_BASE, 4)  # ETH_TXP=4, ETH_TXN=5
         sim.write_reg(RegAddr.CORE0_SHIFT_CTRL, (0 << 12) | (1 << 10) | 16)
         # MANCHESTER_IEEE + DIFF_OUT

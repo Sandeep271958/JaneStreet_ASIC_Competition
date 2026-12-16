@@ -134,6 +134,7 @@ module pe_host_spi (
     output logic [7:0]  c0_plse_filt,
     output logic [15:0] c0_plse_pat_match,
     output logic [15:0] c0_fault_cfg,
+    output logic [15:0] c0_plse_bit_clks,
 
     output logic [15:0] c1_div_int,
     output logic [7:0]  c1_div_frac,
@@ -152,7 +153,8 @@ module pe_host_spi (
     output logic        c1_plse_crc_reset_pulse,
     output logic [7:0]  c1_plse_filt,
     output logic [15:0] c1_plse_pat_match,
-    output logic [15:0] c1_fault_cfg
+    output logic [15:0] c1_fault_cfg,
+    output logic [15:0] c1_plse_bit_clks
 );
 
     // Unified Collision-Free Register Map (0x00..0x3F)
@@ -215,7 +217,11 @@ module pe_host_spi (
         REG_C1_FSM_PORT     = 6'h37,
         REG_C1_FAULT_CFG    = 6'h38,
         REG_C1_TX_FIFO      = 6'h39,
-        REG_C1_RX_FIFO      = 6'h3A;
+        REG_C1_RX_FIFO      = 6'h3A,
+
+        // v3.5 Explicit Bit Period Registers (0x3E..0x3F)
+        REG_C0_PLSE_BIT_CLKS = 6'h3E,
+        REG_C1_PLSE_BIT_CLKS = 6'h3F;
 
     logic [8:0] c0_mem_addr;
     logic [8:0] c1_mem_addr;
@@ -319,7 +325,9 @@ module pe_host_spi (
             REG_C1_FSM_PORT,
             REG_C1_FAULT_CFG,
             REG_C1_TX_FIFO,
-            REG_C1_RX_FIFO:      reg_max_byte_idx = 2'd1;
+            REG_C1_RX_FIFO,
+            REG_C0_PLSE_BIT_CLKS,
+            REG_C1_PLSE_BIT_CLKS: reg_max_byte_idx = 2'd1;
 
             default:             reg_max_byte_idx = 2'd0;
         endcase
@@ -381,6 +389,8 @@ module pe_host_spi (
             REG_C1_FSM_PORT:     read_reg_mux = {26'd0, c1_fsm_rdata};
             REG_C1_FAULT_CFG:    read_reg_mux = {16'd0, c1_fault_cfg};
             REG_C1_RX_FIFO:      read_reg_mux = {16'd0, c1_rx_empty ? 16'd0 : c1_rx_fifo_rdata};
+            REG_C0_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c0_plse_bit_clks};
+            REG_C1_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c1_plse_bit_clks};
             default:             read_reg_mux = 32'd0;
         endcase
     endfunction
@@ -625,6 +635,7 @@ module pe_host_spi (
             c0_plse_filt            <= 8'h00;
             c0_plse_pat_match       <= 16'h0000;
             c0_fault_cfg            <= 16'h0000;
+            c0_plse_bit_clks        <= 16'd1;
 
             c1_div_int              <= 16'd1;
             c1_div_frac             <= 8'd0;
@@ -644,6 +655,7 @@ module pe_host_spi (
             c1_plse_filt            <= 8'h00;
             c1_plse_pat_match       <= 16'h0000;
             c1_fault_cfg            <= 16'h0000;
+            c1_plse_bit_clks        <= 16'd1;
         end else if (ena) begin
             cs_n_sync_q             <= {cs_n_sync_q[0], spi_cs_n};
             sclk_sync_q             <= {sclk_sync_q[0], spi_sclk};
@@ -705,6 +717,10 @@ module pe_host_spi (
                                 word_buf <= read_reg_mux(mosi_byte[5:0]);
                                 if (mosi_byte[5:0] == REG_TRACE_RD_DATA && !(trace_ctrl[0] && !trace_full)) begin
                                     trace_rd_addr <= trace_rd_addr + 9'd1;
+                                end else if (mosi_byte[5:0] == REG_C0_FSM_PORT) begin
+                                    c0_mem_addr <= c0_mem_addr + 9'd1;
+                                end else if (mosi_byte[5:0] == REG_C1_FSM_PORT) begin
+                                    c1_mem_addr <= c1_mem_addr + 9'd1;
                                 end
                             end else if (mosi_byte[7:6] == 2'b11 && mosi_byte[1:0] == 2'b10) begin
                                 word_buf <= trace_rd_data;
@@ -844,8 +860,10 @@ module pe_host_spi (
                     end
                     REG_C1_PLSE_FILT:    c1_plse_filt      <= reg_wr_data[7:0];
                     REG_C1_PAT_MATCH:    c1_plse_pat_match <= reg_wr_data[15:0];
-                    REG_C1_FSM_PORT:     c1_mem_addr       <= c1_mem_addr + 9'd1;
-                    REG_C1_FAULT_CFG:    c1_fault_cfg      <= reg_wr_data[15:0];
+                    REG_C1_FSM_PORT:      c1_mem_addr       <= c1_mem_addr + 9'd1;
+                    REG_C1_FAULT_CFG:     c1_fault_cfg      <= reg_wr_data[15:0];
+                    REG_C0_PLSE_BIT_CLKS: c0_plse_bit_clks  <= (reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0];
+                    REG_C1_PLSE_BIT_CLKS: c1_plse_bit_clks  <= (reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0];
                     default: ;
                 endcase
             end

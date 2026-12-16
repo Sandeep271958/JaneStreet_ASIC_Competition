@@ -126,6 +126,8 @@ class RegAddr(IntEnum):
     CORE1_FAULT_CFG = 0x38
     CORE1_TX_FIFO = 0x39
     CORE1_RX_FIFO = 0x3A
+    C0_PLSE_BIT_CLKS = 0x3E
+    C1_PLSE_BIT_CLKS = 0x3F
 
 
 REG_WIDTH_BYTES: Dict[int, int] = {
@@ -170,10 +172,25 @@ REG_WIDTH_BYTES: Dict[int, int] = {
     RegAddr.CORE1_FAULT_CFG: 2,
     RegAddr.CORE1_TX_FIFO: 2,
     RegAddr.CORE1_RX_FIFO: 2,
+    RegAddr.C0_PLSE_BIT_CLKS: 2,
+    RegAddr.C1_PLSE_BIT_CLKS: 2,
 }
 
 
+def _default_tx_fsm_lut() -> List[int]:
+    return [((0 << 4) | (0 << 2) | 0) if (i & 1) == 0 else ((1 << 4) | (1 << 2) | 0) for i in range(8)]
+
+
+def _default_rx_fsm_lut() -> List[int]:
+    out: List[int] = []
+    for _s in range(4):
+        out.extend([0b01000, 0b10000, 0b10000, 0b01100])
+    return out
+
+
 class LineMode(IntEnum):
+    """Preset indices mapped onto loadable 4-state TX/RX FSM LUTs."""
+
     DIRECT = 0b000
     NRZI = 0b001
     NRZI_INV = 0b010
@@ -188,33 +205,50 @@ def pack_plse_cfg(
     stuff_n: int = 0,
     stuff_pol: int = 0,
     diff_out: bool = False,
+    *,
+    tx_fsm_en: Optional[bool] = None,
+    rx_fsm_en: bool = False,
+    half_bit_en: Optional[bool] = None,
+    init_state: Optional[int] = None,
+    cdr_edge_mode: int = 0,
+    rx_init_st: int = 0,
 ) -> int:
-    """Pack S2-compatible PLSE_CFG (16b) from logical mode, bit-stuffer params, and DIFF_OUT."""
-    m = int(mode)
-    if m == LineMode.DIRECT:
-        tx_fsm_en, half_bit_en, init_state = 0, 0, 0
-    elif m == LineMode.NRZI:
-        tx_fsm_en, half_bit_en, init_state = 1, 0, 0
-    elif m == LineMode.NRZI_INV:
-        tx_fsm_en, half_bit_en, init_state = 1, 0, 1
-    elif m == LineMode.RZ:
-        tx_fsm_en, half_bit_en, init_state = 1, 0, 2
-    elif m == LineMode.MANCHESTER_IEEE:
-        tx_fsm_en, half_bit_en, init_state = 1, 1, 0
-    elif m == LineMode.MANCHESTER_THOMAS:
-        tx_fsm_en, half_bit_en, init_state = 1, 1, 1
-    elif m == LineMode.DIFF_MANCHESTER:
-        tx_fsm_en, half_bit_en, init_state = 1, 1, 2
-    else:
-        tx_fsm_en, half_bit_en, init_state = 0, 0, 0
+    """Pack v3.5 PLSE_CFG (16b) fields cleanly."""
+    if tx_fsm_en is None or half_bit_en is None or init_state is None:
+        m = int(mode)
+        if m == LineMode.DIRECT:
+            d_tx, d_hb, d_st = False, False, 0
+        elif m == LineMode.NRZI:
+            d_tx, d_hb, d_st = True, False, 0
+        elif m == LineMode.NRZI_INV:
+            d_tx, d_hb, d_st = True, False, 1
+        elif m == LineMode.RZ:
+            d_tx, d_hb, d_st = True, True, 0
+        elif m == LineMode.MANCHESTER_IEEE:
+            d_tx, d_hb, d_st = True, True, 0
+        elif m == LineMode.MANCHESTER_THOMAS:
+            d_tx, d_hb, d_st = True, True, 0
+        elif m == LineMode.DIFF_MANCHESTER:
+            d_tx, d_hb, d_st = True, True, 0
+        else:
+            d_tx, d_hb, d_st = False, False, 0
+        if tx_fsm_en is None:
+            tx_fsm_en = d_tx
+        if half_bit_en is None:
+            half_bit_en = d_hb
+        if init_state is None:
+            init_state = d_st
 
     return (
-        ((init_state & 0x3) << 8)
-        | ((half_bit_en & 1) << 7)
+        ((rx_init_st & 0x3) << 12)
+        | ((cdr_edge_mode & 0x3) << 10)
+        | ((init_state & 0x3) << 8)
+        | ((1 if half_bit_en else 0) << 7)
+        | ((1 if rx_fsm_en else 0) << 6)
         | ((1 if diff_out else 0) << 5)
         | ((stuff_pol & 1) << 4)
         | ((stuff_n & 0x7) << 1)
-        | (tx_fsm_en & 1)
+        | (1 if tx_fsm_en else 0)
     )
 
 
@@ -255,28 +289,8 @@ def pack_wrap_end(wrap_end: int, cdr_phase_offs: int = 0) -> int:
     return ((cdr_phase_offs & 0x7F) << 9) | (wrap_end & 0x1FF)
 
 
-def map_v31_to_v20_line_ctrl(plse_cfg: int) -> int:
-    """Mirror `tt_um_sandeep271958_uplse.v` S2 compatibility shim for PLSE_CFG."""
-    tx_fsm_en = plse_cfg & 1
-    half_bit_en = (plse_cfg >> 7) & 1
-    init_state = (plse_cfg >> 8) & 0x3
-    if not tx_fsm_en:
-        mode3 = LineMode.DIRECT
-    elif not half_bit_en:
-        mode3 = {0: LineMode.NRZI, 1: LineMode.NRZI_INV, 2: LineMode.RZ}.get(init_state, LineMode.DIRECT)
-    else:
-        mode3 = {
-            0: LineMode.MANCHESTER_IEEE,
-            1: LineMode.MANCHESTER_THOMAS,
-            2: LineMode.DIFF_MANCHESTER,
-            3: LineMode.RZ,
-        }[init_state]
-    low5 = (plse_cfg >> 1) & 0x1F  # {diff_out, stuff_pol, stuff_n[2:0]}
-    return (low5 << 3) | int(mode3)
-
-
 def map_v31_to_v20_crc_ctrl(crc_ctrl: int) -> int:
-    """Mirror `tt_um_sandeep271958_uplse.v` S2 compatibility shim for PLSE_CRC_CTRL."""
+    """Mirror `tt_um_sandeep271958_uplse.v` CRC width enum mapping."""
     w4 = {0: 5, 1: 8, 2: 15}.get(crc_ctrl & 0x7, 0)
     return (crc_ctrl & 0xF0) | w4
 
@@ -322,13 +336,21 @@ def compute_crc_reference(
 
 @dataclass
 class PlseModel:
-    """Universal Physical-Layer Shaper Engine (per core, S2 shaper engine)."""
+    """Universal Physical-Layer Shaper Engine (per core, v3.5 4-state TX/RX FSM LUTs)."""
 
     plse_cfg: int = 0
-    line_mode: int = LineMode.DIRECT
+    tx_fsm_en: bool = False
     stuff_n: int = 0
     stuff_pol: int = 0
     diff_out: bool = False
+    rx_fsm_en: bool = False
+    half_bit_en: bool = False
+    init_state: int = 0
+    rx_init_st: int = 0
+    bit_clks: int = 1
+
+    tx_fsm_lut: List[int] = field(default_factory=_default_tx_fsm_lut)
+    rx_fsm_lut: List[int] = field(default_factory=_default_rx_fsm_lut)
 
     crc_poly: int = 0x0000_8005
     crc_init: int = 0x0000_FFFF
@@ -345,8 +367,8 @@ class PlseModel:
     pat_match: int = 0
     fault_cfg: int = 0
 
-    nrzi_state: int = 0
-    dm_state: int = 0
+    tx_fsm_state: int = 0
+    cur_sym_h2: int = 0
     stuff_cnt: int = 0
     last_bit: int = 0
     crc_reg: int = 0xFFFF
@@ -355,49 +377,50 @@ class PlseModel:
     force_raw: bool = False
     tx_p: int = 0
     tx_n: int = 0
-    se0_active: bool = False
+    tx_oe: int = 1
 
     bit_phase_cnt: int = 0
-    bit_total_clks: int = 1
-    cur_raw_bit: int = 0
     stuffed_pending: bool = False
     stuffed_bit_val: int = 0
+    stuff_hold_active: bool = False
     plse_hold: bool = False
-    hold_rem_ticks: int = 0
-    active_out_ticks: int = 1
-    active_out_rem: int = 0
-    last_bit_ticks: int = 1
-    ticks_since_tx: int = 0
-    seen_first_bit: bool = False
-    just_stuffed: bool = False
+
+    rx_fsm_state: int = 0
+    rx_phase_cnt: int = 0
+    rx_h1: int = 0
+    rx_mid: int = 0
+    rx_h2: int = 0
+    rx_line_err: bool = False
 
     filt_hist: List[List[int]] = field(default_factory=lambda: [[0] * 5 for _ in range(24)])
     filt_out: List[int] = field(default_factory=lambda: [0] * 24)
 
-    def reset(self) -> None:
-        self.nrzi_state = 0
-        self.dm_state = 0
+    def reset(self, clear_luts: bool = False) -> None:
+        if clear_luts:
+            self.tx_fsm_lut = _default_tx_fsm_lut()
+            self.rx_fsm_lut = _default_rx_fsm_lut()
+        self.tx_fsm_state = self.init_state & 0x3
+        self.cur_sym_h2 = 0
         self.stuff_cnt = 0
         self.last_bit = 0
+        self.crc_en = False
         self.crc_reg = self.crc_init & self._crc_mask()
         self.active_tx = False
         self.force_raw = False
         self.tx_p = 0
         self.tx_n = 1 if self.diff_out else 0
-        self.se0_active = False
+        self.tx_oe = 1
         self.bit_phase_cnt = 0
-        self.bit_total_clks = 1
-        self.cur_raw_bit = 0
         self.stuffed_pending = False
         self.stuffed_bit_val = 0
+        self.stuff_hold_active = False
         self.plse_hold = False
-        self.hold_rem_ticks = 0
-        self.active_out_ticks = 1
-        self.active_out_rem = 0
-        self.last_bit_ticks = 1
-        self.ticks_since_tx = 0
-        self.seen_first_bit = False
-        self.just_stuffed = False
+        self.rx_fsm_state = self.rx_init_st & 0x3
+        self.rx_phase_cnt = 0
+        self.rx_h1 = 0
+        self.rx_mid = 0
+        self.rx_h2 = 0
+        self.rx_line_err = False
         self.filt_hist = [[0] * 5 for _ in range(24)]
         self.filt_out = [0] * 24
 
@@ -426,24 +449,46 @@ class PlseModel:
             if msb ^ b:
                 self.crc_reg ^= self.crc_poly & mask
 
+    def write_fsm_port(self, addr: int, val: int) -> None:
+        a = addr & 0x1F
+        if a < 8:
+            self.tx_fsm_lut[a] = val & 0x3F
+        elif a < 24:
+            self.rx_fsm_lut[a - 8] = val & 0x1F
+
+    def read_fsm_port(self, addr: int) -> int:
+        a = addr & 0x1F
+        if a < 8:
+            return self.tx_fsm_lut[a] & 0x3F
+        if a < 24:
+            return self.rx_fsm_lut[a - 8] & 0x1F
+        return 0
+
     def set_plse_cfg(self, val: int) -> None:
         self.plse_cfg = val & 0xFFFF
-        line_ctrl = map_v31_to_v20_line_ctrl(self.plse_cfg)
-        self.line_mode = line_ctrl & 0x7
-        self.stuff_n = (line_ctrl >> 3) & 0x7
-        self.stuff_pol = (line_ctrl >> 6) & 0x1
-        self.diff_out = bool((line_ctrl >> 7) & 0x1)
-        self.nrzi_state = 0
-        self.dm_state = 0
+        self.tx_fsm_en = bool(val & 0x1)
+        self.stuff_n = (val >> 1) & 0x7
+        self.stuff_pol = (val >> 4) & 0x1
+        self.diff_out = bool((val >> 5) & 0x1)
+        self.rx_fsm_en = bool((val >> 6) & 0x1)
+        self.half_bit_en = bool((val >> 7) & 0x1)
+        self.init_state = (val >> 8) & 0x3
+        self.rx_init_st = (val >> 12) & 0x3
+        self.tx_fsm_state = self.init_state
+        self.cur_sym_h2 = 0
         self.stuff_cnt = 0
         self.last_bit = 0
-        self.last_bit_ticks = 1
-        self.ticks_since_tx = 0
-        self.seen_first_bit = False
-        self.just_stuffed = False
+        self.stuffed_pending = False
+        self.stuff_hold_active = False
+        self.rx_fsm_state = self.rx_init_st
+        self.rx_phase_cnt = 0
+        self.rx_h1 = 0
+        self.rx_mid = 0
+        self.rx_h2 = 0
+        self.rx_line_err = False
 
     def set_line_ctrl(self, val: int) -> None:
-        """Legacy helper accepting v2.0 cfg_line_ctrl directly."""
+        """Legacy helper converting v2.0 cfg_line_ctrl into 4-state LUT preset + PLSE_CFG."""
         mode = val & 0x7
         stuff_n = (val >> 3) & 0x7
         stuff_pol = (val >> 6) & 0x1
@@ -482,90 +527,83 @@ class PlseModel:
             return ((filt_in & 0xFF) & mask) == (val & mask)
         return self.pat_en and (((filt_in >> 2) & 1) == 0) and (((filt_in >> 3) & 1) == 0)
 
-    def _encode_first_half(self, raw_bit: int) -> int:
-        b = raw_bit & 1
-        mode = self.line_mode
-        if mode == LineMode.DIRECT:
-            return b
-        if mode == LineMode.NRZI:
-            if b == 0:
-                self.nrzi_state ^= 1
-            return self.nrzi_state
-        if mode == LineMode.NRZI_INV:
-            if b == 1:
-                self.nrzi_state ^= 1
-            return self.nrzi_state
-        if mode == LineMode.MANCHESTER_IEEE:
-            return 0 if b == 1 else 1
-        if mode == LineMode.MANCHESTER_THOMAS:
-            return 1 if b == 1 else 0
-        if mode == LineMode.DIFF_MANCHESTER:
-            self.dm_state ^= 1
-            return self.dm_state
-        if mode == LineMode.RZ:
-            return b
-        return b
-
-    def _encode_second_half(self, raw_bit: int) -> int:
-        b = raw_bit & 1
-        mode = self.line_mode
-        if mode == LineMode.MANCHESTER_IEEE:
-            return 1 if b == 1 else 0
-        if mode == LineMode.MANCHESTER_THOMAS:
-            return 0 if b == 1 else 1
-        if mode == LineMode.DIFF_MANCHESTER:
-            if b == 0:
-                self.dm_state ^= 1
-            return self.dm_state
-        if mode == LineMode.RZ:
-            return 0
-        return self.tx_p
-
-    def _apply_tx_outputs(self, p_val: int, se0: bool = False) -> None:
-        self.se0_active = se0
-        if se0:
-            self.tx_p = 0
-            self.tx_n = 0
-        else:
-            self.tx_p = p_val & 1
-            self.tx_n = (p_val ^ 1) & 1 if self.diff_out else 0
+    def _decode_tx_sym(self, sym: int) -> Tuple[int, int, int]:
+        if sym == 0:
+            return 0, (1 if self.diff_out else 0), 1
+        if sym == 1:
+            return 1, 0, 1
+        if sym == 2:
+            return 0, 0, 0
+        return 0, 0, 1
 
     def is_shaping_active(self) -> bool:
-        return self.line_mode != LineMode.DIRECT or self.stuff_n > 0 or self.diff_out
+        return self.tx_fsm_en or self.stuff_n > 0 or self.diff_out
+
+    def eval_hold(self, core_en: bool) -> bool:
+        eff_bc = max(1, self.bit_clks)
+        bit_end_thresh = eff_bc - 1
+        bit_at_end = self.active_tx and (self.bit_phase_cnt >= bit_end_thresh)
+        stuff_launch = core_en and bit_at_end and self.stuffed_pending
+        stuff_done = core_en and bit_at_end and self.stuff_hold_active and (not self.stuffed_pending)
+        return core_en and (stuff_launch or (self.stuff_hold_active and (not stuff_done)))
+
+    def get_rx_wire(self, filt_in: int, peer_tx_in: int) -> int:
+        sel = self.rx_pin_sel & 0xF
+        if sel < 8:
+            return (filt_in >> sel) & 1
+        if sel <= 12:
+            return (filt_in >> (11 + sel)) & 1
+        if sel == 13:
+            return peer_tx_in & 1
+        return 0
+
+    def eval_rx_lut(self, rx_wire_filt: int) -> Tuple[int, int, int]:
+        eff_bc = max(1, self.bit_clks)
+        q1_pt = eff_bc >> 2
+        mid_pt = eff_bc >> 1
+        q3_pt = mid_pt + q1_pt
+        eh1 = rx_wire_filt if self.rx_phase_cnt == q1_pt else self.rx_h1
+        emid = rx_wire_filt if self.rx_phase_cnt == mid_pt else self.rx_mid
+        eh2 = rx_wire_filt if self.rx_phase_cnt == q3_pt else self.rx_h2
+        idx = ((self.rx_fsm_state & 0x3) << 2) | (
+            ((eh2 & 1) << 1) | (eh1 & 1) if self.half_bit_en else ((emid & 1) << 1) | (emid & 1)
+        )
+        return self.rx_fsm_lut[idx] & 0x1F
 
     def force_direct_pins(self, p_val: int, n_val: Optional[int] = None) -> None:
         self.force_raw = True
         self.active_tx = False
         self.stuff_cnt = 0
         self.stuffed_pending = False
-        self.plse_hold = False
-        self.hold_rem_ticks = 0
-        self.last_bit_ticks = 1
-        self.ticks_since_tx = 0
-        self.seen_first_bit = False
-        self.just_stuffed = False
+        self.stuff_hold_active = False
+        self.tx_oe = 1
+        self.tx_fsm_state = self.init_state & 0x3
         if self.diff_out and n_val is not None and p_val == 0 and n_val == 0:
-            self._apply_tx_outputs(0, se0=True)
-            self.nrzi_state = 0
+            self.tx_p = 0
+            self.tx_n = 0
         else:
-            self.se0_active = False
             self.tx_p = p_val & 1
             self.tx_n = (n_val & 1) if n_val is not None else ((p_val ^ 1) if self.diff_out else 0)
-            self.nrzi_state = p_val & 1
 
-    def accept_tx_bit(self, raw_bit: int, bit_total_clks: int, is_stuffed: bool = False) -> None:
+    def accept_tx_bit(self, raw_bit: int, is_stuffed: bool = False) -> None:
         b = raw_bit & 1
         self.force_raw = False
         self.active_tx = True
-        self.cur_raw_bit = b
-        self.bit_total_clks = max(1, bit_total_clks)
         self.bit_phase_cnt = 0
 
         if not is_stuffed and self.crc_dir == 0:
             self.step_crc(b)
 
-        p = self._encode_first_half(b)
-        self._apply_tx_outputs(p, se0=False)
+        if self.tx_fsm_en:
+            entry = self.tx_fsm_lut[((self.tx_fsm_state & 0x3) << 1) | b] & 0x3F
+            self.tx_fsm_state = entry & 0x3
+            h1_sym = (entry >> 2) & 0x3
+            self.cur_sym_h2 = (entry >> 4) & 0x3
+        else:
+            h1_sym = 1 if b else 0
+            self.cur_sym_h2 = h1_sym
+
+        self.tx_p, self.tx_n, self.tx_oe = self._decode_tx_sym(h1_sym)
 
         if not is_stuffed and self.stuff_n > 0:
             if self.stuff_pol == 0:
@@ -589,36 +627,65 @@ class PlseModel:
                         self.last_bit = b ^ 1
                         self.stuff_cnt = 1
 
-    def tick_sys_clk(self) -> None:
-        if not self.active_tx:
+    def begin_sys_cycle(self, core_en: bool, rx_wire_filt: int) -> None:
+        """Advance sub-bit TX/RX phase counters and launch/retire stuffed bits for this clock."""
+        if not core_en:
             return
-        self.bit_phase_cnt += 1
-        half_pt = max(1, self.bit_total_clks // 2)
-        if self.bit_phase_cnt == half_pt and self.line_mode in (
-            LineMode.MANCHESTER_IEEE,
-            LineMode.MANCHESTER_THOMAS,
-            LineMode.DIFF_MANCHESTER,
-            LineMode.RZ,
-        ):
-            p2 = self._encode_second_half(self.cur_raw_bit)
-            self._apply_tx_outputs(p2, se0=False)
+        eff_bc = max(1, self.bit_clks)
+        bit_end_thresh = eff_bc - 1
+        half_pt = eff_bc >> 1
+        bit_at_end = self.active_tx and (self.bit_phase_cnt >= bit_end_thresh)
+        stuff_launch = bit_at_end and self.stuffed_pending
+        stuff_done = bit_at_end and self.stuff_hold_active and (not self.stuffed_pending)
 
-    def on_core_bit_boundary(self, bit_total_clks: int, core_bit_ticks: int) -> bool:
-        if self.hold_rem_ticks > 0:
-            self.hold_rem_ticks -= 1
-            return True
+        if self.active_tx:
+            cur_phase = self.bit_phase_cnt
+            self.bit_phase_cnt = (cur_phase + 1) if cur_phase < bit_end_thresh else cur_phase
+            if self.half_bit_en and eff_bc >= 2 and cur_phase == (half_pt - 1):
+                self.tx_p, self.tx_n, self.tx_oe = self._decode_tx_sym(self.cur_sym_h2)
 
-        self.plse_hold = False
-        if self.stuffed_pending:
+        if stuff_launch:
             self.stuffed_pending = False
-            self.plse_hold = True
-            self.just_stuffed = True
-            self.hold_rem_ticks = max(0, core_bit_ticks - 1)
-            self.accept_tx_bit(self.stuffed_bit_val, bit_total_clks, is_stuffed=True)
-            return True
+            self.stuff_hold_active = True
+            self.accept_tx_bit(self.stuffed_bit_val, is_stuffed=True)
+        elif stuff_done:
+            self.stuff_hold_active = False
 
-        self.plse_hold = False
-        return False
+        if self.rx_fsm_en:
+            q1_pt = eff_bc >> 2
+            mid_pt = eff_bc >> 1
+            q3_pt = mid_pt + q1_pt
+            if self.rx_phase_cnt == q1_pt:
+                self.rx_h1 = rx_wire_filt & 1
+            if self.rx_phase_cnt == mid_pt:
+                self.rx_mid = rx_wire_filt & 1
+            if self.rx_phase_cnt == q3_pt:
+                self.rx_h2 = rx_wire_filt & 1
+            # Phase advance or reset happens after rx_sample_en check in end_rx_cycle()
+
+    def end_rx_cycle(self, core_en: bool, rx_sample_en: bool, rx_entry: int, inline_rx_rst: bool = False) -> None:
+        if not core_en:
+            return
+        if inline_rx_rst:
+            self.rx_fsm_state = self.rx_init_st & 0x3
+            self.rx_phase_cnt = 0
+            self.rx_h1 = 0
+            self.rx_mid = 0
+            self.rx_h2 = 0
+            self.rx_line_err = False
+            return
+        if not self.rx_fsm_en:
+            return
+        eff_bc = max(1, self.bit_clks)
+        bit_end_thresh = eff_bc - 1
+        if rx_sample_en:
+            self.rx_phase_cnt = 0
+            self.rx_fsm_state = rx_entry & 0x3
+            if (rx_entry >> 4) & 1:
+                self.rx_line_err = True
+        else:
+            if self.rx_phase_cnt < bit_end_thresh:
+                self.rx_phase_cnt += 1
 
     def filter_inputs(self, raw_bus: int) -> int:
         if not self.deglitch_en:
@@ -1119,7 +1186,7 @@ class CoreModel:
         need_ir_now = (self.delay_cnt == 0) and (not self.exec_pending)
         return enabled and (self.div_cnt == 0) and need_ir_now and (not self.fetch.ir_valid)
 
-    def reset(self, clear_imem: bool = False, clear_fifos: bool = True) -> None:
+    def reset(self, clear_imem: bool = False, clear_fifos: bool = True, clear_luts: bool = False) -> None:
         self.fetch.reset_state(clear_imem=clear_imem)
         self.delay_cnt = 0
         self.x = 0
@@ -1149,7 +1216,7 @@ class CoreModel:
         self.pin_out_val = 0
         self.pin_oe_mask = 0
         self.pin_oe_val = 0
-        self.plse.reset()
+        self.plse.reset(clear_luts=clear_luts)
 
     def push_tx(self, word: int) -> bool:
         if len(self.tx_fifo) >= 4:
@@ -1243,16 +1310,22 @@ class CoreModel:
         chain_rx_push: bool,
         chain_rx_data: int,
         host_rx_pop: bool,
+        peer_tx_in: int = 0,
     ) -> CoreEdgeActions:
         """Advance 1 system clock cycle matching `pe_fetch.sv` + `pe_core.sv` + `pe_plse.sv`."""
         actions = CoreEdgeActions()
 
         if sw_rst_eff:
-            self.reset(clear_imem=False, clear_fifos=True)
+            self.reset(clear_imem=False, clear_fifos=True, clear_luts=False)
             return actions
 
         # Pre-edge state reads
         filt_in = self.plse.filter_inputs(raw_inputs)
+        rx_wire_filt = self.plse.get_rx_wire(filt_in, peer_tx_in)
+        rx_lut_entry = self.plse.eval_rx_lut(rx_wire_filt)
+        rx_bit_now = (rx_lut_entry >> 2) & 1
+        rx_valid_now = (rx_lut_entry >> 3) & 1
+
         eff_div_int = max(1, self.div_int)
         need_ir_now = (self.delay_cnt == 0) and (not self.exec_pending)
         fetch_stall = enabled and (self.div_cnt == 0) and need_ir_now and (not self.fetch.ir_valid)
@@ -1260,31 +1333,19 @@ class CoreModel:
 
         div_accum_sum = self.frac_accum + (self.div_frac & 0xFF)
         cur_eff_div = eff_div_int + ((div_accum_sum >> 8) & 1)
-        last_eff_div_out = cur_eff_div if self.div_cnt == 0 else self.last_eff_div
 
-        # Check PE_PLSE pre-edge sub-bit counter & boundary hold state
-        plse_hold_now = self.plse.plse_hold
-        if raw_core_clk_en:
-            if self.plse.active_out_rem > 0:
-                self.plse.active_out_rem -= 1
-            if self.plse.active_out_rem == 0:
-                plse_hold_now = self.plse.on_core_bit_boundary(
-                    bit_total_clks=last_eff_div_out * self.plse.active_out_ticks,
-                    core_bit_ticks=self.plse.active_out_ticks,
-                )
-            else:
-                plse_hold_now = False
-                self.plse.plse_hold = False
-            if self.plse.seen_first_bit and not self.plse.just_stuffed:
-                self.plse.ticks_since_tx = min(16, self.plse.ticks_since_tx + 1)
-
-        self.plse.tick_sys_clk()
+        # Evaluate pure-FF / cfg_bit_clks hold & advance sub-bit TX/RX phase state
+        plse_hold_now = self.plse.eval_hold(enabled)
+        self.plse.plse_hold = plse_hold_now
+        self.plse.begin_sys_cycle(enabled, rx_wire_filt)
 
         # Execute core combinational evaluation
         retire_seq = False
         branch_taken = False
         branch_target = 0
         cdr_sync_reload_now = False
+        rx_sample_en = False
+        inline_rx_rst = False
         tx_pop = False
         rx_push = False
         rx_wdata = 0
@@ -1386,7 +1447,10 @@ class CoreModel:
                     raw_cnt = opnd & 0x1F
                     c = 16 if (raw_cnt == 0 or raw_cnt > 16) else raw_cnt
                     mask = (1 << c) - 1
-                    if src == 0:
+                    use_rx_fsm = self.plse.rx_fsm_en and (src == 0) and (c == 1)
+                    if use_rx_fsm:
+                        sv = rx_bit_now
+                    elif src == 0:
                         sv = self._read_pin_range(filt_in, self.in_base, 16)
                     elif src == 1:
                         sv = self.x
@@ -1403,22 +1467,29 @@ class CoreModel:
                     else:
                         sv = self.plse.crc_reg & 0xFFFF
 
-                    if self.in_shiftdir == 1:
-                        new_isr = ((self.isr >> c) | ((sv & mask) << (16 - c))) & 0xFFFF
+                    if use_rx_fsm and not rx_valid_now:
+                        rx_sample_en = True
                     else:
-                        new_isr = ((self.isr << c) | (sv & mask)) & 0xFFFF
-                    new_cnt = min(16, self.isr_count + c)
-                    if self.autopush and new_cnt >= push_th:
-                        if len(self.rx_fifo) < 4:
-                            rx_push = True
-                            rx_wdata = new_isr
-                            self.isr = 0
-                            self.isr_count = 0
+                        if self.in_shiftdir == 1:
+                            new_isr = ((self.isr >> c) | ((sv & mask) << (16 - c))) & 0xFFFF
                         else:
-                            self.stalled = True
-                    else:
-                        self.isr = new_isr
-                        self.isr_count = new_cnt
+                            new_isr = ((self.isr << c) | (sv & mask)) & 0xFFFF
+                        new_cnt = min(16, self.isr_count + c)
+                        if self.autopush and new_cnt >= push_th:
+                            if len(self.rx_fifo) < 4:
+                                rx_push = True
+                                rx_wdata = new_isr
+                                self.isr = 0
+                                self.isr_count = 0
+                                if use_rx_fsm:
+                                    rx_sample_en = True
+                            else:
+                                self.stalled = True
+                        else:
+                            self.isr = new_isr
+                            self.isr_count = new_cnt
+                            if use_rx_fsm:
+                                rx_sample_en = True
 
                 elif op == 0b0011:  # OUT
                     dst = (opnd >> 9) & 0x7
@@ -1448,27 +1519,7 @@ class CoreModel:
                         if dst == 0:  # PINS
                             self._write_pin_range(self.out_base, self.out_count, val)
                             if self.plse.is_shaping_active():
-                                if (
-                                    self.plse.seen_first_bit
-                                    and not self.plse.just_stuffed
-                                    and self.plse.ticks_since_tx > 0
-                                ):
-                                    self.plse.last_bit_ticks = self.plse.ticks_since_tx
-                                else:
-                                    self.plse.last_bit_ticks = (
-                                        max(self.plse.last_bit_ticks, 1 + delay)
-                                        if self.plse.just_stuffed
-                                        else (1 + delay)
-                                    )
-                                self.plse.seen_first_bit = True
-                                self.plse.just_stuffed = False
-                                self.plse.ticks_since_tx = 0
-                                bit_ticks = max(1 + delay, self.plse.last_bit_ticks)
-                                self.plse.active_out_ticks = bit_ticks
-                                self.plse.active_out_rem = bit_ticks
-                                self.plse.accept_tx_bit(
-                                    val & 1, bit_total_clks=last_eff_div_out * bit_ticks, is_stuffed=False
-                                )
+                                self.plse.accept_tx_bit(val & 1, is_stuffed=False)
                             elif self.plse.crc_en and self.plse.crc_dir == 0:
                                 self.plse.step_crc(val & 1)
                         elif dst == 1:
@@ -1611,6 +1662,8 @@ class CoreModel:
                         self.plse.crc_en = bool((data >> 1) & 1)
                         if data & 0x4:
                             self.plse.force_direct_pins(0, 0)
+                        if data & 0x8:
+                            inline_rx_rst = True
 
                 elif op == 0b0111:  # IRQ
                     wait_bit = (opnd >> 11) & 1
@@ -1753,6 +1806,9 @@ class CoreModel:
         if rx_push and len(self.rx_fifo) < 4:
             self.rx_fifo.append(rx_wdata & 0xFFFF)
 
+        # Finalize RX phase/state advance if RX FSM active
+        self.plse.end_rx_cycle(enabled, rx_sample_en, rx_lut_entry, inline_rx_rst)
+
         # Fetch / SRAM update
         self.fetch.step(
             core_en=enabled,
@@ -1783,7 +1839,10 @@ class CoreModel:
                 else:
                     out_val &= ~(1 << p)
                 if p < 8:
-                    oe_val |= 1 << p
+                    if self.plse.tx_oe:
+                        oe_val |= 1 << p
+                    else:
+                        oe_val &= ~(1 << p)
             if self.plse.diff_out and (p + 1) < 24:
                 out_mask |= 1 << (p + 1)
                 if self.plse.tx_n:
@@ -1791,7 +1850,10 @@ class CoreModel:
                 else:
                     out_val &= ~(1 << (p + 1))
                 if (p + 1) < 8:
-                    oe_val |= 1 << (p + 1)
+                    if self.plse.tx_oe:
+                        oe_val |= 1 << (p + 1)
+                    else:
+                        oe_val &= ~(1 << (p + 1))
 
         return out_mask, out_val, oe_val
 
@@ -1933,6 +1995,36 @@ class ProtocolEmulatorGolden:
         core.wrap_end = prog.wrap_end
         core.fetch.reset_state(clear_imem=False)
 
+    def load_linecode_preset(self, core_id: int, preset_name: str, *, set_cfg: bool = False) -> None:
+        """Compile a `tools/linecode_verify.py` preset and load TX[0..7] + RX[8..23] LUTs."""
+        import sys
+        from pathlib import Path
+
+        tools_dir = str(Path(__file__).resolve().parent.parent / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        from linecode_verify import PRESETS, verify_line_code
+
+        spec = PRESETS[preset_name]
+        rep = verify_line_code(spec, use_z3=False)
+        for idx, word in enumerate(rep.tx_packed):
+            self.cores[core_id].plse.write_fsm_port(idx, word)
+        if rep.rx_packed is not None:
+            for idx, word in enumerate(rep.rx_packed):
+                self.cores[core_id].plse.write_fsm_port(8 + idx, word)
+        if set_cfg:
+            self.cores[core_id].plse.set_plse_cfg(
+                pack_plse_cfg(
+                    tx_fsm_en=True,
+                    stuff_n=spec.default_stuff_n,
+                    stuff_pol=spec.default_stuff_pol,
+                    diff_out=spec.diff_out,
+                    half_bit_en=spec.half_bit_en,
+                    init_state=spec.init_state,
+                    rx_init_st=spec.init_state,
+                )
+            )
+
     def _trace_rd_data_mux(self) -> int:
         if (self.trace_ctrl & 1) != 0:
             return 0xDEAD_BEEF
@@ -1940,7 +2032,14 @@ class ProtocolEmulatorGolden:
 
     def _sys_status_16(self) -> int:
         c0, c1 = self.cores[0], self.cores[1]
-        any_err = int(c0.sram_parity_err or c1.sram_parity_err or c0.rx_ovf or c1.rx_ovf)
+        any_err = int(
+            c0.plse.rx_line_err
+            or c1.plse.rx_line_err
+            or c0.sram_parity_err
+            or c1.sram_parity_err
+            or c0.rx_ovf
+            or c1.rx_ovf
+        )
         return (
             (any_err << 15)
             | (0 << 14)
@@ -1967,6 +2066,7 @@ class ProtocolEmulatorGolden:
             ((1 if c.fetch_stall_now(en) else 0) << 14)
             | ((1 if c.rx_ovf else 0) << 13)
             | ((1 if c.sram_parity_err else 0) << 12)
+            | ((1 if c.plse.rx_line_err else 0) << 11)
             | ((1 if c.brkpt_hit else 0) << 9)
             | (c.pc & 0x1FF)
         )
@@ -2010,6 +2110,10 @@ class ProtocolEmulatorGolden:
             self.core_mem_addr[0] = value & 0x1FF
         elif addr == RegAddr.CORE1_MEM_ADDR:
             self.core_mem_addr[1] = value & 0x1FF
+        elif addr == RegAddr.C0_PLSE_BIT_CLKS:
+            c0.plse.bit_clks = max(1, v16)
+        elif addr == RegAddr.C1_PLSE_BIT_CLKS:
+            c1.plse.bit_clks = max(1, v16)
         elif 0x10 <= addr <= 0x22 or 0x28 <= addr <= 0x3A:
             is_c1 = addr >= 0x28
             c = c1 if is_c1 else c0
@@ -2045,6 +2149,7 @@ class ProtocolEmulatorGolden:
                 c.plse.pat_match = v16
             elif off == 0x0F:
                 idx = 1 if is_c1 else 0
+                c.plse.write_fsm_port(self.core_mem_addr[idx] & 0x1F, v16)
                 self.core_mem_addr[idx] = (self.core_mem_addr[idx] + 1) & 0x1FF
             elif off == 0x10:
                 c.plse.fault_cfg = v16
@@ -2090,6 +2195,10 @@ class ProtocolEmulatorGolden:
             return self.core_mem_addr[0] & 0x1FF
         if addr == RegAddr.CORE1_MEM_ADDR:
             return self.core_mem_addr[1] & 0x1FF
+        if addr == RegAddr.C0_PLSE_BIT_CLKS:
+            return c0.plse.bit_clks
+        if addr == RegAddr.C1_PLSE_BIT_CLKS:
+            return c1.plse.bit_clks
 
         if 0x10 <= addr <= 0x22 or 0x28 <= addr <= 0x3A:
             is_c1 = addr >= 0x28
@@ -2126,7 +2235,8 @@ class ProtocolEmulatorGolden:
             if off == 0x0E:
                 return c.plse.pat_match
             if off == 0x0F:
-                return 0
+                idx = 1 if is_c1 else 0
+                return c.plse.read_fsm_port(self.core_mem_addr[idx] & 0x1F)
             if off == 0x10:
                 return c.plse.fault_cfg
             if off == 0x12:
@@ -2347,6 +2457,9 @@ class ProtocolEmulatorGolden:
 
         # Step both cores (commit chain_rx via second micro-phase if chain_push fired)
         # First compute actions with chain_rx=False; if Core A pushed chain into Core B's TX FIFO, push it cleanly!
+        c0_peer_tx_in = (c1_v_reg >> self.cores[1].out_base) & 1 if self.cores[1].out_base < 24 else 0
+        c1_peer_tx_in = (c0_v_reg >> self.cores[0].out_base) & 1 if self.cores[0].out_base < 24 else 0
+
         act0 = self.cores[0].step(
             enabled=c0_en_now,
             sw_rst_eff=comb["c0_sw_rst"],
@@ -2365,6 +2478,7 @@ class ProtocolEmulatorGolden:
             chain_rx_push=False,
             chain_rx_data=0,
             host_rx_pop=comb["c0_rx_pop"],
+            peer_tx_in=c0_peer_tx_in,
         )
         act1 = self.cores[1].step(
             enabled=c1_en_now,
@@ -2384,6 +2498,7 @@ class ProtocolEmulatorGolden:
             chain_rx_push=False,
             chain_rx_data=0,
             host_rx_pop=comb["c1_rx_pop"],
+            peer_tx_in=c1_peer_tx_in,
         )
         # Apply chain_rx TX FIFO pushes after both cores stepped
         if act0.chain_push and not comb["c1_sw_rst"] and not comb["c1_tx_push"] and len(self.cores[1].tx_fifo) < 4:
@@ -2497,6 +2612,10 @@ class ProtocolEmulatorGolden:
                             self._spi_word_buf = comb["hdr_read_val"]
                             if self._spi_addr == RegAddr.TRACE_RD_DATA and (self.trace_ctrl & 1) == 0:
                                 self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
+                            elif self._spi_addr == RegAddr.CORE0_FSM_PORT:
+                                self.core_mem_addr[0] = (self.core_mem_addr[0] + 1) & 0x1FF
+                            elif self._spi_addr == RegAddr.CORE1_FSM_PORT:
+                                self.core_mem_addr[1] = (self.core_mem_addr[1] + 1) & 0x1FF
                         elif self._spi_cmd == 0b11 and (self._spi_addr & 0x3) == 0b10:
                             self._spi_word_buf = comb["hdr_trace_val"]
                             if (self.trace_ctrl & 1) == 0:

@@ -26,6 +26,7 @@ from sim_golden import (
 from test_core import (
     DutAdapter,
     _reset_both,
+    _spi_load_fsm_lut,
     _spi_load_program,
     _spi_read_reg,
     _spi_transfer_both,
@@ -85,7 +86,9 @@ async def run_test_runtime_protocol_switching(adapter: DutAdapter) -> None:
     # Session 3: Runtime Reconfig -> USB Low-Speed NRZI + Stuffing + CRC-16
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
     cyc = await _spi_load_program(adapter, golden, usb_prog.to_contiguous_words(), 0, 0, cyc)
+    _, cyc = await _spi_load_fsm_lut(adapter, golden, 0, "nrzi", cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 2, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.C0_PLSE_BIT_CLKS, 8, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(usb_prog.wrap_target), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(usb_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (0 << 10) | (2 << 5) | 2, True, cyc)
@@ -236,6 +239,10 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
         (RegAddr.CORE1_PIN_BASE, 0x5084, 2, 0x5084),
         (RegAddr.CORE1_PIN_SIDE, 0x7FFE, 2, 0x7FFE),
         (RegAddr.CORE1_PIN_WIDTH, 0x22, 1, 0x22),
+        (RegAddr.C0_PLSE_BIT_CLKS, 0x1234, 2, 0x1234),
+        (RegAddr.C0_PLSE_BIT_CLKS, 0x0000, 2, 0x0001),
+        (RegAddr.C1_PLSE_BIT_CLKS, 0x5678, 2, 0x5678),
+        (RegAddr.C1_PLSE_BIT_CLKS, 0x0000, 2, 0x0001),
     ]
     for addr, val, width, exp in rw_cases:
         cyc = await _spi_write_reg(adapter, golden, addr, val, width, cyc)
@@ -251,10 +258,10 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
         (RegAddr.CORE0_CRC_VAL, 4),
         (RegAddr.CORE1_CRC_VAL, 4),
         (RegAddr.IRQ_FLAGS, 1),
-        (0x3F, 1),
+        (0x27, 1),
     ]:
         _, cyc = await _spi_read_reg(adapter, golden, addr, width, cyc)
-    cyc = await _spi_write_reg(adapter, golden, 0x3F, 0x00, 1, cyc)
+    cyc = await _spi_write_reg(adapter, golden, 0x27, 0x00, 1, cyc)
 
     # Restore clean defaults and soft-reset cores
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_FRAC, 0x00, 1, cyc)

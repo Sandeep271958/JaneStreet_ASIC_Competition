@@ -38,6 +38,7 @@ from sim_golden import (
 from test_core import (
     DutAdapter,
     _reset_both,
+    _spi_load_fsm_lut,
     _spi_load_program,
     _spi_read_reg,
     _spi_write_reg,
@@ -56,28 +57,32 @@ PROGRAMS_DIR = ROOT / "assembler" / "programs"
 
 
 async def run_test_all_line_modes_differential(adapter: DutAdapter) -> None:
-    """Test all 7 U-PLSE line coding modes + DIFF_OUT differentially against RTL."""
+    """Test all 9 U-PLSE binary line coding presets + DIFF_OUT differentially against RTL via LUTs."""
     prog = pasm.assemble("""
     .wrap_target
         OUT PINS, 1
     .wrap
     """)
-    modes = [
-        LineMode.DIRECT,
-        LineMode.NRZI,
-        LineMode.NRZI_INV,
-        LineMode.MANCHESTER_IEEE,
-        LineMode.MANCHESTER_THOMAS,
-        LineMode.DIFF_MANCHESTER,
-        LineMode.RZ,
+    presets = [
+        "nrz",
+        "nrzi",
+        "nrzi_inv",
+        "manchester_ieee",
+        "manchester_thomas",
+        "diff_manchester",
+        "bmc",
+        "miller",
+        "rz",
     ]
     golden = ProtocolEmulatorGolden()
     cyc = await _reset_both(adapter, golden)
 
-    for mode in modes:
+    for preset_name in presets:
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
         cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
+        spec, cyc = await _spi_load_fsm_lut(adapter, golden, 0, preset_name, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 4, True, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.C0_PLSE_BIT_CLKS, 4, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 4, True, cyc)  # ETH_TXP(4), ETH_TXN(5)
         cyc = await _spi_write_reg(
             adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16, True, cyc
@@ -85,7 +90,18 @@ async def run_test_all_line_modes_differential(adapter: DutAdapter) -> None:
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end), 2, cyc)
         cyc = await _spi_write_reg(
-            adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(mode, diff_out=True), 2, cyc
+            adapter,
+            golden,
+            RegAddr.CORE0_PLSE_CFG,
+            pack_plse_cfg(
+                tx_fsm_en=True,
+                diff_out=True,
+                half_bit_en=spec.half_bit_en,
+                init_state=spec.init_state,
+                rx_init_st=spec.init_state,
+            ),
+            2,
+            cyc,
         )
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xB49A, True, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
@@ -94,7 +110,7 @@ async def run_test_all_line_modes_differential(adapter: DutAdapter) -> None:
             _, uio_out, _ = await _step_both(adapter, golden, cyc, ui_in=0b001)
             txp = (uio_out >> 4) & 1
             txn = (uio_out >> 5) & 1
-            assert txp ^ txn == 1, f"Mode {mode.name}: differential complementarity violated!"
+            assert txp ^ txn == 1, f"Preset {preset_name}: differential complementarity violated!"
             cyc += 1
 
 
@@ -115,7 +131,9 @@ async def run_test_exhaustive_bit_stuffing_usb_and_can(adapter: DutAdapter) -> N
 
     # 1. USB N=6 ones-only exhaustive (0x00..0xFF packed as 16b words; plus 0xFFFF stress)
     cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
+    _, cyc = await _spi_load_fsm_lut(adapter, golden, 0, "nrzi", cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 1, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.C0_PLSE_BIT_CLKS, 1, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 2, True, cyc)  # USB_DP(2), USB_DM(3)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
@@ -165,6 +183,8 @@ async def run_test_exhaustive_bit_stuffing_usb_and_can(adapter: DutAdapter) -> N
     # Also verify exhaustive 0x00..0xFF byte stuffing in Golden Model (all 256 byte values)
     sim_exh = ProtocolEmulatorGolden()
     sim_exh.load_assembled(prog, 0)
+    sim_exh.load_linecode_preset(0, "nrzi")
+    sim_exh.write_reg(RegAddr.C0_PLSE_BIT_CLKS, 1)
     sim_exh.write_reg(RegAddr.CORE0_PIN_BASE, 2)
     sim_exh.write_reg(RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | (1 << 10) | 16)
     sim_exh.write_reg(RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target))
@@ -300,7 +320,9 @@ async def run_test_usb_ls_tx_differential(adapter: DutAdapter) -> None:
     cyc = await _reset_both(adapter, golden)
 
     cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
+    _, cyc = await _spi_load_fsm_lut(adapter, golden, 0, "nrzi", cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)  # 12 sys_clks per USB bit (bubble-free)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.C0_PLSE_BIT_CLKS, 12, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog.wrap_target), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (0 << 10) | (2 << 5) | 2, True, cyc)
@@ -398,7 +420,9 @@ async def run_test_can_and_eth_tx_differential(adapter: DutAdapter) -> None:
 
     # 1. CAN 2.0B Frame TX
     cyc = await _spi_load_program(adapter, golden, can_prog.to_contiguous_words(), 0, 0, cyc)
+    _, cyc = await _spi_load_fsm_lut(adapter, golden, 0, "nrz", cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.C0_PLSE_BIT_CLKS, 12, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(can_prog.wrap_target), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(can_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 4, True, cyc)  # ETH_TXP(4)
@@ -442,7 +466,9 @@ async def run_test_can_and_eth_tx_differential(adapter: DutAdapter) -> None:
     # 2. 10BASE-T Ethernet Manchester TX
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, False, cyc)
     cyc = await _spi_load_program(adapter, golden, eth_prog.to_contiguous_words(), 0, 0, cyc)
+    _, cyc = await _spi_load_fsm_lut(adapter, golden, 0, "manchester_ieee", cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 4, True, cyc)  # 4 sys_clks/bit (synthetic 4-clk/bit test; 60 MHz uses DIV_INT=6)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.C0_PLSE_BIT_CLKS, 4, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(eth_prog.wrap_target), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(eth_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 4, True, cyc)

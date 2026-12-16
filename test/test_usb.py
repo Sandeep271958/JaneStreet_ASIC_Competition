@@ -25,6 +25,7 @@ from sim_golden import (
 from test_core import (
     DutAdapter,
     _reset_both,
+    _spi_load_fsm_lut,
     _spi_load_program,
     _spi_read_reg,
     _spi_write_reg,
@@ -56,7 +57,9 @@ async def run_test_usb_get_descriptor_handshake(adapter: DutAdapter) -> None:
     cyc = await _spi_load_program(adapter, golden, rx_prog.to_contiguous_words(), 1, 0, cyc)
 
     # Core 0 TX config (USB SETUP PID=0x2D, ADDR/ENDP payload=0x0001)
+    _, cyc = await _spi_load_fsm_lut(adapter, golden, 0, "nrzi", cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 3, True, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.C0_PLSE_BIT_CLKS, 12, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(tx_prog.wrap_target), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(tx_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (0 << 10) | (2 << 5) | 2, True, cyc)

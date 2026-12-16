@@ -452,3 +452,24 @@
     3. `T3.4c` **4-Rule × 5-Type Temporal Assertion & `EQUIV` Miter Monitor** (`pe_assert.sv`, `~+1,350` cells, `0x24..0x27`, `0x3B..0x3C`) + `T3.4d` **32-Bit Galois LFSR PRNG** (`pe_prng.sv`, `~+140` cells, `0x3D` `PRNG_SEED` + `MOV PRNG_LO`). All 64/64 slots (`0x00..0x3F`) allocated with zero collisions.
   - **Four Zero-Cell Software/Verification Multipliers & Guardrails:** Added `tools/proto_infer.py`, `assembler/pasm.py --certify`, Yosys submodule LEC (`formal/verify_lec.py`), and `sigrok-cli` + stock OpenOCD `remote_bitbang` CI interop; locked the Red-Line Cut List (no 16-tap crossbar delay muxes, no 512-bin HW histogram, no Pyodide/Metal4 art before freeze, no analog PLL/hardwired peripherals), `T3.5` `4 -> 2` rule fallback (`< +1.0 ns` setup), and **Jan 3 (`v3.5-rtl-freeze`) / Jan 11 (`v3.5-silicon-freeze`) / Jan 18 (AoE)** freeze dates.
 - **Next Gate:** Awaiting user approval before starting `T3.1` RTL edits in `src/pe_plse.sv`.
+
+---
+
+## 2026-12-16 — Milestone T3.1 Complete (`s3/uplse-v31`): Clean-Slate 4-State U-PLSE Mealy FSM LUTs & Explicit `C0/C1_PLSE_BIT_CLKS`
+
+- **Removed S2 Compatibility Shim & Hardcoded 7-Mode Line Coder:**
+  - Deleted `map_v31_to_v20_line_ctrl` in [`src/tt_um_sandeep271958_uplse.v`](../src/tt_um_sandeep271958_uplse.v) and removed `MODE_DIRECT..MODE_RZ`, `measured_bt`, and the `16×5` multiplier from [`src/pe_plse.sv`](../src/pe_plse.sv) (converting `plse_hold` to a pure-FF / `cfg_bit_clks` counter).
+  - Added 16-bit R/W `C0_PLSE_BIT_CLKS` (`0x3E`) & `C1_PLSE_BIT_CLKS` (`0x3F`, `0 -> 1` clamp) plus `CMD 00` read auto-increment on `REG_C0_FSM_PORT` (`0x1F`) / `REG_C1_FSM_PORT` (`0x37`) in [`src/pe_host_spi.sv`](../src/pe_host_spi.sv).
+- **Implemented Programmable 4-State TX (`8×6b`) & RX (`16×5b`) Mealy FSMs:**
+  - `PLSE_FSM_PORT` (`0..7` TX, `8..23` RX) resets to Direct NRZ on hardware `!rst_n` ONLY and persists cleanly across software `sw_rst`.
+  - Decodes 4 physical symbols (`SYM_0`, `SYM_1`, `SYM_HIZ` tri-state OE modulation, `SYM_SE0`/0V mid-level) with sub-bit `H1 = BIT_CLKS >> 1` transitions and composes orthogonally with the `N=1..7` hardware TX bit-stuffer + `plse_hold`.
+  - Added 25%/50%/75% adaptive RX bit-cell sampler (`rx_pin_sel` `0..13` incl. internal `peer_tx_in`), sticky `rx_line_err_q` (`C*_DBG_STATUS[11]`, `SYS_STATUS[15]`), and an acyclic 4-signal `pe_plse` <-> `pe_core` RX decode interface (`plse_rx_en/bit/valid/sample_en`) in [`src/pe_core.sv`](../src/pe_core.sv).
+- **Real Bugs Caught & Fixed:**
+  - **`BUG-11` (`src/pe_plse.sv:269`):** Symmetric `rx_lut_rw_idx` bit-4 inversion passed `write -> read` R/W sweeps while swapping `rx_fsm_lut[0..7]` and `[8..15]` at runtime; caught immediately by `test_all_9_linecodes_tx_to_rx_roundtrip` and fixed cleanly.
+  - **`sim_golden.py` RX-reset Ordering:** `end_rx_cycle` ran after `SET PLSE, 0b01000` reset `rx_phase_cnt = 0`, incrementing it to `1`; fixed by passing `inline_rx_rst` directly into `end_rx_cycle`.
+- **Local Verification Results (Executed After Final Edit):**
+  - Verilator 5.051 strict `-Wall` & `-DFORMAL --assert` lints (`5/5` configurations): **0 errors, 0 warnings**.
+  - `python3 test/test_golden.py`: **13/13 OK**; `tools/linecode_verify.py --check-all`: **PASS**; `test_linecode_verify.py`: **4/4 OK** (`test_z3_smt2_when_available` skipped locally, runs in CI).
+  - `test_t22b_fetch_core.py` (**4/4 PASS**), `test_t23_top_v31.py` (**8/8 PASS**), `test_t25_clean_room.py` (**4/4 PASS**, **`106,100` active randomized cycles / `1,132,180` edges** vs unmodified `clean_golden.py`, `0` mismatches).
+  - `python3 test/verilator_harness.py --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols test_t31_fsm_lut`: **`TESTS=27 PASS=27 FAIL=0`** — verifying **all 9 binary presets (`nrz`, `nrzi`, `nrzi_inv`, `manchester_ieee`, `manchester_thomas`, `diff_manchester`, `bmc`, `miller`, `rz`)** end-to-end Core 0 TX → Core 1 RX roundtrip (`0xB49A`, `line_err=0`), `MLT-3` 3-level TX, `SYM_HIZ` OE modulation, illegal-symbol `line_err` + `ISR`-skip, and TX FSM × Bit-Stuffer composition.
+- **Next Milestone:** **`T3.3`** — Signed-Trim Edge-Resync RX CDR (`>= ±2.5%` skew), RX Bit-Destuffer (`stuff_err`), and Symmetric TX + RX HW `CRC-5/8/15/16/32` (`crc_mismatch`).

@@ -82,8 +82,12 @@ module pe_core #(
     input  wire [31:0] plse_crc_val,
     input  wire        plse_pat_status,
     input  wire        cdr_resync_pulse,
+    input  wire        plse_rx_en,
+    input  wire        plse_rx_bit,
+    input  wire        plse_rx_valid,
     output wire        core_clk_en_out,
     output wire [15:0] last_eff_div_out,
+    output logic       plse_rx_sample_en,
     output logic       plse_tx_bit_valid,
     output logic       plse_tx_bit_val,
     output logic [4:0] plse_tx_delay,
@@ -438,7 +442,7 @@ module pe_core #(
         osr_shift_cnt     = inst_opnd[4:0];
         isr_shift_cnt     = inst_opnd[4:0];
         case (inst_opnd[11:9])
-            3'b000: isr_in_data = pins_in_base16;
+            3'b000: isr_in_data = (plse_rx_en && (eff_in_c == 5'd1)) ? {15'd0, plse_rx_bit} : pins_in_base16;
             3'b001: isr_in_data = reg_x;
             3'b010: isr_in_data = reg_y;
             3'b011: isr_in_data = 16'd0;
@@ -558,6 +562,7 @@ module pe_core #(
         plse_tx_bit_valid      = 1'b0;
         plse_tx_bit_val        = 1'b0;
         plse_tx_delay          = inst_delay;
+        plse_rx_sample_en      = 1'b0;
         plse_fault_arm         = 1'b0;
         plse_set_bypass_valid  = 1'b0;
         plse_set_bypass_val    = 2'b00;
@@ -690,16 +695,25 @@ module pe_core #(
                     end
 
                     4'b0010: begin : op_in
-                        if (autopush && isr_full_thresh) begin
+                        if (plse_rx_en && (inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1) && !plse_rx_valid) begin
+                            // Advance RX FSM and latch line_err without shifting invalid symbol into ISR
+                            plse_rx_sample_en = 1'b1;
+                        end else if (autopush && isr_full_thresh) begin
                             if (!rx_fifo_full) begin
                                 raw_rx_push      = 1'b1;
                                 rx_wdata         = isr_next_val;
                                 raw_isr_clear_en = 1'b1;
+                                if (plse_rx_en && (inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
+                                    plse_rx_sample_en = 1'b1;
+                                end
                             end else begin
                                 next_stalled = 1'b1;
                             end
                         end else begin
                             raw_isr_commit_shift = 1'b1;
+                            if (plse_rx_en && (inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
+                                plse_rx_sample_en = 1'b1;
+                            end
                         end
                     end
 

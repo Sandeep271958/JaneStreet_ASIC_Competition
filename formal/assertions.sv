@@ -70,23 +70,29 @@ module pe_fifo_formal #(
 endmodule
 
 module pe_plse_formal (
-    input wire       clk,
-    input wire       rst_n,
-    input wire       ena,
-    input wire       core_en,
-    input wire       sw_rst,
-    input wire [7:0] cfg_line_ctrl,
-    input wire       line_ctrl_wr_pulse,
-    input wire       core_clk_en,
-    input wire [4:0] active_out_rem,
-    input wire [4:0] hold_rem_ticks,
-    input wire       stuffed_pending,
-    input wire [2:0] stuff_cnt,
-    input wire       plse_hold
+    input wire        clk,
+    input wire        rst_n,
+    input wire        ena,
+    input wire        core_en,
+    input wire        sw_rst,
+    input wire [15:0] cfg_plse_cfg,
+    input wire        plse_cfg_wr_pulse,
+    input wire [15:0] cfg_bit_clks,
+    input wire        active_tx,
+    input wire [15:0] bit_phase_cnt,
+    input wire        stuffed_pending,
+    input wire        stuff_hold_active,
+    input wire [2:0]  stuff_cnt,
+    input wire        rx_line_err_q,
+    input wire        plse_hold
 );
-    wire [2:0] stuff_n   = cfg_line_ctrl[5:3];
-    wire       stuff_pol = cfg_line_ctrl[6];
-    wire       _unused_f_plse = &{cfg_line_ctrl[7], cfg_line_ctrl[2:0]};
+    wire [2:0] stuff_n   = cfg_plse_cfg[3:1];
+    wire       stuff_pol = cfg_plse_cfg[4];
+    wire       _unused_f_plse = &{cfg_plse_cfg[15:5], cfg_plse_cfg[0]};
+
+    wire [15:0] eff_bit_clks   = (cfg_bit_clks == 16'd0) ? 16'd1 : cfg_bit_clks;
+    wire [15:0] bit_end_thresh = eff_bit_clks - 16'd1;
+    wire        bit_at_end     = active_tx && (bit_phase_cnt >= bit_end_thresh);
 
     reg past_valid;
     initial past_valid = 1'b0;
@@ -99,25 +105,26 @@ module pe_plse_formal (
 
 `ifdef UNIT_PLSE_FORMAL
         // In unit-level pe_plse proof, model the pe_host_spi register-freeze and write-pulse contract:
-        //   1. When !ena (outside reset), pe_host_spi freezes cfg_line_ctrl and line_ctrl_wr_pulse.
-        //   2. cfg_line_ctrl only changes on a cycle where line_ctrl_wr_pulse is asserted.
+        //   1. When !ena (outside reset), pe_host_spi freezes cfg_plse_cfg and plse_cfg_wr_pulse.
+        //   2. cfg_plse_cfg only changes on a cycle where plse_cfg_wr_pulse is asserted.
         if (past_valid && !$past(!rst_n || sw_rst)) begin
             if (!$past(ena)) begin
-                assume (cfg_line_ctrl == $past(cfg_line_ctrl));
-                assume (line_ctrl_wr_pulse == $past(line_ctrl_wr_pulse));
-            end else if (!line_ctrl_wr_pulse) begin
-                assume (cfg_line_ctrl == $past(cfg_line_ctrl));
+                assume (cfg_plse_cfg == $past(cfg_plse_cfg));
+                assume (plse_cfg_wr_pulse == $past(plse_cfg_wr_pulse));
+            end else if (!plse_cfg_wr_pulse) begin
+                assume (cfg_plse_cfg == $past(cfg_plse_cfg));
             end
         end
 `endif
 
         if (past_valid) begin
-            // Invariant 2a: Synchronous reset clears bit-stuff state and deasserts hold
+            // Invariant 2a: Synchronous reset clears bit-stuff state, RX line_err, and hold
             if ($past(!rst_n || sw_rst)) begin
                 assert (stuff_cnt == 3'd0);
                 assert (!stuffed_pending);
-                assert (hold_rem_ticks == 5'd0);
-            end else if (!line_ctrl_wr_pulse) begin
+                assert (!stuff_hold_active);
+                assert (!rx_line_err_q);
+            end else if (!plse_cfg_wr_pulse) begin
                 // Invariant 2b: Bit-stuffer never allows more than N consecutive raw bits
                 if (stuff_n != 3'd0) begin
                     assert (stuff_cnt <= stuff_n);
@@ -128,9 +135,11 @@ module pe_plse_formal (
             end
 
             // Invariant 2c: Autonomous hold stalls core cleanly whenever stuffed bit is in flight
-            if (ena && core_en && core_clk_en && (active_out_rem <= 5'd1) &&
-                ((hold_rem_ticks != 5'd0) || stuffed_pending)) begin
+            if (ena && core_en && ((bit_at_end && stuffed_pending) || (stuff_hold_active && !(bit_at_end && !stuffed_pending)))) begin
                 assert (plse_hold);
+            end
+            if (!active_tx && !stuff_hold_active) begin
+                assert (!plse_hold);
             end
         end
 

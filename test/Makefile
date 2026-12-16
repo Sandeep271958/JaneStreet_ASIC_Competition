@@ -53,7 +53,7 @@ else
 endif
 
 TOPLEVEL = tt_um_sandeep271958_uplse
-MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols
+MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols,test_t31_fsm_lut
 COCOTB_TEST_MODULES ?= $(MODULE)
 
 ifeq ($(WAVES),1)
@@ -62,6 +62,6 @@ ifeq ($(WAVES),1)
 endif
 
 export GATES
-export PYTHONPATH := $(PWD):$(PWD)/../assembler:$(PYTHONPATH)
+export PYTHONPATH := $(PWD):$(PWD)/../assembler:$(PWD)/../tools:$(PYTHONPATH)
 
 include $(shell cocotb-config --makefiles)/Makefile.sim

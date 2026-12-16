@@ -100,6 +100,9 @@ module tt_um_sandeep271958_uplse (
     wire        c0_fsm_wr_en, c1_fsm_wr_en;
     wire [4:0]  c0_fsm_wr_addr, c1_fsm_wr_addr;
     wire [5:0]  c0_fsm_wr_data, c1_fsm_wr_data;
+    wire [5:0]  c0_fsm_rdata, c1_fsm_rdata;
+    wire [15:0] c0_plse_bit_clks, c1_plse_bit_clks;
+    wire        c0_line_err, c1_line_err;
 
     wire        c0_tx_push, c0_rx_pop, c1_tx_push, c1_rx_pop;
     wire [15:0] c0_tx_wdata, c1_tx_wdata;
@@ -157,8 +160,8 @@ module tt_um_sandeep271958_uplse (
         .c1_brkpt_hit            (c1_brkpt_hit),
         .c0_stuff_err            (1'b0),
         .c1_stuff_err            (1'b0),
-        .c0_line_err             (1'b0),
-        .c1_line_err             (1'b0),
+        .c0_line_err             (c0_line_err),
+        .c1_line_err             (c1_line_err),
         .c0_sram_parity_err      (c0_sram_parity_err),
         .c1_sram_parity_err      (c1_sram_parity_err),
         .c0_rx_ovf               (c0_rx_ovf),
@@ -194,11 +197,11 @@ module tt_um_sandeep271958_uplse (
         .c0_fsm_wr_en            (c0_fsm_wr_en),
         .c0_fsm_wr_addr          (c0_fsm_wr_addr),
         .c0_fsm_wr_data          (c0_fsm_wr_data),
-        .c0_fsm_rdata            (6'd0),
+        .c0_fsm_rdata            (c0_fsm_rdata),
         .c1_fsm_wr_en            (c1_fsm_wr_en),
         .c1_fsm_wr_addr          (c1_fsm_wr_addr),
         .c1_fsm_wr_data          (c1_fsm_wr_data),
-        .c1_fsm_rdata            (6'd0),
+        .c1_fsm_rdata            (c1_fsm_rdata),
         .c0_tx_push              (c0_tx_push),
         .c0_tx_wdata             (c0_tx_wdata),
         .c0_rx_pop               (c0_rx_pop),
@@ -234,6 +237,7 @@ module tt_um_sandeep271958_uplse (
         .c0_plse_filt            (c0_plse_filt),
         .c0_plse_pat_match       (c0_plse_pat_match),
         .c0_fault_cfg            (c0_fault_cfg),
+        .c0_plse_bit_clks        (c0_plse_bit_clks),
         .c1_div_int              (c1_div_int),
         .c1_div_frac             (c1_div_frac),
         .c1_wrap_target          (c1_wrap_target),
@@ -251,7 +255,8 @@ module tt_um_sandeep271958_uplse (
         .c1_plse_crc_reset_pulse (c1_plse_crc_rst),
         .c1_plse_filt            (c1_plse_filt),
         .c1_plse_pat_match       (c1_plse_pat_match),
-        .c1_fault_cfg            (c1_fault_cfg)
+        .c1_fault_cfg            (c1_fault_cfg),
+        .c1_plse_bit_clks        (c1_plse_bit_clks)
     );
 
     // -----------------------------------------------------------------------
@@ -324,6 +329,10 @@ module tt_um_sandeep271958_uplse (
     wire [15:0] c0_eff_div, c1_eff_div;
     wire        c0_plse_hold, c1_plse_hold;
     wire        c0_se0_status, c1_se0_status;
+    wire        c0_rx_en, c0_rx_bit, c0_rx_valid, c0_rx_sample_en;
+    wire        c1_rx_en, c1_rx_bit, c1_rx_valid, c1_rx_sample_en;
+    wire        c0_peer_tx_in = (c1_pin_base[4:0] < 5'd24) ? c1_eff_reg_val[c1_pin_base[4:0]] : 1'b0;
+    wire        c1_peer_tx_in = (c0_pin_base[4:0] < 5'd24) ? c0_eff_reg_val[c0_pin_base[4:0]] : 1'b0;
     wire        c0_tx_bit_valid, c0_tx_bit_val, c0_set_bypass_valid, c0_inline_ctrl_valid;
     wire [4:0]  c0_tx_delay;
     wire        c0_fault_arm;
@@ -411,8 +420,12 @@ module tt_um_sandeep271958_uplse (
         .plse_crc_val           (c0_crc_val),
         .plse_pat_status        (c0_pat_status),
         .cdr_resync_pulse       (1'b0),
+        .plse_rx_en             (c0_rx_en),
+        .plse_rx_bit            (c0_rx_bit),
+        .plse_rx_valid          (c0_rx_valid),
         .core_clk_en_out        (c0_clk_en),
         .last_eff_div_out       (c0_eff_div),
+        .plse_rx_sample_en      (c0_rx_sample_en),
         .plse_tx_bit_valid      (c0_tx_bit_valid),
         .plse_tx_bit_val        (c0_tx_bit_val),
         .plse_tx_delay          (c0_tx_delay),
@@ -446,34 +459,9 @@ module tt_um_sandeep271958_uplse (
     );
 
     // -----------------------------------------------------------------------
-    // 5. S2 Compatibility Shim Bridging v3.1 Config/Core -> v2.0 pe_plse
-    //    (Replaced by 4-state TX/RX FSM, CDR & CRC-32 pe_plse v3.1 in S3 T3.1)
+    // 5. Universal Physical-Layer Shaper Engines (U-PLSE v3.1 4-State FSM LUTs)
+    //    (CRC-32 & RX CDR/destuffer map_v31_to_v20_crc_ctrl retired in T3.3)
     // -----------------------------------------------------------------------
-    function automatic logic [7:0] map_v31_to_v20_line_ctrl(
-        input logic [2:0] mode_bits, // {half_bit_en, init_state[1:0]}
-        input logic [5:0] low_bits   // {diff_out, stuff_pol, stuff_n[2:0], tx_fsm_en}
-    );
-        logic [2:0] mode3;
-        if (!low_bits[0]) begin
-            mode3 = 3'b000; // MODE_DIRECT
-        end else if (!mode_bits[2]) begin
-            case (mode_bits[1:0])
-                2'b00:   mode3 = 3'b001; // MODE_NRZI
-                2'b01:   mode3 = 3'b010; // MODE_NRZI_INV
-                2'b10:   mode3 = 3'b110; // MODE_RZ
-                default: mode3 = 3'b000;
-            endcase
-        end else begin
-            case (mode_bits[1:0])
-                2'b00:   mode3 = 3'b011; // MODE_MANCHESTER_IEEE
-                2'b01:   mode3 = 3'b100; // MODE_MANCHESTER_THOMAS
-                2'b10:   mode3 = 3'b101; // MODE_DIFF_MANCHESTER
-                2'b11:   mode3 = 3'b110; // MODE_RZ
-            endcase
-        end
-        map_v31_to_v20_line_ctrl = {low_bits[5:1], mode3};
-    endfunction
-
     function automatic logic [7:0] map_v31_to_v20_crc_ctrl(
         input logic [3:0] high_bits, // crc_ctrl[7:4]
         input logic [2:0] width_sel  // crc_ctrl[2:0]
@@ -488,8 +476,6 @@ module tt_um_sandeep271958_uplse (
         map_v31_to_v20_crc_ctrl = {high_bits, w4};
     endfunction
 
-    wire [7:0] c0_s2_line_ctrl = map_v31_to_v20_line_ctrl({c0_plse_cfg[7], c0_plse_cfg[9:8]}, c0_plse_cfg[5:0]);
-    wire [7:0] c1_s2_line_ctrl = map_v31_to_v20_line_ctrl({c1_plse_cfg[7], c1_plse_cfg[9:8]}, c1_plse_cfg[5:0]);
     wire [7:0] c0_s2_crc_ctrl  = map_v31_to_v20_crc_ctrl(c0_plse_ctrl[7:4], c0_plse_ctrl[2:0]);
     wire [7:0] c1_s2_crc_ctrl  = map_v31_to_v20_crc_ctrl(c1_plse_ctrl[7:4], c1_plse_ctrl[2:0]);
 
@@ -499,25 +485,30 @@ module tt_um_sandeep271958_uplse (
         .ena                (ena),
         .core_en            (core0_en),
         .sw_rst             (core0_sw_rst),
-        .cfg_line_ctrl      (c0_s2_line_ctrl),
-        .line_ctrl_wr_pulse (c0_plse_cfg_wr_pulse),
+        .cfg_plse_cfg       (c0_plse_cfg),
+        .plse_cfg_wr_pulse  (c0_plse_cfg_wr_pulse),
+        .cfg_bit_clks       (c0_plse_bit_clks),
         .cfg_crc_poly       (c0_plse_poly[15:0]),
         .cfg_crc_init       (c0_plse_init[15:0]),
         .cfg_crc_ctrl       (c0_s2_crc_ctrl),
         .crc_ctrl_wr_pulse  (c0_plse_ctrl_wr_pulse),
         .crc_reset_pulse    (c0_plse_crc_rst),
         .cfg_filt_ctrl      (c0_plse_filt),
+        .fsm_wr_en          (c0_fsm_wr_en),
+        .fsm_addr           (c0_fsm_wr_addr),
+        .fsm_wr_data        (c0_fsm_wr_data),
+        .fsm_rdata          (c0_fsm_rdata),
+        .peer_tx_in         (c0_peer_tx_in),
         .core_clk_en        (c0_clk_en),
-        .last_eff_div       (c0_eff_div),
         .tx_bit_valid       (c0_tx_bit_valid),
         .tx_bit_val         (c0_tx_bit_val),
-        .tx_delay           (c0_tx_delay[4] ? 4'd15 : c0_tx_delay[3:0]),
         .set_bypass_valid   (c0_set_bypass_valid),
         .set_bypass_val     (c0_set_bypass_val),
         .inline_ctrl_valid  (c0_inline_ctrl_valid),
         .inline_ctrl_val    (c0_inline_ctrl_val),
         .out_base           (c0_pin_base[4:0]),
         .set_count          ((c0_pin_width[7:4] == 4'd0) ? 4'd1 : c0_pin_width[7:4]),
+        .rx_sample_en       (c0_rx_sample_en),
         .core_out_mask      (c0_out_mask),
         .core_out_val       (c0_out_val),
         .core_oe_mask       (c0_oe_mask),
@@ -531,6 +522,10 @@ module tt_um_sandeep271958_uplse (
         .crc_val_out        (c0_crc_val_16),
         .se0_status_out     (c0_se0_status),
         .pin_in_filt        (c0_pin_in_filt),
+        .rx_en_out          (c0_rx_en),
+        .rx_bit_out         (c0_rx_bit),
+        .rx_valid_out       (c0_rx_valid),
+        .line_err_out       (c0_line_err),
         .eff_reg_out_mask   (c0_eff_reg_mask),
         .eff_reg_out_val    (c0_eff_reg_val),
         .eff_next_out_mask  (c0_eff_next_mask),
@@ -590,8 +585,12 @@ module tt_um_sandeep271958_uplse (
         .plse_crc_val           (c1_crc_val),
         .plse_pat_status        (c1_pat_status),
         .cdr_resync_pulse       (1'b0),
+        .plse_rx_en             (c1_rx_en),
+        .plse_rx_bit            (c1_rx_bit),
+        .plse_rx_valid          (c1_rx_valid),
         .core_clk_en_out        (c1_clk_en),
         .last_eff_div_out       (c1_eff_div),
+        .plse_rx_sample_en      (c1_rx_sample_en),
         .plse_tx_bit_valid      (c1_tx_bit_valid),
         .plse_tx_bit_val        (c1_tx_bit_val),
         .plse_tx_delay          (c1_tx_delay),
@@ -630,25 +629,30 @@ module tt_um_sandeep271958_uplse (
         .ena                (ena),
         .core_en            (core1_en),
         .sw_rst             (core1_sw_rst),
-        .cfg_line_ctrl      (c1_s2_line_ctrl),
-        .line_ctrl_wr_pulse (c1_plse_cfg_wr_pulse),
+        .cfg_plse_cfg       (c1_plse_cfg),
+        .plse_cfg_wr_pulse  (c1_plse_cfg_wr_pulse),
+        .cfg_bit_clks       (c1_plse_bit_clks),
         .cfg_crc_poly       (c1_plse_poly[15:0]),
         .cfg_crc_init       (c1_plse_init[15:0]),
         .cfg_crc_ctrl       (c1_s2_crc_ctrl),
         .crc_ctrl_wr_pulse  (c1_plse_ctrl_wr_pulse),
         .crc_reset_pulse    (c1_plse_crc_rst),
         .cfg_filt_ctrl      (c1_plse_filt),
+        .fsm_wr_en          (c1_fsm_wr_en),
+        .fsm_addr           (c1_fsm_wr_addr),
+        .fsm_wr_data        (c1_fsm_wr_data),
+        .fsm_rdata          (c1_fsm_rdata),
+        .peer_tx_in         (c1_peer_tx_in),
         .core_clk_en        (c1_clk_en),
-        .last_eff_div       (c1_eff_div),
         .tx_bit_valid       (c1_tx_bit_valid),
         .tx_bit_val         (c1_tx_bit_val),
-        .tx_delay           (c1_tx_delay[4] ? 4'd15 : c1_tx_delay[3:0]),
         .set_bypass_valid   (c1_set_bypass_valid),
         .set_bypass_val     (c1_set_bypass_val),
         .inline_ctrl_valid  (c1_inline_ctrl_valid),
         .inline_ctrl_val    (c1_inline_ctrl_val),
         .out_base           (c1_pin_base[4:0]),
         .set_count          ((c1_pin_width[7:4] == 4'd0) ? 4'd1 : c1_pin_width[7:4]),
+        .rx_sample_en       (c1_rx_sample_en),
         .core_out_mask      (c1_out_mask),
         .core_out_val       (c1_out_val),
         .core_oe_mask       (c1_oe_mask),
@@ -662,6 +666,10 @@ module tt_um_sandeep271958_uplse (
         .crc_val_out        (c1_crc_val_16),
         .se0_status_out     (c1_se0_status),
         .pin_in_filt        (c1_pin_in_filt),
+        .rx_en_out          (c1_rx_en),
+        .rx_bit_out         (c1_rx_bit),
+        .rx_valid_out       (c1_rx_valid),
+        .line_err_out       (c1_line_err),
         .eff_reg_out_mask   (c1_eff_reg_mask),
         .eff_reg_out_val    (c1_eff_reg_val),
         .eff_next_out_mask  (c1_eff_next_mask),
@@ -764,14 +772,14 @@ module tt_um_sandeep271958_uplse (
     );
 
     wire _unused_m2 = &{
-        c0_plse_cfg[15:10], c0_plse_cfg[6],
-        c1_plse_cfg[15:10], c1_plse_cfg[6],
+        c0_plse_cfg[15:14], c0_plse_cfg[11:10],
+        c1_plse_cfg[15:14], c1_plse_cfg[11:10],
+        c0_eff_div, c1_eff_div,
+        c0_tx_delay, c1_tx_delay,
         c0_plse_poly[31:16], c1_plse_poly[31:16],
         c0_plse_init[31:16], c1_plse_init[31:16],
         c0_plse_ctrl[3], c1_plse_ctrl[3],
         c0_fault_cfg, c1_fault_cfg,
-        c0_fsm_wr_en, c0_fsm_wr_addr, c0_fsm_wr_data,
-        c1_fsm_wr_en, c1_fsm_wr_addr, c1_fsm_wr_data,
         c0_fault_arm, c1_fault_arm,
         c0_inj_ctrl_valid, c0_inj_ctrl_cmd, c0_inj_ctrl_arg,
         c1_inj_ctrl_valid, c1_inj_ctrl_cmd, c1_inj_ctrl_arg,
