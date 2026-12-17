@@ -336,10 +336,11 @@ module tt_um_sandeep271958_uplse (
     wire [15:0] c0_eff_div, c1_eff_div;
     wire        c0_plse_hold, c1_plse_hold;
     wire        c0_pat_status, c1_pat_status;
-    wire        c0_rx_en, c0_rx_bit, c0_rx_valid, c0_rx_sample_en;
-    wire        c1_rx_en, c1_rx_bit, c1_rx_valid, c1_rx_sample_en;
-    wire        c0_peer_tx_in = (c1_pin_base[4:0] < 5'd24) ? c1_eff_reg_val[c1_pin_base[4:0]] : 1'b0;
-    wire        c1_peer_tx_in = (c0_pin_base[4:0] < 5'd24) ? c0_eff_reg_val[c0_pin_base[4:0]] : 1'b0;
+    wire        c0_rx_en, c0_rx_bit, c0_rx_valid, c0_rx_sample_en, c0_rx_push_blk;
+    wire        c1_rx_en, c1_rx_bit, c1_rx_valid, c1_rx_sample_en, c1_rx_push_blk;
+    wire        c0_tx_pin_reg, c1_tx_pin_reg;
+    wire        c0_peer_tx_in = c1_tx_pin_reg;
+    wire        c1_peer_tx_in = c0_tx_pin_reg;
     wire        c0_tx_bit_valid, c0_tx_bit_val, c0_set_bypass_valid, c0_inline_ctrl_valid;
     wire [4:0]  c0_tx_delay;
     wire        c0_fault_arm;
@@ -420,6 +421,7 @@ module tt_um_sandeep271958_uplse (
         .core_clk_en_out        (c0_clk_en),
         .last_eff_div_out       (c0_eff_div),
         .plse_rx_sample_en      (c0_rx_sample_en),
+        .plse_rx_push_blk       (c0_rx_push_blk),
         .plse_tx_bit_valid      (c0_tx_bit_valid),
         .plse_tx_bit_val        (c0_tx_bit_val),
         .plse_tx_delay          (c0_tx_delay),
@@ -495,6 +497,7 @@ module tt_um_sandeep271958_uplse (
         .in_base              (c0_pin_base[14:10]),
         .set_count            ((c0_pin_width[7:4] == 4'd0) ? 4'd1 : c0_pin_width[7:4]),
         .rx_sample_en         (c0_rx_sample_en),
+        .rx_push_blk          (c0_rx_push_blk),
         .core_out_mask        (c0_out_mask),
         .core_out_val         (c0_out_val),
         .core_oe_mask         (c0_oe_mask),
@@ -515,6 +518,7 @@ module tt_um_sandeep271958_uplse (
         .stuff_err_out        (c0_stuff_err),
         .crc_mismatch_out     (c0_crc_mismatch),
         .cdr_resync_pulse_out (c0_cdr_resync_pulse),
+        .tx_pin_reg_out       (c0_tx_pin_reg),
         .eff_reg_out_mask     (c0_eff_reg_mask),
         .eff_reg_out_val      (c0_eff_reg_val),
         .eff_next_out_mask    (c0_eff_next_mask),
@@ -580,6 +584,7 @@ module tt_um_sandeep271958_uplse (
         .core_clk_en_out        (c1_clk_en),
         .last_eff_div_out       (c1_eff_div),
         .plse_rx_sample_en      (c1_rx_sample_en),
+        .plse_rx_push_blk       (c1_rx_push_blk),
         .plse_tx_bit_valid      (c1_tx_bit_valid),
         .plse_tx_bit_val        (c1_tx_bit_val),
         .plse_tx_delay          (c1_tx_delay),
@@ -651,6 +656,7 @@ module tt_um_sandeep271958_uplse (
         .in_base              (c1_pin_base[14:10]),
         .set_count            ((c1_pin_width[7:4] == 4'd0) ? 4'd1 : c1_pin_width[7:4]),
         .rx_sample_en         (c1_rx_sample_en),
+        .rx_push_blk          (c1_rx_push_blk),
         .core_out_mask        (c1_out_mask),
         .core_out_val         (c1_out_val),
         .core_oe_mask         (c1_oe_mask),
@@ -671,6 +677,7 @@ module tt_um_sandeep271958_uplse (
         .stuff_err_out        (c1_stuff_err),
         .crc_mismatch_out     (c1_crc_mismatch),
         .cdr_resync_pulse_out (c1_cdr_resync_pulse),
+        .tx_pin_reg_out       (c1_tx_pin_reg),
         .eff_reg_out_mask     (c1_eff_reg_mask),
         .eff_reg_out_val      (c1_eff_reg_val),
         .eff_next_out_mask    (c1_eff_next_mask),

@@ -88,6 +88,7 @@ module pe_core #(
     output wire        core_clk_en_out,
     output wire [15:0] last_eff_div_out,
     output logic       plse_rx_sample_en,
+    output logic       plse_rx_push_blk,
     output logic       plse_tx_bit_valid,
     output logic       plse_tx_bit_val,
     output logic [4:0] plse_tx_delay,
@@ -563,6 +564,7 @@ module pe_core #(
         plse_tx_bit_val        = 1'b0;
         plse_tx_delay          = inst_delay;
         plse_rx_sample_en      = 1'b0;
+        plse_rx_push_blk       = (autopush && isr_full_thresh && rx_fifo_full);
         plse_fault_arm         = 1'b0;
         plse_set_bypass_valid  = 1'b0;
         plse_set_bypass_val    = 2'b00;
@@ -695,25 +697,21 @@ module pe_core #(
                     end
 
                     4'b0010: begin : op_in
+                        if ((inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
+                            plse_rx_sample_en = 1'b1;
+                        end
                         if (plse_rx_en && (inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1) && !plse_rx_valid) begin
                             // Advance RX FSM and latch line_err without shifting invalid symbol into ISR
-                            plse_rx_sample_en = 1'b1;
                         end else if (autopush && isr_full_thresh) begin
                             if (!rx_fifo_full) begin
                                 raw_rx_push      = 1'b1;
                                 rx_wdata         = isr_next_val;
                                 raw_isr_clear_en = 1'b1;
-                                if ((inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
-                                    plse_rx_sample_en = 1'b1;
-                                end
                             end else begin
                                 next_stalled = 1'b1;
                             end
                         end else begin
                             raw_isr_commit_shift = 1'b1;
-                            if ((inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
-                                plse_rx_sample_en = 1'b1;
-                            end
                         end
                     end
 

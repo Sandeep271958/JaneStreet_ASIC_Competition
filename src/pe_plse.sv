@@ -63,6 +63,7 @@ module pe_plse (
     input  wire [4:0]  in_base,
     input  wire [3:0]  set_count,
     input  wire        rx_sample_en,
+    input  wire        rx_push_blk,
 
     // Core raw pin outputs (registered and next-state)
     input  wire [23:0] core_out_mask,
@@ -91,6 +92,7 @@ module pe_plse (
     output wire         cdr_resync_pulse_out,
 
     // Effective outputs after U-PLSE shaping (registered for loopback, next-state for pad FFs)
+    output wire         tx_pin_reg_out,
     output logic [23:0] eff_reg_out_mask,
     output logic [23:0] eff_reg_out_val,
     output logic [23:0] eff_next_out_mask,
@@ -131,9 +133,11 @@ module pe_plse (
 
     wire shaping_active = tx_fsm_en || (stuff_n != 3'd0) || diff_out;
 
-    wire [15:0] eff_bit_clks   = (cfg_bit_clks == 16'd0) ? 16'd1 : cfg_bit_clks;
+    // Preserve bit[15:1] directly when non-zero; only clamp bit[0] to 1 when cfg_bit_clks == 0
+    wire [15:0] eff_bit_clks   = {cfg_bit_clks[15:1], cfg_bit_clks[0] | (cfg_bit_clks[15:1] == 15'd0)};
     wire [15:0] bit_end_thresh = eff_bit_clks - 16'd1;
-    wire [15:0] half_pt        = eff_bit_clks >> 1;
+    wire        tx_half_m1_en  = |cfg_bit_clks[15:1];
+    wire [15:0] tx_half_m1     = {1'b0, cfg_bit_clks[15:1]} - 16'd1;
 
     // -----------------------------------------------------------------------
     // 1. 32-Bit CRC/LFSR Helper Functions (`width_sel`: 000=5,001=8,010=15,011=16,100=32)
@@ -158,33 +162,6 @@ module pe_plse (
             3'b100:  for (k = 0; k < 32; k = k + 1) get_rpoly[k] = poly[31 - k];
             default: for (k = 0; k < 16; k = k + 1) get_rpoly[k] = poly[15 - k];
         endcase
-    endfunction
-
-    function automatic logic [31:0] step_crc_fn(
-        input logic [31:0] cur_crc,
-        input logic        bit_in,
-        input logic [31:0] poly,
-        input logic [2:0]  w,
-        input logic        reflect
-    );
-        logic [31:0] mask;
-        logic [31:0] rpoly;
-        logic        fb;
-        mask = get_crc_mask(w);
-        if (reflect) begin
-            rpoly = get_rpoly(poly, w);
-            fb    = cur_crc[0] ^ bit_in;
-            step_crc_fn = ((cur_crc >> 1) & mask) ^ (fb ? rpoly : 32'd0);
-        end else begin
-            case (w)
-                3'b000:  fb = cur_crc[4]  ^ bit_in;
-                3'b001:  fb = cur_crc[7]  ^ bit_in;
-                3'b010:  fb = cur_crc[14] ^ bit_in;
-                3'b100:  fb = cur_crc[31] ^ bit_in;
-                default: fb = cur_crc[15] ^ bit_in;
-            endcase
-            step_crc_fn = ((cur_crc << 1) & mask) ^ (fb ? (poly & mask) : 32'd0);
-        end
     endfunction
 
     function automatic void decode_tx_sym(
@@ -233,26 +210,25 @@ module pe_plse (
         output logic       val_if0,
         output logic       val_if1
     );
-        logic [2:0] ones2, ones3, ones4;
+        // Minimal majority/consensus SOP equations (eliminates arithmetic carry chains)
         case (depth_sel)
             2'b00: begin
-                val_if0 = hist4[0] ? prev_out : 1'b0;
-                val_if1 = hist4[0] ? 1'b1     : prev_out;
+                val_if0 = hist4[0] & prev_out;
+                val_if1 = hist4[0] | prev_out;
             end
             2'b01: begin
-                ones2   = {2'b0, hist4[0]} + {2'b0, hist4[1]};
-                val_if0 = (ones2 >= 3'd2);
-                val_if1 = (ones2 >= 3'd1);
+                val_if0 = hist4[1] & hist4[0];
+                val_if1 = hist4[1] | hist4[0];
             end
             2'b10: begin
-                ones3   = {2'b0, hist4[0]} + {2'b0, hist4[1]} + {2'b0, hist4[2]};
-                val_if0 = (ones3 >= 3'd3);
-                val_if1 = (ones3 >= 3'd2);
+                val_if0 = hist4[2] & hist4[1] & hist4[0];
+                val_if1 = (hist4[2] & hist4[1]) | (hist4[2] & hist4[0]) | (hist4[1] & hist4[0]);
             end
             2'b11: begin
-                ones4   = {2'b0, hist4[0]} + {2'b0, hist4[1]} + {2'b0, hist4[2]} + {2'b0, hist4[3]};
-                val_if0 = (ones4 >= 3'd3);
-                val_if1 = (ones4 >= 3'd2);
+                val_if0 = (hist4[3] & hist4[2] & (hist4[1] | hist4[0])) |
+                          (hist4[1] & hist4[0] & (hist4[3] | hist4[2]));
+                val_if1 = ((hist4[3] | hist4[2]) & (hist4[1] | hist4[0])) |
+                          (hist4[3] & hist4[2]) | (hist4[1] & hist4[0]);
             end
         endcase
     endfunction
@@ -384,18 +360,24 @@ module pe_plse (
     logic        next_skip_stuff_pending;
     logic        next_raw_invert;
 
-    // Precompute 32-bit CRC next-values for bit=0/1 purely from registered state (Shannon expansion)
+    // Single unified 32-bit CRC Shannon step unit (also handles same-cycle SPI crc_reset_pulse)
     wire [31:0] crc_mask_w   = get_crc_mask(crc_width_sel);
     wire [31:0] crc_rpoly_w  = get_rpoly(cfg_crc_poly, crc_width_sel);
-    wire        crc_msb_w    = (crc_width_sel == 3'b000) ? crc_val_out[4]  :
-                               (crc_width_sel == 3'b001) ? crc_val_out[7]  :
-                               (crc_width_sel == 3'b010) ? crc_val_out[14] :
-                               (crc_width_sel == 3'b100) ? crc_val_out[31] : crc_val_out[15];
-    wire        crc_fb0_w    = crc_reflect ? crc_val_out[0] : crc_msb_w;
-    wire [31:0] crc_shf_w    = crc_reflect ? ((crc_val_out >> 1) & crc_mask_w) : ((crc_val_out << 1) & crc_mask_w);
+    wire [31:0] crc_base_w   = crc_reset_pulse ? (cfg_crc_init & crc_mask_w) : crc_val_out;
+    wire        crc_msb_w    = (crc_width_sel == 3'b000) ? crc_base_w[4]  :
+                               (crc_width_sel == 3'b001) ? crc_base_w[7]  :
+                               (crc_width_sel == 3'b010) ? crc_base_w[14] :
+                               (crc_width_sel == 3'b100) ? crc_base_w[31] : crc_base_w[15];
+    wire        crc_fb0_w    = crc_reflect ? crc_base_w[0] : crc_msb_w;
+    wire [31:0] crc_shf_w    = crc_reflect ? ((crc_base_w >> 1) & crc_mask_w) : ((crc_base_w << 1) & crc_mask_w);
     wire [31:0] crc_peff_w   = crc_reflect ? crc_rpoly_w : (cfg_crc_poly & crc_mask_w);
     wire [31:0] crc_step_0_w = crc_shf_w ^ (crc_fb0_w ? crc_peff_w : 32'd0);
     wire [31:0] crc_step_1_w = crc_shf_w ^ ((!crc_fb0_w) ? crc_peff_w : 32'd0);
+
+    // Precompute fault index comparison directly from FF state
+    wire fault_idx_hit_pre_w = fault_cfg_wr_pulse
+                               ? (cfg_fault_cfg[7] && (fault_bit_idx == 8'd0))
+                               : (fault_armed_q && (tx_bit_idx_q == fault_bit_idx));
 
     // Pure-FF / cfg_bit_clks hold handshake (isolated from ena and core_clk_en combinational loops)
     wire bit_at_end   = active_tx && (bit_phase_cnt >= bit_end_thresh);
@@ -468,9 +450,12 @@ module pe_plse (
     assign stuff_err_out    = rx_stuff_err_q;
     assign crc_mismatch_out = crc_dir && (crc_val_out != 32'd0);
 
+    // Decoupled RX sample strobes: RX CRC / valid-symbol path does not loop through plse_rx_valid -> pe_core
+    wire rx_sample_en_eff   = rx_sample_en && (!rx_push_blk || !rx_valid_out);
+    wire rx_crc_sample_en_w = rx_sample_en && !rx_push_blk && rx_valid_out;
+
     always_comb begin : comb_plse
         logic [31:0] crc_mask;
-        logic        crc_was_reset;
         logic        accept_en;
         logic        accept_bit;
         logic        accept_is_stuffed;
@@ -491,7 +476,6 @@ module pe_plse (
         logic        skip_stuff_eff;
 
         crc_mask      = crc_mask_w;
-        crc_was_reset = 1'b0;
 
         cur_tx_bit_idx   = fault_cfg_wr_pulse ? 8'd0             : tx_bit_idx_q;
         cur_fault_armed  = fault_cfg_wr_pulse ? cfg_fault_cfg[7] : fault_armed_q;
@@ -578,14 +562,13 @@ module pe_plse (
         if (crc_reset_pulse) begin
             next_crc_val    = cfg_crc_init & crc_mask;
             next_rx_crc_inv = 1'b0;
-            crc_was_reset   = 1'b1;
         end
 
         if (core_en) begin
             // 1. Sub-bit TX line coder tick (second half-bit transition when half_bit_en=1)
             if (active_tx) begin
                 next_bit_phase_cnt = (bit_phase_cnt < bit_end_thresh) ? (bit_phase_cnt + 16'd1) : bit_phase_cnt;
-                if (half_bit_en && (eff_bit_clks >= 16'd2) && (bit_phase_cnt == (half_pt - 16'd1))) begin
+                if (half_bit_en && tx_half_m1_en && (bit_phase_cnt == tx_half_m1)) begin
                     decode_tx_sym(cur_sym_h2_q, diff_out, sym_p, sym_n, sym_oe);
                     next_tx_p  = sym_p;
                     next_tx_n  = sym_n;
@@ -618,7 +601,7 @@ module pe_plse (
                     end else begin
                         next_rx_phase_cnt = (16'd1 < rx_idle_thresh) ? 16'd1 : rx_idle_thresh;
                     end
-                end else if (rx_sample_en) begin
+                end else if (rx_sample_en_eff) begin
                     next_rx_phase_cnt = 16'd0;
                 end else begin
                     next_rx_phase_cnt = (rx_phase_cnt < rx_idle_thresh) ? (rx_phase_cnt + 16'd1) : rx_phase_cnt;
@@ -629,7 +612,6 @@ module pe_plse (
             if (core_clk_en && !plse_hold && inline_ctrl_valid) begin
                 if (inline_ctrl_val[0]) begin
                     next_crc_val  = cfg_crc_init & crc_mask;
-                    crc_was_reset = 1'b1;
                 end
                 next_crc_en     = inline_ctrl_val[1];
                 next_rx_crc_inv = inline_ctrl_val[4];
@@ -661,7 +643,7 @@ module pe_plse (
             end
 
             // RX sample processing (FSM state advance, destuffing, and RX CRC tap)
-            if (rx_sample_en) begin
+            if (rx_sample_en_eff) begin
                 if (rx_fsm_en) begin
                     next_rx_fsm_state = rx_lut_entry[1:0];
                     if (rx_lut_entry[4]) begin
@@ -708,13 +690,10 @@ module pe_plse (
                         end
                     end
                 end
-
-                if (rx_valid_out && next_crc_en && crc_dir) begin
-                    rx_crc_bit = rx_pre_bit ^ next_rx_crc_inv;
-                    next_crc_val = crc_was_reset
-                        ? step_crc_fn(next_crc_val, rx_crc_bit, cfg_crc_poly, crc_width_sel, crc_reflect)
-                        : (rx_crc_bit ? crc_step_1_w : crc_step_0_w);
-                end
+            end
+            if (rx_crc_sample_en_w && next_crc_en && crc_dir) begin
+                rx_crc_bit   = rx_pre_bit ^ next_rx_crc_inv;
+                next_crc_val = rx_crc_bit ? crc_step_1_w : crc_step_0_w;
             end
 
             // 4. Process core TX instruction side effects & INJ_CTRL when not held
@@ -759,7 +738,7 @@ module pe_plse (
                 end
 
                 if (tx_bit_valid) begin
-                    fault_idx_hit      = cur_fault_armed && (cur_tx_bit_idx == fault_bit_idx);
+                    fault_idx_hit      = fault_idx_hit_pre_w;
                     fault_mode_trig    = (fault_mode != 2'b00) && (fault_idx_hit || fault_arm_in);
                     fault_do_invert    = cur_flip_pending || (fault_mode_trig && (fault_mode == 2'b01));
                     fault_do_corrupt   = fault_mode_trig && (fault_mode == 2'b11);
@@ -784,9 +763,7 @@ module pe_plse (
                     end else begin
                         next_raw_invert = fault_do_invert;
                         if (next_crc_en && !crc_dir) begin
-                            next_crc_val = crc_was_reset
-                                ? step_crc_fn(next_crc_val, tx_bit_val, cfg_crc_poly, crc_width_sel, crc_reflect)
-                                : (tx_bit_val ? crc_step_1_w : crc_step_0_w);
+                            next_crc_val = tx_bit_val ? crc_step_1_w : crc_step_0_w;
                         end
                         if (fault_do_corrupt && !crc_dir) begin
                             next_crc_val = next_crc_val ^ 32'd1;
@@ -803,9 +780,7 @@ module pe_plse (
 
                 if (!accept_is_stuffed) begin
                     if (next_crc_en && !crc_dir) begin
-                        next_crc_val = crc_was_reset
-                            ? step_crc_fn(next_crc_val, accept_bit, cfg_crc_poly, crc_width_sel, crc_reflect)
-                            : (accept_bit ? crc_step_1_w : crc_step_0_w);
+                        next_crc_val = accept_bit ? crc_step_1_w : crc_step_0_w;
                     end
                     if (fault_do_corrupt && !crc_dir) begin
                         next_crc_val = next_crc_val ^ 32'd1;
@@ -877,6 +852,11 @@ module pe_plse (
     // Separate always_comb blocks for registered loopback vs next-state pad FFs (avoids false loops)
     wire [23:0] plse_mask_24    = (out_base < 5'd24) ? (24'd1 << out_base) : 24'd0;
     wire [23:0] plse_mask_p1_24 = {plse_mask_24[22:0], 1'b0};
+
+    // Direct 1-bit registered loopback output on out_base (avoids 24-bit barrel-shift + 24:1 mux across chip)
+    assign tx_pin_reg_out = (shaping_active && (active_tx || force_raw))
+                          ? tx_p
+                          : ((out_base < 5'd24) ? (raw_invert_q ^ core_out_val[out_base]) : 1'b0);
 
     always_comb begin : comb_eff_reg_pins
         logic [23:0] ovr_mask;

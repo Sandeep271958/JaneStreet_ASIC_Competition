@@ -31,6 +31,20 @@ if { $mterm_a eq "NULL" || $mterm_x eq "NULL" } {
     exit 1
 }
 
+set prebuf_master_name "sg13cmos5l_buf_2"
+set prebuf_master [$::db findMaster $prebuf_master_name]
+if { $prebuf_master eq "NULL" } {
+    puts stderr "\[ERROR\] BufferSramBoundary: master '$prebuf_master_name' not found."
+    exit 1
+}
+
+set mterm_pre_a [$prebuf_master findMTerm "A"]
+set mterm_pre_x [$prebuf_master findMTerm "X"]
+if { $mterm_pre_a eq "NULL" || $mterm_pre_x eq "NULL" } {
+    puts stderr "\[ERROR\] BufferSramBoundary: master '$prebuf_master_name' missing A or X mterm."
+    exit 1
+}
+
 set core_box [$::block getCoreArea]
 set core_ymax [$core_box yMax]
 
@@ -46,7 +60,9 @@ foreach inst [$::block getInsts] {
 puts "\[INFO\] BufferSramBoundary: found [llength $sram_macros] SRAM macro(s)."
 
 set created_bufs [list]
+set created_prebufs [list]
 set n_in_buf 0
+set n_pre_buf 0
 set n_out_buf 0
 
 foreach macro_inst $sram_macros {
@@ -56,10 +72,14 @@ foreach macro_inst $sram_macros {
     set mx1 [$mbox xMax]
     set my1 [$mbox yMax]
 
-    set target_y [expr {$my1 + int(12.0 * $::dbu)}]
     set max_y [expr {$core_ymax - int(10.0 * $::dbu)}]
+    set target_y [expr {$my1 + int(10.0 * $::dbu)}]
     if { $target_y > $max_y } {
         set target_y $max_y
+    }
+    set pre_target_y [expr {$my1 + int(16.0 * $::dbu)}]
+    if { $pre_target_y > $max_y } {
+        set pre_target_y $max_y
     }
 
     set clamp_x0 [expr {$mx0 + int(12.0 * $::dbu)}]
@@ -126,21 +146,34 @@ foreach macro_inst $sram_macros {
                 continue
             }
 
+            set prebuf_name "sram_prebuf_${mname}_${safe_pin}"
+            set prenet_name "sram_preinnet_${mname}_${safe_pin}"
             set buf_name "sram_inbuf_${mname}_${safe_pin}"
             set net_name "sram_innet_${mname}_${safe_pin}"
+
+            set prebuf [odb::dbInst_create $::block $prebuf_master $prebuf_name]
+            set prenet [odb::dbNet_create $::block $prenet_name]
             set buf [odb::dbInst_create $::block $buf_master $buf_name]
             set new_net [odb::dbNet_create $::block $net_name]
 
+            # upstream net -> unlocked sram_prebuf (bufferable by RepairDesignPostGRT) ->
+            # locked dont_touch sram_inbuf -> dont_touch sram_innet -> SRAM pin
             odb::dbITerm_disconnect $iterm
-            odb::dbITerm_connect [$buf getITerm $mterm_a] $net
+            odb::dbITerm_connect [$prebuf getITerm $mterm_pre_a] $net
+            odb::dbITerm_connect [$prebuf getITerm $mterm_pre_x] $prenet
+            odb::dbITerm_connect [$buf getITerm $mterm_a] $prenet
             odb::dbITerm_connect [$buf getITerm $mterm_x] $new_net
             odb::dbITerm_connect $iterm $new_net
 
+            $prebuf setLocation $px $pre_target_y
+            $prebuf setPlacementStatus "PLACED"
             $buf setLocation $px $target_y
             $buf setPlacementStatus "PLACED"
 
             incr n_in_buf
+            incr n_pre_buf
             lappend created_bufs [list $buf $mname $pname $px $my1]
+            lappend created_prebufs $prebuf
         } elseif { $is_target_out } {
             set n_loads [expr {[llength [$net getITerms]] - 1 + [llength [$net getBTerms]]}]
             if { $n_loads <= 0 } {
@@ -166,7 +199,7 @@ foreach macro_inst $sram_macros {
     }
 }
 
-puts "\[INFO\] BufferSramBoundary: inserted $n_in_buf input buffers and $n_out_buf output buffers (total [llength $created_bufs])."
+puts "\[INFO\] BufferSramBoundary: inserted $n_in_buf locked input buffers, $n_pre_buf repairable pre-buffers, and $n_out_buf output buffers."
 
 source $::env(SCRIPTS_DIR)/openroad/common/dpl_cell_pad.tcl
 remove_fillers
