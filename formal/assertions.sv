@@ -78,12 +78,18 @@ module pe_plse_formal (
     input wire [15:0] cfg_plse_cfg,
     input wire        plse_cfg_wr_pulse,
     input wire [15:0] cfg_bit_clks,
+    input wire        cfg_rx_destuff_en,
     input wire        active_tx,
     input wire [15:0] bit_phase_cnt,
     input wire        stuffed_pending,
     input wire        stuff_hold_active,
     input wire [2:0]  stuff_cnt,
     input wire        rx_line_err_q,
+    input wire [2:0]  rx_stuff_cnt,
+    input wire        rx_expect_stuff,
+    input wire        rx_stuff_err_q,
+    input wire        rx_valid_out,
+    input wire        cdr_resync_pulse_out,
     input wire        plse_hold
 );
     wire [2:0] stuff_n   = cfg_plse_cfg[3:1];
@@ -118,20 +124,30 @@ module pe_plse_formal (
 `endif
 
         if (past_valid) begin
-            // Invariant 2a: Synchronous reset clears bit-stuff state, RX line_err, and hold
+            // Invariant 2a: Synchronous reset clears bit-stuff/destuff state, RX errs, and hold
             if ($past(!rst_n || sw_rst)) begin
                 assert (stuff_cnt == 3'd0);
                 assert (!stuffed_pending);
                 assert (!stuff_hold_active);
                 assert (!rx_line_err_q);
+                assert (rx_stuff_cnt == 3'd0);
+                assert (!rx_expect_stuff);
+                assert (!rx_stuff_err_q);
             end else if (!plse_cfg_wr_pulse) begin
-                // Invariant 2b: Bit-stuffer never allows more than N consecutive raw bits
+                // Invariant 2b: Bit-stuffer & destuffer never allow more than N consecutive raw bits
                 if (stuff_n != 3'd0) begin
                     assert (stuff_cnt <= stuff_n);
+                    assert (rx_stuff_cnt <= stuff_n);
                 end
                 if (stuff_n > 3'd1 || (stuff_n == 3'd1 && !stuff_pol)) begin
                     assert (stuff_cnt < stuff_n);
+                    assert (rx_stuff_cnt < stuff_n);
                 end
+            end
+
+            // Destuffer always suppresses RX bit delivery on expected stuff bit positions
+            if (cfg_rx_destuff_en && (stuff_n != 3'd0) && rx_expect_stuff) begin
+                assert (!rx_valid_out);
             end
 
             // Invariant 2c: Autonomous hold stalls core cleanly whenever stuffed bit is in flight
@@ -145,6 +161,9 @@ module pe_plse_formal (
 
         cover (plse_hold);
         cover (stuffed_pending);
+        cover (rx_expect_stuff);
+        cover (rx_stuff_err_q);
+        cover (cdr_resync_pulse_out);
     end
 endmodule
 

@@ -703,7 +703,7 @@ module pe_core #(
                                 raw_rx_push      = 1'b1;
                                 rx_wdata         = isr_next_val;
                                 raw_isr_clear_en = 1'b1;
-                                if (plse_rx_en && (inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
+                                if ((inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
                                     plse_rx_sample_en = 1'b1;
                                 end
                             end else begin
@@ -711,7 +711,7 @@ module pe_core #(
                             end
                         end else begin
                             raw_isr_commit_shift = 1'b1;
-                            if (plse_rx_en && (inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
+                            if ((inst_opnd[11:9] == 3'b000) && (eff_in_c == 5'd1)) begin
                                 plse_rx_sample_en = 1'b1;
                             end
                         end

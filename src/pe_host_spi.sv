@@ -49,6 +49,8 @@ module pe_host_spi (
     input  wire        c1_sram_parity_err,
     input  wire        c0_rx_ovf,
     input  wire        c1_rx_ovf,
+    input  wire        c0_crc_mismatch,
+    input  wire        c1_crc_mismatch,
     input  wire [15:0] c0_rx_fifo_rdata,
     input  wire [15:0] c1_rx_fifo_rdata,
     input  wire [7:0]  irq_flags,
@@ -260,7 +262,7 @@ module pe_host_spi (
     };
 
     wire [15:0] c0_dbg_status_16 = {
-        1'b0,
+        c0_crc_mismatch,
         c0_fetch_stall,
         c0_rx_ovf,
         c0_sram_parity_err,
@@ -271,7 +273,7 @@ module pe_host_spi (
     };
 
     wire [15:0] c1_dbg_status_16 = {
-        1'b0,
+        c1_crc_mismatch,
         c1_fetch_stall,
         c1_rx_ovf,
         c1_sram_parity_err,
