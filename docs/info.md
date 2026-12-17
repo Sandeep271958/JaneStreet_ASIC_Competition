@@ -7,7 +7,7 @@ Tiny Tapeout Datasheet & Jane Street ASIC Competition Submission Write-Up
 - **Top Module:** `tt_um_sandeep271958_uplse`
 - **Target Technology:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`), Tiny Tapeout 8×4 Tiles
 - **Nominal System Clock:** **60.0 MHz** (`16.667 ns`, matched to RP2350 demo board `120 MHz / 2`)
-- **Current `main` Status (`T2.6` Signed Off, Dec 14, 2026):** **32-bit ISA v3.1** + `pe_fetch` (`3 × RM_IHPSG13_1P_512x32_c2_bm_bist` foundry SRAM macros) + unified `0x00..0x3F` Host SPI + generic `XBAR_OD_MASK[7:0]` + 2-FF input/reset sync closed **`66.40 MHz`** post-RCX slow corner (**`+1.6060 ns` setup, `+0.2015 ns` fast hold, `0` max-slew/max-cap/DRC/LVS violations, `10/10` precheck, `22/22` GLS**, Run `49263969836`). Sprint S3 adds loadable 4-state TX/RX FSM LUTs, RX CDR/destuffer/CRC-32, and full 2 KB RLE `pe_trace` capture over the `u_sram_trace` SRAM macro.
+- **Current Branch Status (`T2.6` Signed Off on `main`; `T3.1–T3.4a` Live on `s3/uplse-v31`, Dec 17, 2026):** **32-bit ISA v3.1** + `pe_fetch` (`3 × RM_IHPSG13_1P_512x32_c2_bm_bist` foundry SRAM macros) + unified `0x00..0x3F` Host SPI + generic `XBAR_OD_MASK[7:0]` + 2-FF input/reset sync closed **`66.40 MHz`** post-RCX slow corner on `main` (**`+1.6060 ns` setup, `+0.2015 ns` fast hold, `0` max-slew/max-cap/DRC/LVS violations, `10/10` precheck, `22/22` GLS**, Run `49263969836`). Branch `s3/uplse-v31` now implements full **`T3.1–T3.4a` U-PLSE v3.5 Core PHY** (4-state TX/RX Mealy FSM LUTs, `C0/C1_PLSE_BIT_CLKS`, signed-trim RX CDR, HW RX destuffer, symmetric TX+RX `CRC-5/8/15/16/32`, generic `PLSE_PAT_MATCH`, and deterministic fault triggers) verified `36/36` in Verilator differential + `4/4` clean-room (`106.1k` cycles); **`T3.4b–T3.4d`** add Tri-Modal 2 KB `pe_trace`, `pe_assert`, and `pe_prng`.
 - **License:** Apache 2.0
 
 ---
@@ -25,16 +25,16 @@ Each of the two symmetric cores combines:
    - **16.8 fixed-point fractional clock divider:** Supports exact non-integer baud rates (e.g., 115200 baud @ 60.0 MHz via `DIV_INT=65, DIV_FRAC=27`, ~0.001% error).
    - **Dual 4-word × 16-bit FWFT FIFOs (`src/pe_fifo.sv`)** + bidirectional 16-bit OSR/ISR shifters (`src/pe_shifter.sv`) with configurable autopull/autopush thresholds (`1..16`) and autonomous `PUSH (chain=1)` core-to-core bridging.
 
-2. **Universal Physical-Layer Shaper Engine — U-PLSE (`src/pe_plse.sv`):**
-   - **Line Coding + `DIFF_OUT`:** Currently driven through an S2 compatibility shim supporting `DIRECT`, `NRZI`, `NRZI_INV`, `MANCHESTER_IEEE` (`1`=L→H, `0`=H→L), `MANCHESTER_THOMAS`, `DIFF_MANCHESTER`, and `RZ` plus complementary `tx_p`/`tx_n` outputs *(upgrading to 4-state programmable TX/RX Mealy FSM LUTs via `PLSE_FSM_PORT` in Sprint S3)*.
-   - **Programmable Bit-Stuffer (`N=1..7`):** Supports ones-only (`USB`/`HDLC`, `stuff_pol=0`) and identical-polarity (`CAN 2.0B`, `stuff_pol=1`) bit stuffing with autonomous `plse_hold` back-pressure stalling the micro-engine for one bit time with zero timing drift.
-   - **Configurable CRC/LFSR Engine:** Supports CRC-5 (`0x0005`), CRC-8 (`0x0007`), CRC-15 (`0x4599`), and CRC-16 (`0x8005` / `0x1021`), reflected or non-reflected, readable via `MOV OSR, CRC_LO`/`CRC_HI` or Host SPI *(extending to TX+RX CRC-32 & RX CDR/destuffer in S3)*.
-   - **2–5 Stage Consensus Deglitch Filter:** Filters physical pad inputs (`uio[7:0]` and `ui_in[7:3]`) before `WAIT`/`IN`/`MOV`.
+2. **Universal Physical-Layer Shaper Engine — U-PLSE (`src/pe_plse.sv`, `T3.1`–`T3.4a` Complete):**
+   - **Loadable 4-State TX (`8×6b`) & RX (`16×5b`) Mealy FSM LUTs (`PLSE_FSM_PORT`) + `C0/C1_PLSE_BIT_CLKS` (`0x3E`/`0x3F`):** Runtime-reprogrammable line coder supporting NRZ, NRZI, Inverted NRZI, IEEE & Thomas Manchester, Differential Manchester, BMC, Miller/MFM, RZ, and 3-level `MLT-3` (`DIFF_OUT`) plus `SYM_HIZ` OE modulation and 25%/50%/75% RX sampling (`line_err` detection).
+   - **Composable Bit-Stuffer & HW RX Destuffer (`N=1..7`):** Supports ones-only (`USB`/`HDLC`, `stuff_pol=0`) and identical-polarity (`CAN 2.0B`, `stuff_pol=1`) bit stuffing with autonomous `plse_hold` back-pressure plus symmetric RX bit-destuffing (`stuff_err`) and signed-trim edge-resync RX CDR (`>= ±3.0%` verified clock skew).
+   - **Symmetric TX + RX Hardware `CRC-5/8/15/16/32` & Fault Triggers:** Programmable polynomials up to CRC-32 (`0x04C11DB7`), reflection/inversion (`rx_crc_inv_q`), readable via `MOV OSR, CRC_LO`/`CRC_HI` or Host SPI (`crc_mismatch` in `C*_DBG_STATUS[15]`), plus deterministic fault injection (`invert_1_bit`, `skip_stuff`, `corrupt_crc`).
+   - **2–5 Stage Consensus Deglitch Filter:** Filters physical pad inputs (`uio[7:0]`, `ui_in[7:3]`, or peer TX loopback `rx_pin_sel=13`) before `WAIT`/`IN`/`MOV`.
 
 3. **Registered 24-Pin Crossbar, Trace SRAM & Host SPI CDC (`src/pe_crossbar.sv`, `src/pe_host_spi.sv`):**
    - **Host SPI Mode 0 Slave (`0x00..0x3F`, `<= 5.0 MHz`):** 2-FF CDC synchronizers on `CS_N`/`SCLK`/`MOSI`, direct registered `HOST_MISO` (`uo_out[0]`), unified little-endian CSRs, `CMD 10` 4-byte `512×32` SRAM IMEM burst loader, `CMD 11` FIFO/trace streaming, and strict `ena == 0` gating across all sideband strobes and `.A_MEN(sram_men_q & ena)`.
    - **2-FF External Input & Reset Sync (`rst_sync_n`):** Async-assert / sync-release reset synchronizer plus 2-FF metastability synchronizers on `ui_in[7:3]`/`uio_in[7:0]` (bypassed only on internal `LOOPBACK_01`/`10`).
-   - **Generic Open-Drain & Dedicated Trace SRAM (`u_sram_trace`):** Generic `XBAR_OD_MASK[7:0]` across `uio[7:0]`, `PLSE_PAT_MATCH`, and the 3rd `512×32` IHP SRAM wired for Host SPI readout (`TRACE_RD_ADDR`/`DATA` & `CMD 11`, returning `0xDEAD_BEEF` while `TRACE_CTRL.en` is active ahead of full S3 `pe_trace` capture).
+   - **Generic Open-Drain & Dedicated Trace SRAM (`u_sram_trace`):** Zero hardcoded protocol pins—generic `XBAR_OD_MASK[7:0]` across `uio[7:0]`, generic `PLSE_PAT_MATCH`, and the 3rd `512×32` IHP SRAM wired for Host SPI readout (`TRACE_RD_ADDR`/`DATA` & `CMD 11`, returning `0xDEAD_BEEF` while `TRACE_CTRL.en` is active; upgrading to full Tri-Modal `pe_trace` in `T3.4b`).
 
 ---
 
@@ -92,10 +92,11 @@ ETH_TXP   __/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~\_/~
 ETH_TXN   ~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\___/~~~\_/~\_
 ```
 
-### UART 8N1 TX (115200 baud @ 60 MHz `DIV=65 + 27/256`; Expect Waveform at `DIV_INT=1`, `'JS'`)
+### UART 8N1 TX (115200 baud @ 60 MHz `DIV=65 + 27/256`; Expect Waveform at `DIV_INT=1`, `'J'` `0x4A` -> `'S'` `0x53` LSB-first)
 ```text
-UART_TX   ~\_/\/\_/\/\/~\_/\/\/
-Notes:    ISJ=0x4A  PSS=0x53  P
+Bit:      IDLE  S   D0  D1  D2  D3  D4  D5  D6  D7  P    S   D0  D1  D2  D3  D4  D5  D6  D7  P
+UART_TX:  ~~~~\_______/~~~\___/~~~\_______/~~~\___/~~~~\___/~~~~~~~\_______/~~~\___/~~~\___/~~~~
+Frame:          |----------- 'J' (0x4A, LSB 01010010) --|  |----------- 'S' (0x53, LSB 11001010) --|
 ```
 
 ### I2C Open-Drain Controller (`0xA6`, Clock Stretching + ACK Turnaround)
@@ -124,10 +125,10 @@ All 12 `.pasm` programs below assemble cleanly for **ISA v3.1 (`512×32`)** with
 | **UART TX / RX** | `uart_tx.pasm`, `uart_rx.pasm` | 16.8 fractional baud divider, mid-bit sampling, framing-error check |
 | **SPI Modes 0–3** | `spi_master.pasm`, `spi_slave.pasm` | Concurrent Side-Set `SCLK`, full-duplex OSR/ISR autopull/autopush |
 | **I2C Controller & Target** | `i2c_ctrl.pasm`, `i2c_target.pasm` | `XBAR_OD_MASK` open-drain, `SS_OE` ACK turnaround, `WAIT` clock stretch |
-| **ARM SWD Host** | `swd_host.pasm` | Single-cycle Dynamic OE turnaround (`PIN 6` bidirectional `SWD_DIO`) |
-| **USB 1.5 Mbps Low-Speed** | `usb_ls_tx.pasm`, `usb_ls_rx.pasm` | `NRZI`, `N=6` ones-stuffer + `plse_hold`, reflected `CRC-16`, `SET PLSE` `SE0` |
+| **ARM SWD Host** | `swd_host.pasm` | Single-cycle Dynamic OE turnaround (`PIN 6` bidirectional `PROTO_IO[6]`) |
+| **USB 1.5 Mbps Low-Speed** | `usb_ls_tx.pasm`, `usb_ls_rx.pasm` | 4-state `NRZI` LUT, `N=6` stuff/destuff, reflected `CRC-16`, `PLSE_PAT_MATCH` SE0 |
 | **CAN 2.0B Controller** | `can_tx.pasm` | `N=5` identical-polarity stuffer (`stuff_pol=1`), `CRC-15` (`0x4599`), `XBAR_OD_MASK` |
-| **10BASE-T Ethernet** | `eth_tx.pasm` | `MANCHESTER_IEEE` mid-bit transitions + complementary `DIFF_OUT` |
+| **10BASE-T Ethernet** | `eth_tx.pasm` | 4-state `MANCHESTER_IEEE` LUT + complementary `DIFF_OUT`, HW `CRC-32` |
 | **Dual-Core BIST Loopback** | `loopback_dual.pasm` | Internal `LOOPBACK_01` crossbar route + IRQ synchronization |
 
 ---
@@ -136,12 +137,12 @@ All 12 `.pasm` programs below assemble cleanly for **ISA v3.1 (`512×32`)** with
 
 1. **Formal Verification (`SymbiYosys` / `Yosys` / `Bitwuzla` / `Verilator --assert`):**
    - **Unbounded `k-induction` (`formal/pe_fetch.sby`):** `fetch_prove` proves exact 2-stage SRAM credit conservation (`skid_occ + sram_ren + sram_rd_s1 <= 2` in `FETCH_RUN`), PC chain continuity, end-to-end symbolic `512×32` SRAM integrity, and `ena==0` freeze; `fetch_cover` witnesses 5 distinct pipeline trajectories (`skid_occ == 2`, `.wrap`, branch refill, tags, parity error).
-   - **System Bounded Safety & Cover (`formal/pe_formal.sby`, `9/9` PASS):** Proves FIFO bounds, U-PLSE stuffer/`plse_hold`, 9-bit `pc_out < 512`, `XBAR_OD_MASK`/`BYPASS_PADS`, `rst_sync_n` release, and shared `IRQ_FLAGS` integrity with Yosys `(* anyseq *)` SRAM formal whiteboxing (`src/sram_bb.v`).
+   - **System Bounded Safety & Cover (`formal/pe_formal.sby`) + Z3 Line-Code Prover (`tools/linecode_verify.py`):** Proves FIFO bounds, U-PLSE stuffer/destuffer & `plse_hold`, 9-bit `pc_out < 512`, `XBAR_OD_MASK`/`PLSE_PAT_MATCH`/`BYPASS_PADS`, `rst_sync_n` release, shared `IRQ_FLAGS`, and 9+ binary line-code invertibility / CDR drift bounds.
 2. **Clean-Room Cross-Agent & Differential Co-Simulation (`Verilator 5.051` + `Cocotb`):**
-   - **Isolated Clean-Room Reference (`test/clean_golden.py`, `T2.5`):** Authored strictly from [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) with zero access to `src/`. Matched RTL across **`106,100` active randomized ISA v3.1 cycles (`1,132,180` total clocks incl. SPI, `0` mismatches)** plus X-poisoned uninitialized SRAM prefetch & tile-deselection reload tests (`test/test_t25_clean_room.py` `4/4 PASS`), surfacing `BUG-07` & `BUG-08` and locking `SPEC-01..24` in [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md).
-   - **Full Regression Suite (All Passing w/ Behavioral `3× 512×32` SRAMs):** `test_golden.py` (`13/13 OK`), `test_t22b_fetch_core.py` (`4/4 PASS`), `test_t23_top_v31.py` (`8/8 PASS`), `verilator_harness.py` (`22/22 PASS`, `225,042` differential cycles), and `cocotb-rtl` (`22/22 PASS`).
-3. **Physical Design & Post-Layout Gate-Level Sign-Off (`T2.6`, Run `49263969836`):**
-   - **`SramClassic` + `ExtendPowerStripes` + `BufferSramBoundary`:** Closed **`66.40 MHz`** slow setup (`+1.6060 ns`), `+0.2015 ns` fast hold, **`0` max-slew / `0` max-cap** across all `30,659` standard cells (`40.69%` stdcell / `52.43%` total util) and all `3` SRAM macros, `0` DRT DRC, `0` KLayout DRC (`6,661,079` polygons), `0` Netgen LVS, `0` Antenna, `0` Magic overlaps, `100%` IR-drop connectivity (`0.551 mV` worst `VPWR` drop), **`10/10` `precheck`**, and **`22/22` structural `gl_test`** (`6.17 ms` simulated w/ `-DFUNCTIONAL` IHP cell + SRAM Verilog models).
+   - **Isolated Clean-Room Reference (`test/clean_golden.py`, `T2.5`–`T3.4a`):** Authored strictly from [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) with zero access to `src/`. Matched RTL across **`106,100` active randomized ISA v3.1/v3.5 cycles (`1,132,180` total clocks incl. SPI & random `@FAULT`/`INJ_CTRL`, `0` mismatches)** plus X-poisoned uninitialized SRAM prefetch & tile-deselection reload tests (`test/test_t25_clean_room.py` `4/4 PASS`).
+   - **Full Regression Suite (All Passing w/ Behavioral `3× 512×32` SRAMs):** `test_golden.py` (`13/13 OK`), `test_linecode_verify.py` (`4/4 OK` + Z3 in CI), `test_t22b_fetch_core.py` (`4/4 PASS`), `test_t23_top_v31.py` (`8/8 PASS`), `verilator_harness.py` (`36/36 PASS` across base + `T3.1` + `T3.3` + `T3.4a`), and `pico_harness.py` Verilator RTL check (`0xA55A` + UART TX).
+3. **Physical Design & Post-Layout Gate-Level Sign-Off (`T2.6` Run `49263969836` on `main`; `T3.4a` Active):**
+   - **`SramClassic` + `ExtendPowerStripes` + `BufferSramBoundary`:** `T2.6` closed **`66.40 MHz`** slow setup (`+1.6060 ns`), `+0.2015 ns` fast hold, **`0` max-slew / `0` max-cap** across all `30,659` standard cells and all `3` SRAM macros, `0` KLayout DRC (`6,661,079` polygons), `0` Netgen LVS, `0` Antenna, `0` Magic overlaps, `100%` IR-drop connectivity (`0.551 mV` worst `VPWR` drop), **`10/10` `precheck`**, and **`22/22` structural `gl_test`** (`6.17 ms` w/ `-DFUNCTIONAL` IHP cell + SRAM Verilog models).
 
 ---
 
@@ -152,14 +153,17 @@ All 12 `.pasm` programs below assemble cleanly for **ISA v3.1 (`512×32`)** with
 # Assemble any .pasm program to 32-bit ISA v3.1 words + check 2-cycle SRAM branch bubbles
 python3 assembler/pasm.py assembler/programs/uart_tx.pasm --disasm --check-bubbles --div-int 3
 
-# Run standalone Golden Reference + Assembler tests (13/13 OK)
+# Run standalone Golden Reference, Assembler & Z3 Line-Code Compiler tests
 python3 test/test_golden.py
+python3 tools/linecode_verify.py --check-all
+python3 test/test_linecode_verify.py
 
-# Run Verilator + behavioral IHP 512x32 SRAM suites (T2.2b, T2.3, T2.5, and 22-suite diff harness)
+# Run Verilator + behavioral IHP 512x32 SRAM suites (T2.2b, T2.3, T2.5, and 36-test diff harness)
 python3 test/test_t22b_fetch_core.py
 python3 test/test_t23_top_v31.py
 python3 test/verilator_harness.py --module \
-  test_core test_plse test_uart test_spi test_i2c test_usb test_protocols
+  test_core test_plse test_uart test_spi test_i2c test_usb test_protocols \
+  test_t31_fsm_lut test_t33_cdr_destuff_crc32 test_t34a_generic_faults
 python3 test/test_t25_clean_room.py
 ```
 
@@ -173,10 +177,10 @@ python3 test/test_t25_clean_room.py
 
 ## External Hardware & Pinout
 
-The ASIC connects directly to a Tiny Tapeout carrier / **Raspberry Pi Pico 2 (RP2350)** at **`60.0 MHz`** (`120 MHz / 2`, Host SPI **2-FF CDC synchronized** up to **`5.0 MHz` (`f_clk / 12`)**) using `pico/` (`pico/pico_host.c`, `pico/pico_harness.py`, `pico/pin_mapping.md`). Protocol pins use a protocol-neutral assignment:
+The ASIC connects directly to a Tiny Tapeout carrier / **Raspberry Pi Pico 2 (RP2350)** at **`60.0 MHz`** (`120 MHz / 2`, Host SPI **2-FF CDC synchronized** up to **`5.0 MHz` (`f_clk / 12`)**) using `pico/` ([`pico/pico_host.c`](../pico/pico_host.c), [`pico/pico_harness.py`](../pico/pico_harness.py), [`pico/pin_mapping.md`](../pico/pin_mapping.md)). Protocol pins use a protocol-neutral assignment:
 
 - **Dedicated Inputs (`ui_in[7:0]`):** `[0]=HOST_CS_N`, `[1]=HOST_SCLK`, `[2]=HOST_MOSI`, `[3]=EXT_TRIG_IN`, `[7:4]=PROTO_IN[3:0]`
 - **Dedicated Outputs (`uo_out[7:0]`):** `[0]=HOST_MISO`, `[1]=STATUS_IRQ`, `[7:2]=PROTO_OUT[5:0]`
 - **Bidirectional (`uio[7:0]`):** `[7:0]=PROTO_IO[7:0]`
 
-> **Verification Summary (Honest Executed Scope at `T2.6`):** Local Verilator regressions (`13/13` golden, `4/4` `T2.2b`, `8/8` `T2.3`, `22/22` differential harness, `4/4` `T2.5` clean-room `106.1k` cycles) and strict `-Wall` & `-DFORMAL --assert` lint (`0` warnings) all pass locally. SymbiYosys (`pe_formal.sby` `9/9` + `pe_fetch.sby` unbounded `mode prove`), Cocotb RTL (`22/22`), Docs check, LibreLane `ihp-sg13cmos5l` GDS/STA (`49263969836`), `10/10` Precheck, and `22/22` structural GLS (`GATES=yes`) execute and pass in GitHub Actions CI. See [`docs/TIMING_CLOSURE.md`](TIMING_CLOSURE.md) §6.6 and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md) for exact metrics and caught bugs.
+> **Verification Summary (Honest Executed Scope):** Local Verilator regressions (`13/13` golden, `4/4` `T2.2b`, `8/8` `T2.3`, `36/36` differential harness, `4/4` `T2.5` clean-room `106.1k` cycles) and strict `-Wall` & `-DFORMAL --assert` lint (`0` warnings) all pass locally on `s3/uplse-v31` (`T3.4a`). `T2.6` hardened GDS/STA/Precheck (`10/10`)/GLS (`22/22`) is CI-signed off on `main` (`49263969836`), and `T3.4a` GDS verification is actively running in CI before proceeding to `T3.4b`–`T3.4d`. See [`docs/TIMING_CLOSURE.md`](TIMING_CLOSURE.md) §6.6–§6.7 and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md) for exact metrics and caught bugs.

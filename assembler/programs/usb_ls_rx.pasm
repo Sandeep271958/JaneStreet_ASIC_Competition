@@ -5,10 +5,10 @@
 ; differential symbols at 4 core ticks/bit (DIV_INT=10 @ 60.0 MHz = 40 clks/bit = 1.500 Mbps):
 ;   2'b10 = J-state, 2'b01 = K-state, 2'b00 = SE0 (EOP)
 ;
-; Pin Config:
-;   IN_BASE = USB_DP(2) (PIN 0=D+, PIN 1=D-)
-;   SHIFT_CTRL: autopush=1, push_thresh=16, in_shiftdir=1 (LSB-first)
-;   PLSE_FILT = 0x09 (DEGLITCH_EN=1, PAT_EN=1), PLSE_PAT_MATCH = 0x000C (SE0 on uio[3:2]=00)
+; Pin Config (v3.1/v3.5):
+;   IN_BASE = 2 (PROTO_IO[2]=D+, PROTO_IO[3]=D-)
+;   SHIFT_CTRL: rx_destuff_en=1, autopush=1, push_thresh=16, in_shiftdir=1 (LSB-first)
+;   PLSE_FILT = 0x29 (rx_pin_sel=2, pat_en=1, deglitch_en=1), PLSE_PAT_MATCH = 0x000C (SE0 on uio[3:2]=00)
 ; ==============================================================================
 .program usb_ls_rx
 .origin 0

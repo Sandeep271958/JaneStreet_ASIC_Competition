@@ -7,10 +7,10 @@
 ;   Hardware appends 15-bit CRC-15 (0x4599) via `MOV OSR, CRC`, bit-stuffed by U-PLSE
 ;   Trailing Delimiter + ACK + EOF: 10 recessive '1' bits via SET PINS (unstuffed)
 ;
-; U-PLSE Config:
-;   PLSE_LINE = 0x68 (DIFF_OUT=0, STUFF_N=5, STUFF_POL=1 [identical], LINE_MODE=DIRECT)
-;   PLSE_POLY = 0x4599, PLSE_INIT = 0x0000, PLSE_CTRL = 0x0F (width=15, reflect=0)
-;   OUT_BASE = ETH_TXP(4), SET_BASE = ETH_TXP(4), OUT_SHIFTDIR = 0 (MSB-first)
+; U-PLSE Config (v3.1/v3.5):
+;   PLSE_CFG = stuff_n=5, stuff_pol=1 [identical-polarity], tx_fsm_en=0 (raw NRZ)
+;   CRC_POLY = 0x4599, CRC_INIT = 0x0000, CRC_CTRL = width_sel=010 (CRC-15), reflect=0
+;   OUT_BASE = 4 (PROTO_IO[4]), SET_BASE = 4, XBAR_OD_MASK = 0x10 (open-drain CAN), OUT_SHIFTDIR = 0 (MSB-first)
 ; ==============================================================================
 .program can_tx
 .origin 0

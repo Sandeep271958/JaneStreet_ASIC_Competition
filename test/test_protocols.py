@@ -200,7 +200,7 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
     """
     Exercise complete SPI register space (0x00..0x22 + CMD=11 FIFO streaming + IRQ W1C),
     OUT/MOV PC & EXEC, IN CRC, PUSH/PULL blocking stalls, SET PLSE SE0, CRC-8,
-    multi-depth deglitch filters (2/3/4/5-stage), and OD_CAN open-drain crossbar mode.
+    multi-depth deglitch filters (2/3/4/5-stage), and XBAR_OD_MASK open-drain crossbar mode.
     """
     golden = ProtocolEmulatorGolden()
     cyc = await _reset_both(adapter, golden)
@@ -324,7 +324,7 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
     cyc = await _spi_load_program(adapter, golden, prog_c0.to_contiguous_words(), 0, 0, cyc)
     cyc = await _spi_load_program(adapter, golden, prog_c1.to_contiguous_words(), 1, 0, cyc)
 
-    # Core 0 config: pin 4 (ETH_TXP / uio[4] under OD_CAN), out_shiftdir=LSB, CRC-8 width=8 dir=0 en=1
+    # Core 0 config: pin 4 (PROTO_IO[4] / uio[4] open-drain), out_shiftdir=LSB, CRC-8 width=8 dir=0 en=1
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (20 << 10) | (4 << 5) | 4, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x22, False, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (1 << 12) | 0x210, True, cyc)
@@ -343,7 +343,7 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(prog_c1.wrap_target), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(prog_c1.wrap_end), 2, cyc)
 
-    # Enable Core 0 first with empty TX FIFO -> hits PULL BLOCK stall and OD_CAN high/low!
+    # Enable Core 0 first with empty TX FIFO -> hits PULL BLOCK stall and open-drain high/low!
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
     for _ in range(15):
         await _step_both(adapter, golden, cyc)

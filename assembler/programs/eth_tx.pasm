@@ -4,11 +4,11 @@
 ; Timing: 1 core tick per Ethernet bit:
 ;   At 60.0 MHz with DIV_INT=6 -> 6 sys_clks/bit (3 clks/half-bit) = 100 ns/bit = 10.000 Mbps!
 ;   U-PLSE automatically emits mid-bit IEEE 802.3 Manchester transition at cycle 3 (50 ns)
-;   and complementary differential pair on ETH_TXP (uio[4]) and ETH_TXN (uio[5]).
+;   and complementary differential pair on PROTO_IO[4] (TX+) and PROTO_IO[5] (TX-).
 ;
-; U-PLSE Config:
-;   PLSE_LINE = 0x83 (DIFF_OUT=1, STUFF_N=0, LINE_MODE=MANCHESTER_IEEE)
-;   OUT_BASE = ETH_TXP(4), SET_BASE = ETH_TXP(4), SET_COUNT = 2
+; U-PLSE Config (v3.1/v3.5):
+;   PLSE_CFG = diff_out=1, tx_fsm_en=1 (Manchester IEEE 4-state LUT via PLSE_FSM_PORT), stuff_n=0
+;   OUT_BASE = 4 (PROTO_IO[4]), SET_BASE = 4, SET_COUNT = 2
 ;   SHIFT_CTRL: autopull=1, pull_thresh=16, out_shiftdir=1 (LSB-first per IEEE 802.3)
 ; ==============================================================================
 .program eth_tx

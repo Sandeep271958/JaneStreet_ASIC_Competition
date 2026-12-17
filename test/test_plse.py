@@ -4,7 +4,7 @@ Milestone 2 Verification Suite: U-PLSE Hardware Engine (Cocotb + Native Verilato
 
 Verifies bit-exact equivalence between `pe_plse.sv` + `pe_core.sv` RTL and
 `sim_golden.ProtocolEmulatorGolden` across:
-  1. All 7 U-PLSE line-coding modes + complementary DIFF_OUT.
+  1. Programmable U-PLSE 4-state FSM LUT line-coding presets + complementary DIFF_OUT.
   2. Exhaustive bit-stuffing (0x00..0xFF) for USB (N=6, ones-only) and CAN (N=5, identical)
      plus zero-drift auto-hold timing verification.
   3. Programmable 16-bit CRC/LFSR over 1,000 random payloads (USB CRC-5, USB CRC-16,

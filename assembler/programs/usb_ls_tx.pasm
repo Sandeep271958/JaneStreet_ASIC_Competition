@@ -8,10 +8,10 @@
 ;   EOP: 2 bit-times SE0 (D+=0, D-=0), followed by 1 bit-time J-state (D+=0, D-=1)
 ;
 ; Timing: 4 core ticks per USB bit (DIV_INT = 10 at 60.0 MHz -> 40 sys_clks/bit = 1.500 Mbps)
-; U-PLSE Config:
-;   PLSE_LINE = 0xB1 (DIFF_OUT=1, STUFF_N=6, STUFF_POL=0, LINE_MODE=NRZI)
-;   PLSE_POLY = 0x8005, PLSE_INIT = 0xFFFF, PLSE_CTRL = 0x20 (reflect=1, width=16)
-;   OUT_BASE = USB_DP(2), SET_BASE = USB_DP(2), SET_COUNT = 2, OUT_SHIFTDIR = 1 (LSB-first)
+; U-PLSE Config (v3.1/v3.5):
+;   PLSE_CFG  = tx_fsm_en=1 (NRZI LUT), stuff_n=6, stuff_pol=0, diff_out=1 (`C*_PLSE_BIT_CLKS` = ticks/bit)
+;   CRC_POLY  = 0x8005, CRC_INIT = 0xFFFF, CRC_CTRL = reflect=1, width_sel=011 (CRC-16)
+;   OUT_BASE  = 2 (PROTO_IO[2]=D+, PROTO_IO[3]=D-), SET_BASE = 2, SET_COUNT = 2, OUT_SHIFTDIR = 1 (LSB-first)
 ; ==============================================================================
 .program usb_ls_tx
 .origin 0

@@ -4,15 +4,14 @@
 # in src/config.json.
 #
 # Purpose:
-#   1. Buffer every actively driven SRAM signal input (A_MEN, A_WEN, A_REN,
-#      A_ADDR[*], A_DIN[*]) on RM_IHPSG13_1P_* macros with a dedicated fanout-1
-#      sg13cmos5l_buf_4 placed right north of the macro pin face. This eliminates
-#      weak dlygate4sd3_1 / and2_1 shared-load slew violations on SRAM inputs.
-#   2. Buffer every active A_DOUT[*] output pin on RM_IHPSG13_1P_* macros with a
-#      dedicated sg13cmos5l_buf_4 placed right north of the macro pin face, isolating
-#      the 0.064 pF A_DOUT pin from downstream detour wire capacitance.
-#   3. Legalize via detailed_placement -max_displacement {50 18}, verify zero
-#      buffers fall south of the north pin face, LOCK them, and write views.
+#   1. Pass 1: Insert and LOCK dedicated fanout-1 sg13cmos5l_buf_4 buffers right
+#      north of every active SRAM signal input (A_MEN, A_WEN, A_REN, A_ADDR[*],
+#      A_DIN[*]) and A_DOUT[*] output pin (y = my1 + 8 um, max_displacement {40 12}).
+#      Eliminates RSZ/slew/0.064 pF cap violations on SRAM pins.
+#   2. Pass 2: Insert unlocked, repairable sg13cmos5l_buf_2 pre-buffers on SRAM
+#      input paths, staggered across three north rows (my1 + 24/32/40 um) so
+#      RepairDesignPostGRT can buffer long upstream nets without stacking a
+#      360-buffer congestion wall directly on the SRAM pin face.
 
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
 read_current_odb
@@ -60,7 +59,7 @@ foreach inst [$::block getInsts] {
 puts "\[INFO\] BufferSramBoundary: found [llength $sram_macros] SRAM macro(s)."
 
 set created_bufs [list]
-set created_prebufs [list]
+set inbuf_entries [list]
 set n_in_buf 0
 set n_pre_buf 0
 set n_out_buf 0
@@ -73,13 +72,9 @@ foreach macro_inst $sram_macros {
     set my1 [$mbox yMax]
 
     set max_y [expr {$core_ymax - int(10.0 * $::dbu)}]
-    set target_y [expr {$my1 + int(10.0 * $::dbu)}]
+    set target_y [expr {$my1 + int(8.0 * $::dbu)}]
     if { $target_y > $max_y } {
         set target_y $max_y
-    }
-    set pre_target_y [expr {$my1 + int(16.0 * $::dbu)}]
-    if { $pre_target_y > $max_y } {
-        set pre_target_y $max_y
     }
 
     set clamp_x0 [expr {$mx0 + int(12.0 * $::dbu)}]
@@ -146,34 +141,24 @@ foreach macro_inst $sram_macros {
                 continue
             }
 
-            set prebuf_name "sram_prebuf_${mname}_${safe_pin}"
-            set prenet_name "sram_preinnet_${mname}_${safe_pin}"
             set buf_name "sram_inbuf_${mname}_${safe_pin}"
             set net_name "sram_innet_${mname}_${safe_pin}"
 
-            set prebuf [odb::dbInst_create $::block $prebuf_master $prebuf_name]
-            set prenet [odb::dbNet_create $::block $prenet_name]
             set buf [odb::dbInst_create $::block $buf_master $buf_name]
             set new_net [odb::dbNet_create $::block $net_name]
 
-            # upstream net -> unlocked sram_prebuf (bufferable by RepairDesignPostGRT) ->
-            # locked dont_touch sram_inbuf -> dont_touch sram_innet -> SRAM pin
+            # Pass 1 connects upstream net -> dont_touch sram_inbuf -> dont_touch sram_innet -> SRAM pin
             odb::dbITerm_disconnect $iterm
-            odb::dbITerm_connect [$prebuf getITerm $mterm_pre_a] $net
-            odb::dbITerm_connect [$prebuf getITerm $mterm_pre_x] $prenet
-            odb::dbITerm_connect [$buf getITerm $mterm_a] $prenet
+            odb::dbITerm_connect [$buf getITerm $mterm_a] $net
             odb::dbITerm_connect [$buf getITerm $mterm_x] $new_net
             odb::dbITerm_connect $iterm $new_net
 
-            $prebuf setLocation $px $pre_target_y
-            $prebuf setPlacementStatus "PLACED"
             $buf setLocation $px $target_y
             $buf setPlacementStatus "PLACED"
 
             incr n_in_buf
-            incr n_pre_buf
             lappend created_bufs [list $buf $mname $pname $px $my1]
-            lappend created_prebufs $prebuf
+            lappend inbuf_entries [list $buf $net $mname $safe_pin $px $my1 $max_y]
         } elseif { $is_target_out } {
             set n_loads [expr {[llength [$net getITerms]] - 1 + [llength [$net getBTerms]]}]
             if { $n_loads <= 0 } {
@@ -199,12 +184,12 @@ foreach macro_inst $sram_macros {
     }
 }
 
-puts "\[INFO\] BufferSramBoundary: inserted $n_in_buf locked input buffers, $n_pre_buf repairable pre-buffers, and $n_out_buf output buffers."
+puts "\[INFO\] BufferSramBoundary: Pass 1 inserted $n_in_buf input buffers and $n_out_buf output buffers (total [llength $created_bufs])."
 
 source $::env(SCRIPTS_DIR)/openroad/common/dpl_cell_pad.tcl
 remove_fillers
 
-log_cmd detailed_placement -max_displacement [list 50 18]
+log_cmd detailed_placement -max_displacement [list 40 12]
 check_placement -verbose
 
 set south_count 0
@@ -225,7 +210,37 @@ foreach entry $created_bufs {
     $buf setPlacementStatus "LOCKED"
 }
 
-puts "\[INFO\] BufferSramBoundary: locked [llength $created_bufs] buffers (south_of_pinface=$south_count, max_pin_dist=[format %.2f $max_dist_um] um)."
+puts "\[INFO\] BufferSramBoundary: Pass 1 locked [llength $created_bufs] buffers (south_of_pinface=$south_count, max_pin_dist=[format %.2f $max_dist_um] um)."
+
+# Pass 2: insert unlocked, repairable sg13cmos5l_buf_2 pre-buffers on SRAM input
+# paths, staggered across three north rows (my1 + 24/32/40 um) above the locked
+# sram_inbuf/outbuf row so upstream nets are buffered cleanly without crowding
+# the macro pin face or disturbing LOCKED boundary buffers.
+foreach pentry $inbuf_entries {
+    lassign $pentry buf net mname safe_pin px my1 max_y
+    set prebuf_name "sram_prebuf_${mname}_${safe_pin}"
+    set prenet_name "sram_preinnet_${mname}_${safe_pin}"
+    set prebuf [odb::dbInst_create $::block $prebuf_master $prebuf_name]
+    set prenet [odb::dbNet_create $::block $prenet_name]
+    set buf_a_iterm [$buf getITerm $mterm_a]
+
+    odb::dbITerm_disconnect $buf_a_iterm
+    odb::dbITerm_connect [$prebuf getITerm $mterm_pre_a] $net
+    odb::dbITerm_connect [$prebuf getITerm $mterm_pre_x] $prenet
+    odb::dbITerm_connect $buf_a_iterm $prenet
+
+    set row_offset_um [expr {24.0 + 8.0 * ($n_pre_buf % 3)}]
+    set pre_target_y [expr {$my1 + int($row_offset_um * $::dbu)}]
+    if { $pre_target_y > $max_y } {
+        set pre_target_y $max_y
+    }
+    $prebuf setLocation $px $pre_target_y
+    $prebuf setPlacementStatus "PLACED"
+    incr n_pre_buf
+}
+
+puts "\[INFO\] BufferSramBoundary: Pass 2 placed $n_pre_buf staggered repairable pre-buffers."
+log_cmd detailed_placement -max_displacement [list 120 35]
 check_placement -verbose
 
 write_views

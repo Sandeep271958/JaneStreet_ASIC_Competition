@@ -2,11 +2,11 @@
 ; SPI Mode 0 Master (CPOL=0, CPHA=0) (spi_master.pasm)
 ;
 ; Side-Set [23:21]: Bit 23 = SCLK (Pin A), Bit 22 = CS_N (Pin B), Bit 21 = OE (1)
-; Timing at DIV_INT=1 (60.0 MHz): 4 cycles/bit -> 15.0 Mbps SCLK (use DIV_INT>=2 / 7.5 Mbps on external TT Pmod given ~10 ns pad+mux RT)
+; Timing @ 60.0 MHz: 4 core ticks/bit (DIV_INT>=3 -> <=5.0 Mbps zero-bubble; DIV_INT=2 -> 7.5 Mbps recommended for external TT Pmod w/ ~10 ns pad+mux RT)
 ;
 ; Pin Config:
-;   OUT_BASE = SPI_MOSI (11), IN_BASE = EXT_IN0 (20), SS_PIN_A = AUX_OUT0 (12=SCLK)
-;   SS_PIN_B = AUX_OUT1 (13=CS_N), OUT_SHIFTDIR = 0 (MSB-first), IN_SHIFTDIR = 0
+;   OUT_BASE = PROTO_OUT[1] (11, MOSI), IN_BASE = PROTO_IN[1] (20, MISO), SS_PIN_A = PROTO_OUT[2] (12, SCLK)
+;   SS_PIN_B = PROTO_OUT[3] (13, CS_N), OUT_SHIFTDIR = 0 (MSB-first), IN_SHIFTDIR = 0
 ;   Host pushes (byte << 8) into TX FIFO for 8-bit MSB-first transfer.
 ; ==============================================================================
 .program spi_master

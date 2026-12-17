@@ -6,7 +6,7 @@
 **Target Clock Frequency:** **60.0 MHz** (`CLOCK_PERIOD = 16.667 ns`, matched to RP2350 demo board `120 MHz / 2` integer PLL)
 
 > [!NOTE]
-> **Active `T2.6` Sign-Off Config (Dec 14, 2026 — See §6.6):** Sections 1–6.4 below record the Sprint S1 (`v2.0`) timing-closure history; Sections **6.5–6.6** cover the active **3× `RM_IHPSG13_1P_512x32_c2_bm_bist` SRAM + ISA v3.1** implementation (`SYNTH_STRATEGY: "AREA 2"`, `PL_TIMING_DRIVEN: true`, `MAX_FANOUT_CONSTRAINT: 7`, `MAX_WIRE_LENGTH: 450`, `constraint_pnr.sdc` `12.0 ns`, `Project.ExtendPowerStripes` + `Project.BufferSramBoundary`, `RSZ_DONT_TOUCH_RX: "^sram_(in|out)(buf|net)_"`), signed off at **`66.40 MHz` (`+1.6060 ns` slow setup, `+0.2015 ns` fast hold, `0` slew/cap/DRC/LVS, `10/10` precheck, `22/22` GLS)** in Run `49263969836`.
+> **Active Sign-Off & `T3.4a` PnR Config (Dec 17, 2026 — See §§6.6–6.7):** Sections 1–6.4 record Sprint S1 (`v2.0`) timing-closure history; **Section 6.6** records the `main` (`v3.1-t26-green`) **`66.40 MHz`** `3× 512×32` SRAM sign-off (`Run 49263969836`); **Section 6.7** documents the `T3.4a` PnR forensics (`50011477566`, `50024803809`) and congestion/antenna optimizations (`MAX_FANOUT_CONSTRAINT: 8`, `PL_TARGET_DENSITY_PCT: 43`, two-pass staggered `Project.BufferSramBoundary`, `MAX_WIRE_LENGTH: 480`) ahead of `T3.4b–T3.5`.
 
 ---
 
@@ -156,5 +156,23 @@
   - **`nom_fast_1p32V_m40C`:** Setup WS = **`+8.6500 ns`** (**`Fmax = 124.73 MHz`**), Hold WS = **`+0.2015 ns`**, `0` violations.
   - **Area, Routing & Sign-Off:** `30,659` stdcells + `3× RM_IHPSG13_1P_512x32_c2_bm_bist` (`40.69%` stdcell / `52.43%` total util), `2,055` `dlygate4sd3_1`, `1,895,784 µm` wirelength (`Metal2: 654,125 µm`, `Metal3: 1,132,462 µm`, `Metal4: 109,196 µm`, `TopMetal1: 0 µm`, `211,391` vias), `0` DRT DRC, `0` KLayout DRC (`6,661,079` polygons), `0` Netgen LVS (`Circuits match uniquely.`), `0` Antenna (`93` `antennanp`), `0` Magic overlaps, `1` soft antenna-diode fanout marker (`<= 15`), `IRDropReport`: `[INFO PSM-0040]` 100% `VPWR`/`VGND` connected (`ir__drop__worst = 0.551 mV`, `ir__voltage__worst = 1.2 V`, `VGND` worst `0.930 mV`, avg `5.63e-5 V` / `5.77e-5 V`).
   - **Downstream CI Verification (`49263969836`, `49263969875`, `49263969846`):** `tools/check_gds_signoff.py` **PASS**, `precheck` **10/10 PASS** (`8m 19s`), `gl_test` **`TESTS=22 PASS=22 FAIL=0 SKIP=0`** (`6.17 ms` structural GLS w/ behavioral SRAMs, `5m 49s`), `test` (`formal-symbiyosys`, `golden-and-verilator`, `cocotb-rtl`) **PASS**, `docs` **PASS**.
+
+### 6.7 `T3.4a` Pre-Adjudicator Physical Forensics & Congestion/Antenna Tuning (`s3/uplse-v31`)
+
+Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gds.yaml` physical reality checks on the `T3.4a` Core PHY (4-state TX/RX FSMs, signed-trim RX CDR, HW destuffer, TX+RX `CRC-32`, generic `PLSE_PAT_MATCH`, and fault triggers):
+
+1. **Run `50011477566` (`37845ae`, Initial `T3.4a`):**
+   - Synthesized `28,775` standard cells (`~19%` larger `pe_plse` comb logic than `T2.6`); hit `Metal3 80.39%` congestion (`2,860` GRT overflows) and `[RSZ-3006]` during `RepairDesignPostGRT` when upstream resizers tried to buffer SRAM input nets around locked north-face `sram_inbuf` cells.
+2. **Commit `2ce3f69` & Run `50024803809` (`Cancelled at 180m` in DRT Pass 4):**
+   - **What Worked (`pe_plse` Refactor + Repairable `sram_prebuf`):** Refactoring `pe_plse` trimmed synthesis down to **`26,906` cells** (`352,185 µm²`, `2,528` FFs), eliminated `[RSZ-3006]` completely (`RepairDesignPostGRT` passed), cut PostCTS setup repair to `108` buffers / `127` upsizes, cut `Metal3` GRT overflow **`2,860 -> 2` (`72.76%`)**, and ended `ResizerTimingPostGRT` with **`+0.161 ns` setup / `+0.170 ns` hold** vs. `12.8 ns` PnR clock.
+   - **Four Root Causes of the `180m` Timeout Proven in Logs (`115,756` lines):**
+     1. **`MAX_FANOUT_CONSTRAINT: 7` GPL Buffer Explosion:** OpenROAD's `GlobalPlacement` `repair_design` flagged **`1,254` fanout violations** (mostly 8-bit registers/bytes/SRAM lanes) against limit `7` and inserted **`4,541` buffers** (`+3,276` gcells net, inflating placement congestion `+22.35%` to `0.5819`). Meanwhile, IHP `sg13cmos5l` Liberty defines `max_fanout = 8` and `tools/check_gds_signoff.py` already accommodates `<= 15` benign post-DRT antenna-diode soft fanout counts under strict `max_slew = 0` & `max_cap = 0`.
+     2. **`PL_TARGET_DENSITY_PCT: 48` + Single-Row `sram_prebuf` Wall:** Bumping target density `45 -> 48` and co-locating all `132` `sram_prebuf` at `my1 + 16.0 µm` only `6 µm` above `228` `sram_inbuf`/`outbuf` at `my1 + 10.0 µm` created a `360`-buffer north-face congestion wall and `30,856` iter-0 DRT shorts (`101m` Pass 1).
+     3. **`HOLD_SLACK_MARGIN: 0.20` Hold-Buffer Over-Insertion:** PostCTS cleared `1,976/1,977` hold endpoints to `-0.023 ns` (raw `+0.177 ns` + `0.08 ns` uncertainty) with just `222` buffers, then inserted **`1,910` extra hold buffers (`2,132` total, `55.4%` util)** chasing `0.17 -> 0.20 ns`.
+     4. **Post-`DiodeInsertion` `ResizerTimingPostGRT` Antenna Cascade (`+33m`):** `OpenROAD.RepairAntennas` cleared antennas to `0`, after which `OpenROAD.ResizerTimingPostGRT` inserted `78` setup + `18` hold buffers (`MAX_WIRE_LENGTH: 650`), leaving **`79` post-DRT net antenna violations** that triggered 3 additional DRT passes (`90 -> 7 -> 1` diodes) until hitting `180m`.
+3. **Surgical Fixes Applied (Headroom for `T3.4b–T3.5`):**
+   - Set `MAX_FANOUT_CONSTRAINT: 8` (`src/config.json`) and `set_max_fanout 8` (`src/constraint_pnr.sdc`) to eliminate the ~1,254 artificial fanout splits.
+   - Set `PL_TARGET_DENSITY_PCT: 43`, `GRT_ADJUSTMENT: 0.22`, `PL/GRT_RESIZER_HOLD_SLACK_MARGIN: 0.16` (`+0.08 ns` uncertainty = `+0.24 ns` PnR guard), `PL/GRT_RESIZER_SETUP_SLACK_MARGIN: 0.15` (still `>= +3.9 ns` margin vs `16.667 ns` at `12.8 ns` PnR), `DESIGN/GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH: 480`, `GRT_ANTENNA_REPAIR_MARGIN: 30`, and `DRT_ANTENNA_REPAIR_MARGIN: 15`.
+   - Refactored [`buffer_sram_pins.tcl`](../buffer_sram_pins.tcl) into two passes: **Pass 1** legalizes & `LOCK`s `sram_inbuf`/`sram_outbuf` within `8–12 µm` north of macro pins (`{40 12}`); **Pass 2** fans `132` repairable `sram_prebuf` across three staggered rows (`my1 + 24 / 32 / 40 µm`, `{120 35}`).
 
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
