@@ -79,6 +79,10 @@ module pe_plse_formal (
     input wire        plse_cfg_wr_pulse,
     input wire [15:0] cfg_bit_clks,
     input wire        cfg_rx_destuff_en,
+    input wire [7:0]  cfg_filt_ctrl,
+    input wire [15:0] cfg_pat_match,
+    input wire [7:0]  pin_in_filt_low,
+    input wire        pat_status_out,
     input wire        active_tx,
     input wire [15:0] bit_phase_cnt,
     input wire        stuffed_pending,
@@ -90,11 +94,14 @@ module pe_plse_formal (
     input wire        rx_stuff_err_q,
     input wire        rx_valid_out,
     input wire        cdr_resync_pulse_out,
+    input wire        fault_armed_q,
+    input wire        fault_flip_pending_q,
+    input wire        skip_stuff_pending_q,
     input wire        plse_hold
 );
     wire [2:0] stuff_n   = cfg_plse_cfg[3:1];
     wire       stuff_pol = cfg_plse_cfg[4];
-    wire       _unused_f_plse = &{cfg_plse_cfg[15:5], cfg_plse_cfg[0]};
+    wire       _unused_f_plse = &{cfg_plse_cfg[15:5], cfg_plse_cfg[0], cfg_filt_ctrl[7:4], cfg_filt_ctrl[2:0]};
 
     wire [15:0] eff_bit_clks   = (cfg_bit_clks == 16'd0) ? 16'd1 : cfg_bit_clks;
     wire [15:0] bit_end_thresh = eff_bit_clks - 16'd1;
@@ -123,8 +130,19 @@ module pe_plse_formal (
         end
 `endif
 
+        // Always enforce generic PLSE_PAT_MATCH contract (zero hardcoded uio[2:3] shortcut)
+        if (!cfg_filt_ctrl[3] || (cfg_pat_match[7:0] == 8'h00)) begin
+            assert (!pat_status_out);
+        end else begin
+            assert (pat_status_out ==
+                    ((pin_in_filt_low & cfg_pat_match[7:0]) == (cfg_pat_match[15:8] & cfg_pat_match[7:0])));
+        end
+
         if (past_valid) begin
-            // Invariant 2a: Synchronous reset clears bit-stuff/destuff state, RX errs, and hold
+            // Invariant 2a: Synchronous reset clears bit-stuff/destuff state, RX errs, faults, and hold
+            if ($past(!rst_n)) begin
+                assert (!fault_armed_q);
+            end
             if ($past(!rst_n || sw_rst)) begin
                 assert (stuff_cnt == 3'd0);
                 assert (!stuffed_pending);
@@ -133,6 +151,8 @@ module pe_plse_formal (
                 assert (rx_stuff_cnt == 3'd0);
                 assert (!rx_expect_stuff);
                 assert (!rx_stuff_err_q);
+                assert (!fault_flip_pending_q);
+                assert (!skip_stuff_pending_q);
             end else if (!plse_cfg_wr_pulse) begin
                 // Invariant 2b: Bit-stuffer & destuffer never allow more than N consecutive raw bits
                 if (stuff_n != 3'd0) begin
@@ -164,6 +184,9 @@ module pe_plse_formal (
         cover (rx_expect_stuff);
         cover (rx_stuff_err_q);
         cover (cdr_resync_pulse_out);
+        cover (pat_status_out);
+        cover (fault_flip_pending_q);
+        cover (skip_stuff_pending_q);
     end
 endmodule
 

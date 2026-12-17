@@ -133,6 +133,16 @@ class TestAssembler(unittest.TestCase):
         self.assertEqual((words[28] >> 16) & 0x1F, 31)  # delay=31
         self.assertEqual(words[28] & 0xFFFF, 0xC000)
 
+        inj_prog = pasm.assemble(
+            """
+            INJ_CTRL DISARM
+            INJ_CTRL ARM_1SHOT
+            INJ_CTRL RSV
+            INJ_CTRL FLIP_NEXT_BIT
+            """
+        ).to_contiguous_words()
+        self.assertEqual([w & 0xFFFF for w in inj_prog], [0xB000, 0xB200, 0xB400, 0xB600])
+
     def test_wrap_origin_and_bubble_analyzer(self) -> None:
         src = """
         .origin 260

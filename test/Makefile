@@ -53,7 +53,7 @@ else
 endif
 
 TOPLEVEL = tt_um_sandeep271958_uplse
-MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols,test_t31_fsm_lut,test_t33_cdr_destuff_crc32
+MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols,test_t31_fsm_lut,test_t33_cdr_destuff_crc32,test_t34a_generic_faults
 COCOTB_TEST_MODULES ?= $(MODULE)
 
 ifeq ($(WAVES),1)

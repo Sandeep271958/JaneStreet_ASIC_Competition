@@ -128,6 +128,7 @@ module tt_um_sandeep271958_uplse (
     wire [7:0]  c0_plse_filt, c1_plse_filt;
     wire [15:0] c0_plse_pat_match, c1_plse_pat_match;
     wire [15:0] c0_fault_cfg, c1_fault_cfg;
+    wire        c0_fault_cfg_wr_pulse, c1_fault_cfg_wr_pulse;
 
     // S2 Trace LA Status & Arbitration Stub (replaced by pe_trace.sv in S3 T3.4)
     localparam logic [8:0] TRACE_STUB_WR_PTR    = 9'd0;
@@ -241,6 +242,7 @@ module tt_um_sandeep271958_uplse (
         .c0_plse_filt            (c0_plse_filt),
         .c0_plse_pat_match       (c0_plse_pat_match),
         .c0_fault_cfg            (c0_fault_cfg),
+        .c0_fault_cfg_wr_pulse   (c0_fault_cfg_wr_pulse),
         .c0_plse_bit_clks        (c0_plse_bit_clks),
         .c1_div_int              (c1_div_int),
         .c1_div_frac             (c1_div_frac),
@@ -260,6 +262,7 @@ module tt_um_sandeep271958_uplse (
         .c1_plse_filt            (c1_plse_filt),
         .c1_plse_pat_match       (c1_plse_pat_match),
         .c1_fault_cfg            (c1_fault_cfg),
+        .c1_fault_cfg_wr_pulse   (c1_fault_cfg_wr_pulse),
         .c1_plse_bit_clks        (c1_plse_bit_clks)
     );
 
@@ -332,7 +335,7 @@ module tt_um_sandeep271958_uplse (
     wire        c0_clk_en, c1_clk_en;
     wire [15:0] c0_eff_div, c1_eff_div;
     wire        c0_plse_hold, c1_plse_hold;
-    wire        c0_se0_status, c1_se0_status;
+    wire        c0_pat_status, c1_pat_status;
     wire        c0_rx_en, c0_rx_bit, c0_rx_valid, c0_rx_sample_en;
     wire        c1_rx_en, c1_rx_bit, c1_rx_valid, c1_rx_sample_en;
     wire        c0_peer_tx_in = (c1_pin_base[4:0] < 5'd24) ? c1_eff_reg_val[c1_pin_base[4:0]] : 1'b0;
@@ -359,16 +362,6 @@ module tt_um_sandeep271958_uplse (
 
     wire        c0_chain_tx_push, c1_chain_tx_push;
     wire [15:0] c0_chain_tx_wdata, c1_chain_tx_wdata;
-
-    // Generic PLSE_PAT_MATCH over filtered uio[7:0] (falls back to SE0 when mask==0)
-    wire c0_pat_status = (c0_plse_pat_match[7:0] != 8'h00)
-        ? ((c0_pin_in_filt[7:0] & c0_plse_pat_match[7:0]) ==
-           (c0_plse_pat_match[15:8] & c0_plse_pat_match[7:0]))
-        : c0_se0_status;
-    wire c1_pat_status = (c1_plse_pat_match[7:0] != 8'h00)
-        ? ((c1_pin_in_filt[7:0] & c1_plse_pat_match[7:0]) ==
-           (c1_plse_pat_match[15:8] & c1_plse_pat_match[7:0]))
-        : c1_se0_status;
 
     pe_core #(
         .DEFAULT_OUT_BASE (5'd10),
@@ -480,6 +473,9 @@ module tt_um_sandeep271958_uplse (
         .crc_ctrl_wr_pulse    (c0_plse_ctrl_wr_pulse),
         .crc_reset_pulse      (c0_plse_crc_rst),
         .cfg_filt_ctrl        (c0_plse_filt),
+        .cfg_pat_match        (c0_plse_pat_match),
+        .cfg_fault_cfg        (c0_fault_cfg),
+        .fault_cfg_wr_pulse   (c0_fault_cfg_wr_pulse),
         .fsm_wr_en            (c0_fsm_wr_en),
         .fsm_addr             (c0_fsm_wr_addr),
         .fsm_wr_data          (c0_fsm_wr_data),
@@ -488,6 +484,9 @@ module tt_um_sandeep271958_uplse (
         .core_clk_en          (c0_clk_en),
         .tx_bit_valid         (c0_tx_bit_valid),
         .tx_bit_val           (c0_tx_bit_val),
+        .fault_arm_in         (c0_fault_arm),
+        .inj_ctrl_valid       (c0_inj_ctrl_valid),
+        .inj_ctrl_cmd         (c0_inj_ctrl_cmd),
         .set_bypass_valid     (c0_set_bypass_valid),
         .set_bypass_val       (c0_set_bypass_val),
         .inline_ctrl_valid    (c0_inline_ctrl_valid),
@@ -507,7 +506,7 @@ module tt_um_sandeep271958_uplse (
         .pin_in_raw           (c0_pin_in_raw),
         .plse_hold            (c0_plse_hold),
         .crc_val_out          (c0_crc_val),
-        .se0_status_out       (c0_se0_status),
+        .pat_status_out       (c0_pat_status),
         .pin_in_filt          (c0_pin_in_filt),
         .rx_en_out            (c0_rx_en),
         .rx_bit_out           (c0_rx_bit),
@@ -630,6 +629,9 @@ module tt_um_sandeep271958_uplse (
         .crc_ctrl_wr_pulse    (c1_plse_ctrl_wr_pulse),
         .crc_reset_pulse      (c1_plse_crc_rst),
         .cfg_filt_ctrl        (c1_plse_filt),
+        .cfg_pat_match        (c1_plse_pat_match),
+        .cfg_fault_cfg        (c1_fault_cfg),
+        .fault_cfg_wr_pulse   (c1_fault_cfg_wr_pulse),
         .fsm_wr_en            (c1_fsm_wr_en),
         .fsm_addr             (c1_fsm_wr_addr),
         .fsm_wr_data          (c1_fsm_wr_data),
@@ -638,6 +640,9 @@ module tt_um_sandeep271958_uplse (
         .core_clk_en          (c1_clk_en),
         .tx_bit_valid         (c1_tx_bit_valid),
         .tx_bit_val           (c1_tx_bit_val),
+        .fault_arm_in         (c1_fault_arm),
+        .inj_ctrl_valid       (c1_inj_ctrl_valid),
+        .inj_ctrl_cmd         (c1_inj_ctrl_cmd),
         .set_bypass_valid     (c1_set_bypass_valid),
         .set_bypass_val       (c1_set_bypass_val),
         .inline_ctrl_valid    (c1_inline_ctrl_valid),
@@ -657,7 +662,7 @@ module tt_um_sandeep271958_uplse (
         .pin_in_raw           (c1_pin_in_raw),
         .plse_hold            (c1_plse_hold),
         .crc_val_out          (c1_crc_val),
-        .se0_status_out       (c1_se0_status),
+        .pat_status_out       (c1_pat_status),
         .pin_in_filt          (c1_pin_in_filt),
         .rx_en_out            (c1_rx_en),
         .rx_bit_out           (c1_rx_bit),
@@ -773,10 +778,7 @@ module tt_um_sandeep271958_uplse (
         c0_eff_div, c1_eff_div,
         c0_tx_delay, c1_tx_delay,
         c0_plse_ctrl[3], c1_plse_ctrl[3],
-        c0_fault_cfg, c1_fault_cfg,
-        c0_fault_arm, c1_fault_arm,
-        c0_inj_ctrl_valid, c0_inj_ctrl_cmd, c0_inj_ctrl_arg,
-        c1_inj_ctrl_valid, c1_inj_ctrl_cmd, c1_inj_ctrl_arg,
+        c0_inj_ctrl_arg, c1_inj_ctrl_arg,
         c0_trace_trig_valid, c0_trace_trig_cmd, c0_trace_mark_pulse,
         c1_trace_trig_valid, c1_trace_trig_cmd, c1_trace_mark_pulse,
         trace_ctrl[7:1], trace_clr_pulse, trace_trig_mask, trace_trig_val

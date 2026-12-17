@@ -392,7 +392,6 @@ def test_1_register_map_rw_sweep(dut: TopV31Dut) -> None:
         (REG_C0_CRC_INIT,     4, 0x89ABCDEF),
         (REG_C0_PLSE_FILT,    1, 0xD5),
         (REG_C0_PAT_MATCH,    2, 0x420F),
-        (REG_C0_FAULT_CFG,    2, 0x9965),
         (REG_C1_DIV_INT,      2, 0x4321),
         (REG_C1_DIV_FRAC,     1, 0x8C),
         (REG_C1_WRAP_TARGET,  2, 0x9012),
@@ -406,12 +405,20 @@ def test_1_register_map_rw_sweep(dut: TopV31Dut) -> None:
         (REG_C1_CRC_INIT,     4, 0xCAFEBABE),
         (REG_C1_PLSE_FILT,    1, 0x36),
         (REG_C1_PAT_MATCH,    2, 0x77AA),
-        (REG_C1_FAULT_CFG,    2, 0xAA31),
     ]
     for addr, w, val in rw_regs:
         dut.reg_write(addr, val, w)
         got = dut.reg_read(addr, w)
         assert got == val, f"Reg 0x{addr:02X}: expected 0x{val:X}, got 0x{got:X}"
+
+    # FAULT_CFG[4:0] strictly reserved (reads 0 per Red-Line Cut List):
+    for f_reg, wr_v, exp_v in [
+        (REG_C0_FAULT_CFG, 0x9965, 0x9960),
+        (REG_C1_FAULT_CFG, 0xAA31, 0xAA20),
+    ]:
+        dut.reg_write(f_reg, wr_v, 2)
+        got_f = dut.reg_read(f_reg, 2)
+        assert got_f == exp_v, f"FAULT_CFG 0x{f_reg:02X}: expected masked 0x{exp_v:04X}, got 0x{got_f:04X}"
 
     # Retired XBAR_PIN_MAP reads 0 even after write
     dut.reg_write(REG_XBAR_PIN_MAP, 0xABCD, 2)

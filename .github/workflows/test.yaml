@@ -48,7 +48,7 @@ jobs:
       - name: Run Native Verilator differential protocol suite
         run: |
           python3 test/verilator_harness.py --module \
-            test_core test_plse test_uart test_spi test_i2c test_usb test_protocols test_t31_fsm_lut test_t33_cdr_destuff_crc32
+            test_core test_plse test_uart test_spi test_i2c test_usb test_protocols test_t31_fsm_lut test_t33_cdr_destuff_crc32 test_t34a_generic_faults
 
       - name: Run T2.5 clean-room differential & uninit SRAM reload suite
         run: |

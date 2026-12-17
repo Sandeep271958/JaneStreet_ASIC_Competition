@@ -136,6 +136,7 @@ module pe_host_spi (
     output logic [7:0]  c0_plse_filt,
     output logic [15:0] c0_plse_pat_match,
     output logic [15:0] c0_fault_cfg,
+    output logic        c0_fault_cfg_wr_pulse,
     output logic [15:0] c0_plse_bit_clks,
 
     output logic [15:0] c1_div_int,
@@ -156,6 +157,7 @@ module pe_host_spi (
     output logic [7:0]  c1_plse_filt,
     output logic [15:0] c1_plse_pat_match,
     output logic [15:0] c1_fault_cfg,
+    output logic        c1_fault_cfg_wr_pulse,
     output logic [15:0] c1_plse_bit_clks
 );
 
@@ -637,6 +639,7 @@ module pe_host_spi (
             c0_plse_filt            <= 8'h00;
             c0_plse_pat_match       <= 16'h0000;
             c0_fault_cfg            <= 16'h0000;
+            c0_fault_cfg_wr_pulse   <= 1'b0;
             c0_plse_bit_clks        <= 16'd1;
 
             c1_div_int              <= 16'd1;
@@ -657,6 +660,7 @@ module pe_host_spi (
             c1_plse_filt            <= 8'h00;
             c1_plse_pat_match       <= 16'h0000;
             c1_fault_cfg            <= 16'h0000;
+            c1_fault_cfg_wr_pulse   <= 1'b0;
             c1_plse_bit_clks        <= 16'd1;
         end else if (ena) begin
             cs_n_sync_q             <= {cs_n_sync_q[0], spi_cs_n};
@@ -675,6 +679,8 @@ module pe_host_spi (
             c1_plse_ctrl_wr_pulse   <= 1'b0;
             c0_plse_crc_reset_pulse <= 1'b0;
             c1_plse_crc_reset_pulse <= 1'b0;
+            c0_fault_cfg_wr_pulse   <= 1'b0;
+            c1_fault_cfg_wr_pulse   <= 1'b0;
 
             // Core SET XBAR_OD_LSB sideband (Host SPI write below takes precedence)
             if (c0_xbar_od_lsb_wr) begin
@@ -836,7 +842,10 @@ module pe_host_spi (
                     REG_C0_PLSE_FILT:    c0_plse_filt      <= reg_wr_data[7:0];
                     REG_C0_PAT_MATCH:    c0_plse_pat_match <= reg_wr_data[15:0];
                     REG_C0_FSM_PORT:     c0_mem_addr       <= c0_mem_addr + 9'd1;
-                    REG_C0_FAULT_CFG:    c0_fault_cfg      <= reg_wr_data[15:0];
+                    REG_C0_FAULT_CFG: begin
+                        c0_fault_cfg          <= reg_wr_data[15:0] & 16'hFFE0;
+                        c0_fault_cfg_wr_pulse <= 1'b1;
+                    end
 
                     REG_C1_DIV_INT:      c1_div_int    <= (reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0];
                     REG_C1_DIV_FRAC:     c1_div_frac   <= reg_wr_data[7:0];
@@ -863,7 +872,10 @@ module pe_host_spi (
                     REG_C1_PLSE_FILT:    c1_plse_filt      <= reg_wr_data[7:0];
                     REG_C1_PAT_MATCH:    c1_plse_pat_match <= reg_wr_data[15:0];
                     REG_C1_FSM_PORT:      c1_mem_addr       <= c1_mem_addr + 9'd1;
-                    REG_C1_FAULT_CFG:     c1_fault_cfg      <= reg_wr_data[15:0];
+                    REG_C1_FAULT_CFG: begin
+                        c1_fault_cfg          <= reg_wr_data[15:0] & 16'hFFE0;
+                        c1_fault_cfg_wr_pulse <= 1'b1;
+                    end
                     REG_C0_PLSE_BIT_CLKS: c0_plse_bit_clks  <= (reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0];
                     REG_C1_PLSE_BIT_CLKS: c1_plse_bit_clks  <= (reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0];
                     default: ;

@@ -492,3 +492,21 @@
   - `python3 test/verilator_harness.py --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols test_t31_fsm_lut test_t33_cdr_destuff_crc32`: **`TESTS=32 PASS=32 FAIL=0`**, verifying **+3.0% / -3.0% skew survival** across 10-byte UART 8N1 (`cdr_en=0` negative control failing), full USB LS RX (NRZI + `N=6` destuff + CRC-16 `0xB001`), and IEEE Manchester (`half_bit_en=1`), CAN 2.0B `N=5` destuff + missing-stuff-bit `stuff_err` injection, and symmetric TX+RX CRC across `{5, 8, 15, 16, 32}` incl. IEEE 802.3 CRC-32 (`0xDEBB20E3` / `0x00000000` / `crc_mismatch`).
   - `test_t22b_fetch_core.py` (**4/4 PASS**), `test_t23_top_v31.py` (**8/8 PASS**), `test_t25_clean_room.py` (**4/4 PASS**, **`106,100` active randomized cycles / `1,132,180` edges**, `0` mismatches).
 - **Next Milestone:** **`T3.4a`** — Purge remaining hardcoded `OD_I2C`/`OD_CAN`/`uio[2:3]` `SE0_DETECT` shortcuts (`XBAR_OD_MASK[7:0]` + `PLSE_PAT_MATCH`) and retain lightweight deterministic `FAULT_CFG` fault triggers.
+
+---
+
+## 2026-12-17 — Milestone T3.4a Complete (`s3/uplse-v31`): Generic Pattern Match, Hardcoded Shortcut Purge & Deterministic Fault Triggers
+
+- **Purged Remaining Protocol-Hardcoded Shortcuts (`Zero Hardcoded Protocol Pins`):**
+  - Removed `se0_detect`, `se0_status_out`, and the legacy `!pin_in_filt[2] && !pin_in_filt[3]` fallback from [`src/pe_plse.sv`](../src/pe_plse.sv) and [`src/tt_um_sandeep271958_uplse.v`](../src/tt_um_sandeep271958_uplse.v). Replaced with generic `pat_status_out = pat_en && (cfg_pat_match[7:0] != 8'h00) && ((pin_in_filt[7:0] & mask) == (val & mask))` alongside the fully generic `XBAR_OD_MASK[7:0]` crossbar (`src/pe_crossbar.sv`).
+  - Updated [`test/test_usb.py`](../test/test_usb.py) to configure `CORE1_PAT_MATCH = 0x000C` explicitly and aligned `SPEC-15` in [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md).
+- **Implemented Lightweight Deterministic TX Fault Triggers (`FAULT_CFG` / `INJ_CTRL` / `@FAULT`):**
+  - Strictly masked `FAULT_CFG[4:0]` to read `0` (`c*_fault_cfg <= reg_wr_data[15:0] & 16'hFFE0` + `c*_fault_cfg_wr_pulse`) in [`src/pe_host_spi.sv`](../src/pe_host_spi.sv) (per Red-Line Cut List removing the 16-tap crossbar delay pipe), wired `c*_fault_cfg`, `c*_fault_arm` (`[25]`), and `c*_inj_ctrl_*` (`1011`) into [`src/pe_plse.sv`](../src/pe_plse.sv).
+  - Implemented saturating 8-bit `tx_bit_idx_q` (`0..255`), one-shot `FAULT_CFG[7]` arm, per-instruction `@FAULT` `[25]` tag, and `INJ_CTRL` (`DISARM`, `ARM_1SHOT`, `RSV` no-op, `FLIP_NEXT_BIT`) supporting all 3 fault modes (`invert_1_bit` across both 4-state TX FSM & raw PIO `raw_invert_q`, `skip_1_stuff_bit` cleanly triggering peer RX `stuff_err`, and `corrupt_crc` cleanly triggering peer RX `crc_mismatch`).
+  - Synchronized [`assembler/pasm.py`](../assembler/pasm.py) (`INJ_CMDS`), [`test/sim_golden.py`](../test/sim_golden.py), [`test/clean_golden.py`](../test/clean_golden.py), and added SVA invariants + cover properties for `pat_status_out` and fault state resets in [`formal/assertions.sv`](../formal/assertions.sv).
+- **Local Verification Results (Executed After Final Edit):**
+  - Verilator 5.051 strict `-Wall` & `-DFORMAL --assert` lints: **0 errors, 0 warnings**.
+  - `python3 test/test_golden.py`: **13/13 OK**; `tools/linecode_verify.py --check-all`: **PASS**; `test_linecode_verify.py`: **4/4 OK**.
+  - `python3 test/verilator_harness.py --module test_core test_plse test_uart test_spi test_i2c test_usb test_protocols test_t31_fsm_lut test_t33_cdr_destuff_crc32 test_t34a_generic_faults`: **`TESTS=36 PASS=36 FAIL=0`** (including 4 dedicated `T3.4a` tests proving purged `uio[2:3]` fallback, generic `PAT_MATCH` + `XBAR_OD_MASK`, `invert_1_bit` across FSM & PIO, `skip_1_stuff_bit` -> Core 1 `stuff_err`, and `corrupt_crc` -> Core 1 `crc_mismatch`).
+  - `test_t22b_fetch_core.py` (**4/4 PASS**), `test_t23_top_v31.py` (**8/8 PASS**), `test_t25_clean_room.py` (**4/4 PASS**, **`106,100` active randomized cycles / `1,132,180` total clock edges incl. random `@FAULT` & `INJ_CTRL`**, `0` mismatches against isolated [`test/clean_golden.py`](../test/clean_golden.py)).
+- **Next Milestone:** **`T3.4b`** — Tri-Modal 2 KB Wire Memory (`src/pe_trace.sv` on `u_sram_trace`: `CAPTURE`, `REPLAY`, `STREAM_TX`/`STREAM_RX`, `0x0B` R/W, `CMD 10 0x10`, `0xDEAD_BEEF` mutex).

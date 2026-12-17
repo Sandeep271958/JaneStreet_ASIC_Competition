@@ -13,6 +13,7 @@
  *   - Programmable 32-bit CRC/LFSR Engine (`CRC-5/8/15/16/32` w/ reflection,
  *     symmetric TX dir=0 & RX dir=1 checking, and `crc_mismatch_out`).
  *   - Signed-Trim Edge-Resync RX CDR (`>= +-2.5%` clock skew) & HW Bit-Destuffer (`stuff_err_out`).
+ *   - Generic `PLSE_PAT_MATCH` (`pat_status_out`) & Deterministic Fault Triggers (`FAULT_CFG` / `INJ_CTRL` / `@FAULT`).
  *   - 2..5 stage digital majority/consensus deglitch filter on protocol inputs.
  */
 module pe_plse (
@@ -33,7 +34,10 @@ module pe_plse (
     input  wire [7:0]  cfg_crc_ctrl,      // [7]=dir (0=TX,1=RX), [5]=reflect, [4]=en, [2:0]=width_sel (000=5,001=8,010=15,011=16,100=32)
     input  wire        crc_ctrl_wr_pulse,
     input  wire        crc_reset_pulse,
-    input  wire [7:0]  cfg_filt_ctrl,     // [7:4]=rx_pin_sel, [3]=se0_detect, [2:1]=depth, [0]=deglitch_en
+    input  wire [7:0]  cfg_filt_ctrl,     // [7:4]=rx_pin_sel, [3]=pat_en, [2:1]=depth, [0]=deglitch_en
+    input  wire [15:0] cfg_pat_match,     // [15:8]=match_val, [7:0]=mask over uio[7:0]
+    input  wire [15:0] cfg_fault_cfg,     // [15:8]=bit_idx, [7]=arm, [6:5]=fault_mode (00=none,01=invert_1_bit,10=skip_stuff,11=corrupt_crc)
+    input  wire        fault_cfg_wr_pulse,
 
     // Loadable 4-state TX/RX Mealy FSM LUT port (`PLSE_FSM_PORT`)
     input  wire        fsm_wr_en,
@@ -44,10 +48,13 @@ module pe_plse (
     // Peer core loopback TX signal (selectable via rx_pin_sel = 4'd13)
     input  wire        peer_tx_in,
 
-    // Core handshaking
+    // Core handshaking & fault trigger strobes
     input  wire        core_clk_en,
     input  wire        tx_bit_valid,
     input  wire        tx_bit_val,
+    input  wire        fault_arm_in,
+    input  wire        inj_ctrl_valid,
+    input  wire [2:0]  inj_ctrl_cmd,
     input  wire        set_bypass_valid,
     input  wire [1:0]  set_bypass_val,
     input  wire        inline_ctrl_valid,
@@ -73,7 +80,7 @@ module pe_plse (
     // Outputs to Core & Crossbar
     output logic        plse_hold,
     output logic [31:0] crc_val_out,
-    output wire         se0_status_out,
+    output wire         pat_status_out,
     output logic [23:0] pin_in_filt,
     output wire         rx_en_out,
     output wire         rx_bit_out,
@@ -114,8 +121,13 @@ module pe_plse (
 
     wire       deglitch_en  = cfg_filt_ctrl[0];
     wire [1:0] filter_depth = cfg_filt_ctrl[2:1];
-    wire       se0_detect   = cfg_filt_ctrl[3];
+    wire       pat_en       = cfg_filt_ctrl[3];
     wire [3:0] rx_pin_sel   = cfg_filt_ctrl[7:4];
+
+    wire [7:0] pat_mask     = cfg_pat_match[7:0];
+    wire [7:0] pat_val      = cfg_pat_match[15:8];
+    wire [1:0] fault_mode   = cfg_fault_cfg[6:5];
+    wire [7:0] fault_bit_idx = cfg_fault_cfg[15:8];
 
     wire shaping_active = tx_fsm_en || (stuff_n != 3'd0) || diff_out;
 
@@ -268,7 +280,9 @@ module pe_plse (
         end
     end
 
-    assign se0_status_out = se0_detect && !pin_in_filt[2] && !pin_in_filt[3];
+    // Generic programmable pattern match over filtered uio[7:0] (zero hardcoded pin shortcuts)
+    assign pat_status_out = pat_en && (pat_mask != 8'h00) &&
+                            ((pin_in_filt[7:0] & pat_mask) == (pat_val & pat_mask));
 
     // -----------------------------------------------------------------------
     // 3. Loadable 4-State TX (8 x 6b) & RX (16 x 5b) Mealy FSM LUTs
@@ -335,6 +349,13 @@ module pe_plse (
     logic        rx_last_bit, rx_expect_stuff, rx_expect_val;
     logic        rx_stuff_err_q;
 
+    // Deterministic TX fault injection state
+    logic [7:0]  tx_bit_idx_q;
+    logic        fault_armed_q;
+    logic        fault_flip_pending_q;
+    logic        skip_stuff_pending_q;
+    logic        raw_invert_q;
+
     // Next-state signals
     logic        next_crc_en;
     logic        next_rx_crc_inv;
@@ -356,6 +377,12 @@ module pe_plse (
     logic [2:0]  next_rx_stuff_cnt;
     logic        next_rx_last_bit, next_rx_expect_stuff, next_rx_expect_val;
     logic        next_rx_stuff_err;
+
+    logic [7:0]  next_tx_bit_idx;
+    logic        next_fault_armed;
+    logic        next_fault_flip_pending;
+    logic        next_skip_stuff_pending;
+    logic        next_raw_invert;
 
     // Precompute 32-bit CRC next-values for bit=0/1 purely from registered state (Shannon expansion)
     wire [31:0] crc_mask_w   = get_crc_mask(crc_width_sel);
@@ -451,9 +478,25 @@ module pe_plse (
         logic [5:0]  tx_entry;
         logic [1:0]  h1_sym;
         logic        sym_p, sym_n, sym_oe;
+        logic [7:0]  cur_tx_bit_idx;
+        logic        cur_fault_armed;
+        logic        cur_flip_pending;
+        logic        cur_skip_pending;
+        logic        fault_idx_hit;
+        logic        fault_mode_trig;
+        logic        fault_do_invert;
+        logic        fault_do_corrupt;
+        logic        fault_skip_arm_now;
+        logic        fsm_tx_bit;
+        logic        skip_stuff_eff;
 
         crc_mask      = crc_mask_w;
         crc_was_reset = 1'b0;
+
+        cur_tx_bit_idx   = fault_cfg_wr_pulse ? 8'd0             : tx_bit_idx_q;
+        cur_fault_armed  = fault_cfg_wr_pulse ? cfg_fault_cfg[7] : fault_armed_q;
+        cur_flip_pending = fault_cfg_wr_pulse ? 1'b0             : fault_flip_pending_q;
+        cur_skip_pending = (fault_cfg_wr_pulse || plse_cfg_wr_pulse) ? 1'b0 : skip_stuff_pending_q;
 
         next_crc_en            = crc_en_reg;
         next_rx_crc_inv        = rx_crc_inv_q;
@@ -485,15 +528,28 @@ module pe_plse (
         next_rx_expect_val     = rx_expect_val;
         next_rx_stuff_err      = rx_stuff_err_q;
 
-        accept_en         = 1'b0;
-        accept_bit        = 1'b0;
-        accept_is_stuffed = 1'b0;
-        rx_crc_bit        = 1'b0;
-        tx_entry          = 6'd0;
-        h1_sym            = SYM_0;
-        sym_p             = 1'b0;
-        sym_n             = 1'b0;
-        sym_oe            = 1'b1;
+        next_tx_bit_idx         = cur_tx_bit_idx;
+        next_fault_armed        = cur_fault_armed;
+        next_fault_flip_pending = cur_flip_pending;
+        next_skip_stuff_pending = cur_skip_pending;
+        next_raw_invert         = fault_cfg_wr_pulse ? 1'b0 : raw_invert_q;
+
+        accept_en          = 1'b0;
+        accept_bit         = 1'b0;
+        accept_is_stuffed  = 1'b0;
+        rx_crc_bit         = 1'b0;
+        tx_entry           = 6'd0;
+        h1_sym             = SYM_0;
+        sym_p              = 1'b0;
+        sym_n              = 1'b0;
+        sym_oe             = 1'b1;
+        fault_idx_hit      = 1'b0;
+        fault_mode_trig    = 1'b0;
+        fault_do_invert    = 1'b0;
+        fault_do_corrupt   = 1'b0;
+        fault_skip_arm_now = 1'b0;
+        fsm_tx_bit         = 1'b0;
+        skip_stuff_eff     = 1'b0;
 
         // SPI register sync pulses
         if (plse_cfg_wr_pulse) begin
@@ -587,6 +643,7 @@ module pe_plse (
                     next_tx_n              = 1'b0;
                     next_tx_oe             = 1'b1;
                     next_tx_fsm_state      = init_state;
+                    next_raw_invert        = 1'b0;
                 end
                 if (inline_ctrl_val[3]) begin
                     next_rx_fsm_state    = rx_init_st;
@@ -660,8 +717,30 @@ module pe_plse (
                 end
             end
 
-            // 4. Process core TX instruction side effects when not held
+            // 4. Process core TX instruction side effects & INJ_CTRL when not held
             if (core_clk_en && !plse_hold) begin
+                if (inj_ctrl_valid) begin
+                    case (inj_ctrl_cmd)
+                        3'b000: begin // DISARM
+                            next_fault_armed        = 1'b0;
+                            next_tx_bit_idx         = 8'd0;
+                            next_fault_flip_pending = 1'b0;
+                            next_skip_stuff_pending = 1'b0;
+                        end
+                        3'b001: begin // ARM_1SHOT
+                            next_fault_armed = 1'b1;
+                            next_tx_bit_idx  = 8'd0;
+                        end
+                        3'b011: begin // FLIP_NEXT_BIT
+                            next_fault_flip_pending = 1'b1;
+                        end
+                        default: ; // 010 RSV (no-op) & unused
+                    endcase
+                end
+
+                if (set_bypass_valid) begin
+                    next_raw_invert = 1'b0;
+                end
                 if (set_bypass_valid && shaping_active) begin
                     next_force_raw         = 1'b1;
                     next_active_tx         = 1'b0;
@@ -680,14 +759,38 @@ module pe_plse (
                 end
 
                 if (tx_bit_valid) begin
+                    fault_idx_hit      = cur_fault_armed && (cur_tx_bit_idx == fault_bit_idx);
+                    fault_mode_trig    = (fault_mode != 2'b00) && (fault_idx_hit || fault_arm_in);
+                    fault_do_invert    = cur_flip_pending || (fault_mode_trig && (fault_mode == 2'b01));
+                    fault_do_corrupt   = fault_mode_trig && (fault_mode == 2'b11);
+                    fault_skip_arm_now = fault_mode_trig && (fault_mode == 2'b10);
+
+                    if (fault_idx_hit) begin
+                        next_fault_armed = 1'b0;
+                    end
+                    if (cur_flip_pending) begin
+                        next_fault_flip_pending = 1'b0;
+                    end
+                    if (fault_skip_arm_now) begin
+                        next_skip_stuff_pending = 1'b1;
+                    end
+                    next_tx_bit_idx = (cur_tx_bit_idx == 8'hFF) ? 8'hFF : (cur_tx_bit_idx + 8'd1);
+
                     if (shaping_active) begin
                         accept_en         = 1'b1;
                         accept_bit        = tx_bit_val;
                         accept_is_stuffed = 1'b0;
-                    end else if (next_crc_en && !crc_dir) begin
-                        next_crc_val = crc_was_reset
-                            ? step_crc_fn(next_crc_val, tx_bit_val, cfg_crc_poly, crc_width_sel, crc_reflect)
-                            : (tx_bit_val ? crc_step_1_w : crc_step_0_w);
+                        next_raw_invert   = 1'b0;
+                    end else begin
+                        next_raw_invert = fault_do_invert;
+                        if (next_crc_en && !crc_dir) begin
+                            next_crc_val = crc_was_reset
+                                ? step_crc_fn(next_crc_val, tx_bit_val, cfg_crc_poly, crc_width_sel, crc_reflect)
+                                : (tx_bit_val ? crc_step_1_w : crc_step_0_w);
+                        end
+                        if (fault_do_corrupt && !crc_dir) begin
+                            next_crc_val = next_crc_val ^ 32'd1;
+                        end
                     end
                 end
             end
@@ -698,19 +801,27 @@ module pe_plse (
                 next_active_tx     = 1'b1;
                 next_bit_phase_cnt = 16'd0;
 
-                if (!accept_is_stuffed && next_crc_en && !crc_dir) begin
-                    next_crc_val = crc_was_reset
-                        ? step_crc_fn(next_crc_val, accept_bit, cfg_crc_poly, crc_width_sel, crc_reflect)
-                        : (accept_bit ? crc_step_1_w : crc_step_0_w);
+                if (!accept_is_stuffed) begin
+                    if (next_crc_en && !crc_dir) begin
+                        next_crc_val = crc_was_reset
+                            ? step_crc_fn(next_crc_val, accept_bit, cfg_crc_poly, crc_width_sel, crc_reflect)
+                            : (accept_bit ? crc_step_1_w : crc_step_0_w);
+                    end
+                    if (fault_do_corrupt && !crc_dir) begin
+                        next_crc_val = next_crc_val ^ 32'd1;
+                    end
                 end
 
+                // Apply 1-bit wire inversion fault cleanly after CRC tap & bit-stuffer phase
+                fsm_tx_bit = accept_is_stuffed ? accept_bit : (accept_bit ^ fault_do_invert);
+
                 if (tx_fsm_en) begin
-                    tx_entry           = tx_fsm_lut[{tx_fsm_state, accept_bit}];
+                    tx_entry           = tx_fsm_lut[{tx_fsm_state, fsm_tx_bit}];
                     next_tx_fsm_state  = tx_entry[1:0];
                     h1_sym             = tx_entry[3:2];
                     next_cur_sym_h2    = tx_entry[5:4];
                 end else begin
-                    h1_sym             = accept_bit ? SYM_1 : SYM_0;
+                    h1_sym             = fsm_tx_bit ? SYM_1 : SYM_0;
                     next_cur_sym_h2    = h1_sym;
                 end
 
@@ -720,12 +831,19 @@ module pe_plse (
                 next_tx_oe = sym_oe;
 
                 if (!accept_is_stuffed && (stuff_n != 3'd0)) begin
+                    skip_stuff_eff = cur_skip_pending || fault_skip_arm_now;
                     if (!stuff_pol) begin
                         if (accept_bit) begin
                             if ((stuff_cnt + 3'd1) >= stuff_n) begin
-                                next_stuffed_pending = 1'b1;
-                                next_stuffed_bit_val = 1'b0;
-                                next_stuff_cnt       = 3'd0;
+                                if (skip_stuff_eff) begin
+                                    next_stuffed_pending    = 1'b0;
+                                    next_stuff_cnt          = 3'd0;
+                                    next_skip_stuff_pending = 1'b0;
+                                end else begin
+                                    next_stuffed_pending = 1'b1;
+                                    next_stuffed_bit_val = 1'b0;
+                                    next_stuff_cnt       = 3'd0;
+                                end
                             end else begin
                                 next_stuff_cnt = stuff_cnt + 3'd1;
                             end
@@ -737,10 +855,16 @@ module pe_plse (
                             next_stuff_cnt = 3'd1;
                             next_last_bit  = accept_bit;
                         end else if ((stuff_cnt + 3'd1) >= stuff_n) begin
-                            next_stuffed_pending = 1'b1;
-                            next_stuffed_bit_val = accept_bit ^ 1'b1;
-                            next_last_bit        = accept_bit ^ 1'b1;
-                            next_stuff_cnt       = 3'd1;
+                            if (skip_stuff_eff) begin
+                                next_stuffed_pending    = 1'b0;
+                                next_stuff_cnt          = 3'd0;
+                                next_skip_stuff_pending = 1'b0;
+                            end else begin
+                                next_stuffed_pending = 1'b1;
+                                next_stuffed_bit_val = accept_bit ^ 1'b1;
+                                next_last_bit        = accept_bit ^ 1'b1;
+                                next_stuff_cnt       = 3'd1;
+                            end
                         end else begin
                             next_stuff_cnt = stuff_cnt + 3'd1;
                         end
@@ -764,7 +888,7 @@ module pe_plse (
                              | ((diff_out && tx_n) ? plse_mask_p1_24 : 24'd0);
         end else begin
             eff_reg_out_mask = core_out_mask;
-            eff_reg_out_val  = core_out_val;
+            eff_reg_out_val  = raw_invert_q ? (core_out_val ^ plse_mask_24) : core_out_val;
         end
     end
 
@@ -784,7 +908,7 @@ module pe_plse (
                               : (core_next_oe_val & ~ovr_oe_mask);
         end else begin
             eff_next_out_mask = core_next_out_mask;
-            eff_next_out_val  = core_next_out_val;
+            eff_next_out_val  = next_raw_invert ? (core_next_out_val ^ plse_mask_24) : core_next_out_val;
             eff_next_oe_mask  = core_next_oe_mask;
             eff_next_oe_val   = core_next_oe_val;
         end
@@ -795,67 +919,77 @@ module pe_plse (
     integer fi;
     always_ff @(posedge clk) begin
         if (!rst_n || sw_rst_eff) begin
-            crc_en_reg        <= 1'b0;
-            rx_crc_inv_q      <= 1'b0;
-            crc_val_out       <= cfg_crc_init & crc_mask_w;
-            tx_fsm_state      <= init_state;
-            cur_sym_h2_q      <= SYM_0;
-            stuff_cnt         <= 3'd0;
-            last_bit          <= 1'b0;
-            active_tx         <= 1'b0;
-            force_raw         <= 1'b0;
-            tx_p              <= 1'b0;
-            tx_n              <= diff_out ? 1'b1 : 1'b0;
-            tx_oe             <= 1'b1;
-            bit_phase_cnt     <= 16'd0;
-            stuffed_pending   <= 1'b0;
-            stuffed_bit_val   <= 1'b0;
-            stuff_hold_active <= 1'b0;
-            rx_fsm_state      <= rx_init_st;
-            rx_phase_cnt      <= 16'd0;
-            rx_h1_q           <= 1'b0;
-            rx_mid_q          <= 1'b0;
-            rx_h2_q           <= 1'b0;
-            rx_line_err_q     <= 1'b0;
-            prev_rx_wire_q    <= 1'b0;
-            rx_cdr_armed_q    <= 1'b0;
-            rx_stuff_cnt      <= 3'd0;
-            rx_last_bit       <= 1'b0;
-            rx_expect_stuff   <= 1'b0;
-            rx_expect_val     <= 1'b0;
-            rx_stuff_err_q    <= 1'b0;
-            filt_reg_low      <= 8'd0;
-            filt_reg_high     <= 5'd0;
+            crc_en_reg           <= 1'b0;
+            rx_crc_inv_q         <= 1'b0;
+            crc_val_out          <= cfg_crc_init & crc_mask_w;
+            tx_fsm_state         <= init_state;
+            cur_sym_h2_q         <= SYM_0;
+            stuff_cnt            <= 3'd0;
+            last_bit             <= 1'b0;
+            active_tx            <= 1'b0;
+            force_raw            <= 1'b0;
+            tx_p                 <= 1'b0;
+            tx_n                 <= diff_out ? 1'b1 : 1'b0;
+            tx_oe                <= 1'b1;
+            bit_phase_cnt        <= 16'd0;
+            stuffed_pending      <= 1'b0;
+            stuffed_bit_val      <= 1'b0;
+            stuff_hold_active    <= 1'b0;
+            rx_fsm_state         <= rx_init_st;
+            rx_phase_cnt         <= 16'd0;
+            rx_h1_q              <= 1'b0;
+            rx_mid_q             <= 1'b0;
+            rx_h2_q              <= 1'b0;
+            rx_line_err_q        <= 1'b0;
+            prev_rx_wire_q       <= 1'b0;
+            rx_cdr_armed_q       <= 1'b0;
+            rx_stuff_cnt         <= 3'd0;
+            rx_last_bit          <= 1'b0;
+            rx_expect_stuff      <= 1'b0;
+            rx_expect_val        <= 1'b0;
+            rx_stuff_err_q       <= 1'b0;
+            tx_bit_idx_q         <= 8'd0;
+            fault_armed_q        <= (!rst_n) ? 1'b0 : cfg_fault_cfg[7];
+            fault_flip_pending_q <= 1'b0;
+            skip_stuff_pending_q <= 1'b0;
+            raw_invert_q         <= 1'b0;
+            filt_reg_low         <= 8'd0;
+            filt_reg_high        <= 5'd0;
             for (fi = 0; fi < 8; fi = fi + 1) filt_hist_low[fi]  <= 4'd0;
             for (fi = 0; fi < 5; fi = fi + 1) filt_hist_high[fi] <= 4'd0;
         end else if (ena) begin
-            crc_en_reg        <= next_crc_en;
-            rx_crc_inv_q      <= next_rx_crc_inv;
-            crc_val_out       <= next_crc_val;
-            tx_fsm_state      <= next_tx_fsm_state;
-            cur_sym_h2_q      <= next_cur_sym_h2;
-            stuff_cnt         <= next_stuff_cnt;
-            last_bit          <= next_last_bit;
-            active_tx         <= next_active_tx;
-            force_raw         <= next_force_raw;
-            tx_p              <= next_tx_p;
-            tx_n              <= next_tx_n;
-            tx_oe             <= next_tx_oe;
-            bit_phase_cnt     <= next_bit_phase_cnt;
-            stuffed_pending   <= next_stuffed_pending;
-            stuffed_bit_val   <= next_stuffed_bit_val;
-            stuff_hold_active <= next_stuff_hold_active;
-            rx_fsm_state      <= next_rx_fsm_state;
-            rx_phase_cnt      <= next_rx_phase_cnt;
-            rx_h1_q           <= next_rx_h1;
-            rx_mid_q          <= next_rx_mid;
-            rx_h2_q           <= next_rx_h2;
-            rx_line_err_q     <= next_rx_line_err;
-            rx_stuff_cnt      <= next_rx_stuff_cnt;
-            rx_last_bit       <= next_rx_last_bit;
-            rx_expect_stuff   <= next_rx_expect_stuff;
-            rx_expect_val     <= next_rx_expect_val;
-            rx_stuff_err_q    <= next_rx_stuff_err;
+            crc_en_reg           <= next_crc_en;
+            rx_crc_inv_q         <= next_rx_crc_inv;
+            crc_val_out          <= next_crc_val;
+            tx_fsm_state         <= next_tx_fsm_state;
+            cur_sym_h2_q         <= next_cur_sym_h2;
+            stuff_cnt            <= next_stuff_cnt;
+            last_bit             <= next_last_bit;
+            active_tx            <= next_active_tx;
+            force_raw            <= next_force_raw;
+            tx_p                 <= next_tx_p;
+            tx_n                 <= next_tx_n;
+            tx_oe                <= next_tx_oe;
+            bit_phase_cnt        <= next_bit_phase_cnt;
+            stuffed_pending      <= next_stuffed_pending;
+            stuffed_bit_val      <= next_stuffed_bit_val;
+            stuff_hold_active    <= next_stuff_hold_active;
+            rx_fsm_state         <= next_rx_fsm_state;
+            rx_phase_cnt         <= next_rx_phase_cnt;
+            rx_h1_q              <= next_rx_h1;
+            rx_mid_q             <= next_rx_mid;
+            rx_h2_q              <= next_rx_h2;
+            rx_line_err_q        <= next_rx_line_err;
+            rx_stuff_cnt         <= next_rx_stuff_cnt;
+            rx_last_bit          <= next_rx_last_bit;
+            rx_expect_stuff      <= next_rx_expect_stuff;
+            rx_expect_val        <= next_rx_expect_val;
+            rx_stuff_err_q       <= next_rx_stuff_err;
+            tx_bit_idx_q         <= next_tx_bit_idx;
+            fault_armed_q        <= next_fault_armed;
+            fault_flip_pending_q <= next_fault_flip_pending;
+            skip_stuff_pending_q <= next_skip_stuff_pending;
+            raw_invert_q         <= next_raw_invert;
 
             if (core_en) begin
                 prev_rx_wire_q <= rx_wire_filt;
@@ -878,6 +1012,7 @@ module pe_plse (
         cfg_plse_cfg[15:14],
         cfg_crc_ctrl[6],
         cfg_crc_ctrl[3],
+        cfg_fault_cfg[4:0],
         core_oe_mask,
         core_oe_val
     };
@@ -893,6 +1028,10 @@ module pe_plse (
         .plse_cfg_wr_pulse    (plse_cfg_wr_pulse),
         .cfg_bit_clks         (cfg_bit_clks),
         .cfg_rx_destuff_en    (cfg_rx_destuff_en),
+        .cfg_filt_ctrl        (cfg_filt_ctrl),
+        .cfg_pat_match        (cfg_pat_match),
+        .pin_in_filt_low      (pin_in_filt[7:0]),
+        .pat_status_out       (pat_status_out),
         .active_tx            (active_tx),
         .bit_phase_cnt        (bit_phase_cnt),
         .stuffed_pending      (stuffed_pending),
@@ -904,6 +1043,9 @@ module pe_plse (
         .rx_stuff_err_q       (rx_stuff_err_q),
         .rx_valid_out         (rx_valid_out),
         .cdr_resync_pulse_out (cdr_resync_pulse_out),
+        .fault_armed_q        (fault_armed_q),
+        .fault_flip_pending_q (fault_flip_pending_q),
+        .skip_stuff_pending_q (skip_stuff_pending_q),
         .plse_hold            (plse_hold)
     );
 `endif

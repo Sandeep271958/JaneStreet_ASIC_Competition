@@ -78,7 +78,8 @@ async def run_test_usb_get_descriptor_handshake(adapter: DutAdapter) -> None:
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(rx_prog.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (2 << 10) | (12 << 5) | 12, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_SHIFT_CTRL, (1 << 13) | (1 << 11) | (16 << 5) | 16, True, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_FILT, 0x08, False, cyc)  # SE0_DETECT=1
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_FILT, 0x08, False, cyc)  # pat_en=1
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PAT_MATCH, 0x000C, 2, cyc)    # SE0 on uio[3:2]=00
     cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_CTRL, 0x01, False, cyc)  # LOOPBACK_01
 
     # Push GET_DESCRIPTOR DATA0 packet (SYNC=0x80, PID=0xC3, bmRequestType/bRequest=0x0680)

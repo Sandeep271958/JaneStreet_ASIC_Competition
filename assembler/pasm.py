@@ -176,12 +176,13 @@ ALU_SRCB = {
 }
 
 INJ_CMDS = {
+    "DISARM": 0,
     "NONE": 0,
-    "BIT_FLIP": 1,
-    "INVERT_BIT": 1,
-    "SKIP_STUFF": 2,
-    "CORRUPT_CRC": 3,
-    "DELAY_SET": 4,
+    "ARM": 1,
+    "ARM_1SHOT": 1,
+    "RSV": 2,
+    "FLIP_NEXT_BIT": 3,
+    "FLIP": 3,
 }
 
 TRACE_TRIG_CMDS = {

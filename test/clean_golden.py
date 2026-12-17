@@ -157,6 +157,9 @@ class CoreState:
     rx_ovf: bool = False
     fault_armed: bool = False
     fault_flip_pending: bool = False
+    fault_skip_pending: bool = False
+    tx_bit_idx: int = 0
+    raw_invert_q: bool = False
 
     # Edge-wait / IRQ-wait arming state
     wait_edge_armed_q: bool = False
@@ -227,8 +230,11 @@ class CoreState:
         self.line_err = False
         self.sram_parity_err = False
         self.rx_ovf = False
-        self.fault_armed = False
+        self.fault_armed = bool((self.fault_cfg >> 7) & 1)
         self.fault_flip_pending = False
+        self.fault_skip_pending = False
+        self.tx_bit_idx = 0
+        self.raw_invert_q = False
         self.wait_edge_armed_q = False
         self.wait_edge_prev_q = 0
         self.irq_wait_armed = False
@@ -338,6 +344,12 @@ class CoreState:
             | ((1 if self.rx_ovf else 0) << 13)
             | (self.fetch_stall_flag(core_en) << 14)
         )
+
+    def eff_out_pins(self) -> int:
+        shaping_active = bool((self.plse_cfg & 0x01) or ((self.plse_cfg >> 1) & 0x7) or ((self.plse_cfg >> 5) & 0x1))
+        if (not shaping_active) and self.raw_invert_q and self.out_base < NUM_PINS:
+            return self.out_pins ^ (1 << self.out_base)
+        return self.out_pins
 
     def has_err(self) -> bool:
         return self.stuff_err or self.line_err or self.sram_parity_err or self.rx_ovf
@@ -528,9 +540,9 @@ class CleanEmulatorModel:
         # Snapshot pre-edge crossbar inputs (for registered pe_crossbar & LOOPBACK_01/10)
         c0_pre = self.cores[0]
         c1_pre = self.cores[1]
-        pre_c0_out, pre_c0_omask = c0_pre.out_pins, c0_pre.out_mask
+        pre_c0_out, pre_c0_omask = c0_pre.eff_out_pins(), c0_pre.out_mask
         pre_c0_oe, pre_c0_oemask = c0_pre.oe_pins, c0_pre.oe_mask
-        pre_c1_out, pre_c1_omask = c1_pre.out_pins, c1_pre.out_mask
+        pre_c1_out, pre_c1_omask = c1_pre.eff_out_pins(), c1_pre.out_mask
         pre_c1_oe, pre_c1_oemask = c1_pre.oe_pins, c1_pre.oe_mask
         pre_irq_flags = self.irq_flags
         pre_c0_brkpt = c0_pre.brkpt_hit
@@ -688,12 +700,12 @@ class CleanEmulatorModel:
         # core outputs (pre-reset on sw_rst), pre-edge xbar_ctrl/od_mask,
         # and next_core_irq_flags (before host W1C) + direct HOST_MISO.
         # --------------------------------------------------------------
-        xb_c0_out = pre_c0_out if sw_rst[0] else c0_pre.out_pins
+        xb_c0_out = pre_c0_out if sw_rst[0] else c0_pre.eff_out_pins()
         xb_c0_omask = pre_c0_omask if sw_rst[0] else c0_pre.out_mask
         xb_c0_oe = pre_c0_oe if sw_rst[0] else c0_pre.oe_pins
         xb_c0_oemask = pre_c0_oemask if sw_rst[0] else c0_pre.oe_mask
 
-        xb_c1_out = pre_c1_out if sw_rst[1] else c1_pre.out_pins
+        xb_c1_out = pre_c1_out if sw_rst[1] else c1_pre.eff_out_pins()
         xb_c1_omask = pre_c1_omask if sw_rst[1] else c1_pre.out_mask
         xb_c1_oe = pre_c1_oe if sw_rst[1] else c1_pre.oe_pins
         xb_c1_oemask = pre_c1_oemask if sw_rst[1] else c1_pre.oe_mask
@@ -1108,8 +1120,12 @@ class CleanEmulatorModel:
         elif off == 0x0E:
             c.plse_pat_match = val & 0xFFFF
         elif off == 0x10:
-            c.fault_cfg = val & 0xFFFF
-            c.fault_armed = bool((val >> 7) & 1)
+            c.fault_cfg = val & 0xFFE0
+            c.fault_armed = bool((c.fault_cfg >> 7) & 1)
+            c.tx_bit_idx = 0
+            c.fault_flip_pending = False
+            c.fault_skip_pending = False
+            c.raw_invert_q = False
 
     # ------------------------------------------------------------------
     # Core Fetch FSM + ISA v3.1 Execution
@@ -1230,8 +1246,6 @@ class CleanEmulatorModel:
                         c.stalled_out = False
                         c.dbg_step_allow = False
                         c.delay_cnt = (ir >> 16) & 0x1F
-                        if (ir >> 25) & 1:
-                            c.fault_armed = True
                         if ex_result["branch"]:
                             taken_branch = True
                             branch_target = ex_result["target"]
@@ -1351,13 +1365,13 @@ class CleanEmulatorModel:
         return val
 
     def _pat_match_ok(self, c: CoreState, pin_bus: int) -> bool:
-        uio_vals = pin_bus & 0xFF
-        mask = c.plse_pat_match & 0xFF
-        mval = (c.plse_pat_match >> 8) & 0xFF
-        if mask == 0:
-            if (c.plse_filt >> 3) & 1:
-                return ((uio_vals >> 2) & 1) == 0 and ((uio_vals >> 3) & 1) == 0
+        if not ((c.plse_filt >> 3) & 1):
             return False
+        mask = c.plse_pat_match & 0xFF
+        if mask == 0:
+            return False
+        uio_vals = pin_bus & 0xFF
+        mval = (c.plse_pat_match >> 8) & 0xFF
         return (uio_vals & mask) == (mval & mask)
 
     def _core_status_word(self, cid: int, pin_bus: int) -> int:
@@ -1540,6 +1554,23 @@ class CleanEmulatorModel:
 
             if dst == 0b000:  # PINS
                 self._write_pin_range(c, c.out_base, c.out_count, val, is_oe=False)
+                act_fault = (not is_exec) and bool((ir >> 25) & 1)
+                fault_mode = (c.fault_cfg >> 5) & 0x3
+                fault_bit_idx = (c.fault_cfg >> 8) & 0xFF
+                idx_hit = c.fault_armed and (c.tx_bit_idx == fault_bit_idx)
+                mode_trig = (fault_mode != 0) and (idx_hit or act_fault)
+                do_invert = c.fault_flip_pending or (mode_trig and fault_mode == 1)
+                do_corrupt = mode_trig and fault_mode == 3
+                if idx_hit:
+                    c.fault_armed = False
+                if c.fault_flip_pending:
+                    c.fault_flip_pending = False
+                if mode_trig and fault_mode == 2:
+                    c.fault_skip_pending = True
+                c.tx_bit_idx = 255 if c.tx_bit_idx == 255 else (c.tx_bit_idx + 1)
+                c.raw_invert_q = do_invert
+                if do_corrupt and ((c.plse_crc_ctrl >> 7) & 1) == 0:
+                    c.plse_crc_val = (c.plse_crc_val ^ 1) & self._crc_mask(c.plse_crc_ctrl & 0x7)
             elif dst == 0b001:  # X
                 c.x = val & 0xFFFF
             elif dst == 0b010:  # Y
@@ -1640,6 +1671,7 @@ class CleanEmulatorModel:
 
             if dst == 0b000:  # PINS
                 self._write_pin_range(c, c.out_base, c.out_count, val, is_oe=False)
+                c.raw_invert_q = False
             elif dst == 0b001:  # X
                 c.x = val
             elif dst == 0b010:  # Y
@@ -1663,6 +1695,7 @@ class CleanEmulatorModel:
             imm5 = opnd & 0x1F
             if dst == 0b000:  # PINS
                 self._write_pin_range(c, c.set_base, c.set_count, imm5, is_oe=False)
+                c.raw_invert_q = False
             elif dst == 0b001:  # X
                 c.x = imm5
             elif dst == 0b010:  # Y
@@ -1673,6 +1706,8 @@ class CleanEmulatorModel:
                 res["od_lsb_wr"] = imm5
             elif dst == 0b111:  # PLSE_INLINE
                 c.plse_cfg = (c.plse_cfg & ~0x1F) | imm5
+                if imm5 & 0x04:
+                    c.raw_invert_q = False
 
         elif op == OP_IRQ:
             wait = (opnd >> 11) & 1
@@ -1788,19 +1823,16 @@ class CleanEmulatorModel:
 
         elif op == OP_INJ_CTRL:
             cmd = (opnd >> 9) & 0x7
-            arg9 = opnd & 0x1FF
             if cmd == 0b000:
                 c.fault_armed = False
-                c.fault_cfg &= ~0x0080
+                c.tx_bit_idx = 0
+                c.fault_flip_pending = False
+                c.fault_skip_pending = False
             elif cmd == 0b001:
                 c.fault_armed = True
-                c.fault_cfg |= 0x0080
-            elif cmd == 0b010:
-                c.fault_cfg = (c.fault_cfg & ~0x000F) | (arg9 & 0xF)
+                c.tx_bit_idx = 0
             elif cmd == 0b011:
                 c.fault_flip_pending = True
-                c.fault_armed = True
-                c.fault_cfg = (c.fault_cfg & ~0x00E0) | 0x00A0
 
         elif op == OP_TRACE_TRIG:
             pass  # Sprint S2 stubbed pe_trace

@@ -369,6 +369,12 @@ class PlseModel:
     pat_match: int = 0
     fault_cfg: int = 0
 
+    fault_armed: bool = False
+    tx_bit_idx: int = 0
+    fault_flip_pending: bool = False
+    skip_stuff_pending: bool = False
+    raw_invert_q: bool = False
+
     tx_fsm_state: int = 0
     cur_sym_h2: int = 0
     stuff_cnt: int = 0
@@ -439,6 +445,11 @@ class PlseModel:
         self.rx_expect_stuff = False
         self.rx_expect_val = 0
         self.rx_stuff_err = False
+        self.fault_armed = bool((self.fault_cfg >> 7) & 1)
+        self.tx_bit_idx = 0
+        self.fault_flip_pending = False
+        self.skip_stuff_pending = False
+        self.raw_invert_q = False
         self.filt_hist = [[0] * 5 for _ in range(24)]
         self.filt_out = [0] * 24
 
@@ -549,12 +560,51 @@ class PlseModel:
         self.pat_en = bool((val >> 3) & 1)
         self.rx_pin_sel = (val >> 4) & 0xF
 
+    def set_fault_cfg(self, val: int) -> None:
+        self.fault_cfg = val & 0xFFE0
+        self.fault_armed = bool((self.fault_cfg >> 7) & 1)
+        self.tx_bit_idx = 0
+        self.fault_flip_pending = False
+        self.skip_stuff_pending = False
+        self.raw_invert_q = False
+
+    def apply_inj_ctrl(self, cmd: int) -> None:
+        if cmd == 0b000:
+            self.fault_armed = False
+            self.tx_bit_idx = 0
+            self.fault_flip_pending = False
+            self.skip_stuff_pending = False
+        elif cmd == 0b001:
+            self.fault_armed = True
+            self.tx_bit_idx = 0
+        elif cmd == 0b011:
+            self.fault_flip_pending = True
+
+    def eval_tx_fault(self, act_fault: bool) -> Tuple[bool, bool, bool]:
+        fault_mode = (self.fault_cfg >> 5) & 0x3
+        fault_bit_idx = (self.fault_cfg >> 8) & 0xFF
+        idx_hit = self.fault_armed and (self.tx_bit_idx == fault_bit_idx)
+        mode_trig = (fault_mode != 0) and (idx_hit or act_fault)
+        do_invert = self.fault_flip_pending or (mode_trig and fault_mode == 1)
+        do_corrupt = mode_trig and fault_mode == 3
+        skip_arm_now = mode_trig and fault_mode == 2
+        if idx_hit:
+            self.fault_armed = False
+        if self.fault_flip_pending:
+            self.fault_flip_pending = False
+        if skip_arm_now:
+            self.skip_stuff_pending = True
+        self.tx_bit_idx = 255 if self.tx_bit_idx == 255 else (self.tx_bit_idx + 1)
+        return do_invert, do_corrupt, skip_arm_now
+
     def compute_pat_status(self, filt_in: int) -> bool:
-        if (self.pat_match & 0xFF) != 0:
-            mask = self.pat_match & 0xFF
-            val = (self.pat_match >> 8) & 0xFF
-            return ((filt_in & 0xFF) & mask) == (val & mask)
-        return self.pat_en and (((filt_in >> 2) & 1) == 0) and (((filt_in >> 3) & 1) == 0)
+        if not self.pat_en:
+            return False
+        mask = self.pat_match & 0xFF
+        if mask == 0:
+            return False
+        val = (self.pat_match >> 8) & 0xFF
+        return ((filt_in & 0xFF) & mask) == (val & mask)
 
     def _decode_tx_sym(self, sym: int) -> Tuple[int, int, int]:
         if sym == 0:
@@ -643,7 +693,15 @@ class PlseModel:
             self.tx_p = p_val & 1
             self.tx_n = (n_val & 1) if n_val is not None else ((p_val ^ 1) if self.diff_out else 0)
 
-    def accept_tx_bit(self, raw_bit: int, is_stuffed: bool = False) -> None:
+    def accept_tx_bit(
+        self,
+        raw_bit: int,
+        is_stuffed: bool = False,
+        *,
+        do_invert: bool = False,
+        do_corrupt: bool = False,
+        skip_arm_now: bool = False,
+    ) -> None:
         b = raw_bit & 1
         self.force_raw = False
         self.active_tx = True
@@ -651,26 +709,36 @@ class PlseModel:
 
         if not is_stuffed and self.crc_dir == 0:
             self.step_crc(b)
+            if do_corrupt:
+                self.crc_reg = (self.crc_reg ^ 1) & self._crc_mask()
+
+        fsm_bit = b if is_stuffed else (b ^ (1 if do_invert else 0))
 
         if self.tx_fsm_en:
-            entry = self.tx_fsm_lut[((self.tx_fsm_state & 0x3) << 1) | b] & 0x3F
+            entry = self.tx_fsm_lut[((self.tx_fsm_state & 0x3) << 1) | fsm_bit] & 0x3F
             self.tx_fsm_state = entry & 0x3
             h1_sym = (entry >> 2) & 0x3
             self.cur_sym_h2 = (entry >> 4) & 0x3
         else:
-            h1_sym = 1 if b else 0
+            h1_sym = 1 if fsm_bit else 0
             self.cur_sym_h2 = h1_sym
 
         self.tx_p, self.tx_n, self.tx_oe = self._decode_tx_sym(h1_sym)
 
         if not is_stuffed and self.stuff_n > 0:
+            skip_eff = self.skip_stuff_pending or skip_arm_now
             if self.stuff_pol == 0:
                 if b == 1:
                     self.stuff_cnt += 1
                     if self.stuff_cnt >= self.stuff_n:
-                        self.stuffed_pending = True
-                        self.stuffed_bit_val = 0
-                        self.stuff_cnt = 0
+                        if skip_eff:
+                            self.stuffed_pending = False
+                            self.stuff_cnt = 0
+                            self.skip_stuff_pending = False
+                        else:
+                            self.stuffed_pending = True
+                            self.stuffed_bit_val = 0
+                            self.stuff_cnt = 0
                 else:
                     self.stuff_cnt = 0
             else:
@@ -680,10 +748,15 @@ class PlseModel:
                 else:
                     self.stuff_cnt += 1
                     if self.stuff_cnt >= self.stuff_n:
-                        self.stuffed_pending = True
-                        self.stuffed_bit_val = b ^ 1
-                        self.last_bit = b ^ 1
-                        self.stuff_cnt = 1
+                        if skip_eff:
+                            self.stuffed_pending = False
+                            self.stuff_cnt = 0
+                            self.skip_stuff_pending = False
+                        else:
+                            self.stuffed_pending = True
+                            self.stuffed_bit_val = b ^ 1
+                            self.last_bit = b ^ 1
+                            self.stuff_cnt = 1
 
     def begin_sys_cycle(self, core_en: bool, rx_wire_filt: int) -> None:
         """Advance sub-bit TX/RX phase counters and launch/retire stuffed bits for this clock."""
@@ -1491,6 +1564,7 @@ class CoreModel:
             push_th = self._eff_push_thresh()
             active_instr = (self.exec_instr & 0xFFFFFF) if self.exec_pending else (self.fetch.ir_q & 0xFFFFFF)
             act_brkpt = (not self.exec_pending) and self.fetch.ir_brkpt
+            act_fault = (not self.exec_pending) and self.fetch.ir_fault_arm
             act_parity = (not self.exec_pending) and self.fetch.ir_parity_err
 
             side = (active_instr >> 21) & 0x7
@@ -1654,10 +1728,22 @@ class CoreModel:
 
                         if dst == 0:  # PINS
                             self._write_pin_range(self.out_base, self.out_count, val)
+                            do_inv, do_corrupt, skip_arm_now = self.plse.eval_tx_fault(act_fault)
                             if self.plse.is_shaping_active():
-                                self.plse.accept_tx_bit(val & 1, is_stuffed=False)
-                            elif self.plse.crc_en and self.plse.crc_dir == 0:
-                                self.plse.step_crc(val & 1)
+                                self.plse.raw_invert_q = False
+                                self.plse.accept_tx_bit(
+                                    val & 1,
+                                    is_stuffed=False,
+                                    do_invert=do_inv,
+                                    do_corrupt=do_corrupt,
+                                    skip_arm_now=skip_arm_now,
+                                )
+                            else:
+                                self.plse.raw_invert_q = do_inv
+                                if self.plse.crc_en and self.plse.crc_dir == 0:
+                                    self.plse.step_crc(val & 1)
+                                if do_corrupt and self.plse.crc_dir == 0:
+                                    self.plse.crc_reg = (self.plse.crc_reg ^ 1) & self.plse._crc_mask()
                         elif dst == 1:
                             self.x = val
                         elif dst == 2:
@@ -1757,6 +1843,7 @@ class CoreModel:
                     if not (dst == 2 and mop == 0 and src == 2):
                         if dst == 0:
                             self._write_pin_range(self.out_base, self.out_count, sv)
+                            self.plse.raw_invert_q = False
                             if self.plse.is_shaping_active():
                                 n_bit = (sv >> 1) & 1 if self.out_count > 1 else None
                                 self.plse.force_direct_pins(sv & 1, n_bit)
@@ -1782,6 +1869,7 @@ class CoreModel:
                     data = opnd & 0x1F
                     if dst == 0:
                         self._write_pin_range(self.set_base, self.set_count, data)
+                        self.plse.raw_invert_q = False
                         if self.plse.is_shaping_active():
                             n_bit = (data >> 1) & 1 if self.set_count > 1 else None
                             self.plse.force_direct_pins(data & 1, n_bit)
@@ -1800,6 +1888,7 @@ class CoreModel:
                         self.plse.crc_en = bool((data >> 1) & 1)
                         self.plse.rx_crc_inv = bool((data >> 4) & 1)
                         if data & 0x4:
+                            self.plse.raw_invert_q = False
                             self.plse.force_direct_pins(0, 0)
                         if data & 0x8:
                             inline_rx_rst = True
@@ -1898,6 +1987,10 @@ class CoreModel:
                         else:
                             self.prev_wait_val = pv
                             self.stalled = True
+
+                elif op == 0b1011:  # INJ_CTRL
+                    cmd = (opnd >> 9) & 0x7
+                    self.plse.apply_inj_ctrl(cmd)
 
                 # Delay, breakpoint, and fetch-retirement update
                 if self.stalled:
@@ -2005,6 +2098,10 @@ class CoreModel:
                         oe_val |= 1 << (p + 1)
                     else:
                         oe_val &= ~(1 << (p + 1))
+        elif self.plse.raw_invert_q:
+            p = self.out_base
+            if 0 <= p < 24:
+                out_val ^= 1 << p
 
         return out_mask, out_val, oe_val
 
@@ -2307,7 +2404,7 @@ class ProtocolEmulatorGolden:
                 c.plse.write_fsm_port(self.core_mem_addr[idx] & 0x1F, v16)
                 self.core_mem_addr[idx] = (self.core_mem_addr[idx] + 1) & 0x1FF
             elif off == 0x10:
-                c.plse.fault_cfg = v16
+                c.plse.set_fault_cfg(v16)
             elif off == 0x11:
                 c.push_tx(v16)
 
