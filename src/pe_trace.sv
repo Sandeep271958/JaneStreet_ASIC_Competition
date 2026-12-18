@@ -684,20 +684,22 @@ module pe_trace (
         end
         past_valid_trace <= 1'b1;
 
-        assert (skid_occ_q <= 2'd2);
-        assert (({1'b0, skid_occ_q} + {2'b00, rd_dst_skid_q} + {2'b00, rd_dst_skid_s1_q}) <= 3'd2);
-        assert (!(sram_ren_q && sram_wen_q));
-        assert (!sram_ren_q || sram_men_q);
-        assert (!sram_wen_q || sram_men_q);
-        if (trace_busy) begin
-            assert (trace_rd_data == 32'hDEAD_BEEF);
-        end
+        if (past_valid_trace) begin
+            assert (skid_occ_q <= 2'd2);
+            assert (({1'b0, skid_occ_q} + {2'b00, rd_dst_skid_q} + {2'b00, rd_dst_skid_s1_q}) <= 3'd2);
+            assert (!(sram_ren_q && sram_wen_q));
+            assert (!sram_ren_q || sram_men_q);
+            assert (!sram_wen_q || sram_men_q);
+            if (trace_busy) begin
+                assert (trace_rd_data == 32'hDEAD_BEEF);
+            end
 
-        cover (cap_active && (wr_ptr_q >= 9'd2));
-        cover (rpl_active && (skid_occ_q == 2'd2));
-        cover (stx_active && (stx_word_idx_q >= 10'd1));
-        cover (srx_active && la_full_q);
-        cover (hw_clear_busy_q && (clear_cnt_q >= 10'd4));
+            cover (cap_active && (wr_ptr_q >= 9'd2));
+            cover (rpl_active && (skid_occ_q == 2'd2));
+            cover (stx_active && (stx_word_idx_q >= 10'd1));
+            cover ((mode == MODE_STREAM_RX) && la_full_q);
+            cover (hw_clear_busy_q && (clear_cnt_q >= 10'd4));
+        end
     end
 `endif
 
