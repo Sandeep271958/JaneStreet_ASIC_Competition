@@ -14,7 +14,8 @@ PROJECT_SOURCES := \
 	pe_core.sv \
 	pe_plse.sv \
 	pe_crossbar.sv \
-	pe_host_spi.sv
+	pe_host_spi.sv \
+	pe_trace.sv
 
 SRAM_SIM_SOURCES := \
 	$(PWD)/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
@@ -53,7 +54,7 @@ else
 endif
 
 TOPLEVEL = tt_um_sandeep271958_uplse
-MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols,test_t31_fsm_lut,test_t33_cdr_destuff_crc32,test_t34a_generic_faults
+MODULE ?= test_core,test_plse,test_uart,test_spi,test_i2c,test_usb,test_protocols,test_t31_fsm_lut,test_t33_cdr_destuff_crc32,test_t34a_generic_faults,test_t34b_wire_mem
 COCOTB_TEST_MODULES ?= $(MODULE)
 
 ifeq ($(WAVES),1)

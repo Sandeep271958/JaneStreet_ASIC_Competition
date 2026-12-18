@@ -52,12 +52,17 @@ module pe_core #(
     input  wire [7:0]  cfg_pin_width,   // [3:0]=out_count, [7:4]=set_count
     input  wire        cfg_chain_out_en,// SYS_CTRL.chain_01 (Core0) / SYS_CTRL.chain_10 (Core1)
 
-    // Host & Chain-In FIFO access (every FIFO stays strictly single-writer / single-reader)
+    // Host, Chain-In & Trace-Stream FIFO access (every FIFO stays strictly single-writer / single-reader)
     input  wire        host_tx_push,
     input  wire [15:0] host_tx_data,
     input  wire        chain_rx_push,
     input  wire [15:0] chain_rx_data,
+    input  wire        stream_tx_push,
+    input  wire [15:0] stream_tx_data,
+    output wire        stream_tx_ack,
     input  wire        host_rx_pop,
+    input  wire        stream_rx_pop,
+    output wire        stream_rx_ack,
     output wire [15:0] host_rx_data,
     output wire        tx_fifo_full,
     output wire        tx_fifo_empty,
@@ -302,10 +307,15 @@ module pe_core #(
     wire         rx_almost_full_unused;
     wire  [2:0]  rx_count_unused;
 
-    wire tx_wr_en   = host_tx_push_eff || chain_rx_eff;
-    wire [15:0] tx_wr_data = chain_rx_eff ? chain_rx_data : host_tx_data;
-    wire tx_pop     = ena && raw_tx_pop;
-    wire rx_push    = ena && raw_rx_push;
+    wire tx_wr_en        = host_tx_push_eff || chain_rx_eff || stream_tx_ack;
+    wire [15:0] tx_wr_data = chain_rx_eff ? chain_rx_data :
+                             (host_tx_push_eff ? host_tx_data : stream_tx_data);
+    wire tx_pop          = ena && raw_tx_pop;
+    wire rx_push         = ena && raw_rx_push;
+
+    assign stream_tx_ack = ena && stream_tx_push && !tx_fifo_full && !host_tx_push_eff && !chain_rx_eff;
+    assign stream_rx_ack = ena && stream_rx_pop && !rx_fifo_empty && !host_rx_pop_eff;
+    wire rx_rd_en        = host_rx_pop_eff || stream_rx_ack;
 
     pe_fifo #(.WIDTH(16), .DEPTH(4)) u_tx_fifo (
         .clk         (clk),
@@ -327,7 +337,7 @@ module pe_core #(
         .sw_rst      (sw_rst_eff),
         .wr_en       (rx_push),
         .wr_data     (rx_wdata),
-        .rd_en       (host_rx_pop_eff),
+        .rd_en       (rx_rd_en),
         .rd_data     (host_rx_data),
         .full        (rx_fifo_full),
         .empty       (rx_fifo_empty),
@@ -600,7 +610,7 @@ module pe_core #(
         alu_b          = 16'd0;
         alu_res        = 16'd0;
 
-        if (raw_core_clk_en) begin
+        if (!sw_rst_eff && raw_core_clk_en) begin
             if (plse_hold) begin
                 next_stalled = 1'b1;
             end else if (delay_cnt != 5'd0) begin
@@ -1069,7 +1079,7 @@ module pe_core #(
                 brkpt_hit_out      <= 1'b0;
             end
 
-            if (raw_core_clk_en) begin
+            if (!sw_rst_eff && raw_core_clk_en) begin
                 delay_cnt           <= next_delay;
                 reg_x               <= next_x;
                 reg_y               <= next_y;

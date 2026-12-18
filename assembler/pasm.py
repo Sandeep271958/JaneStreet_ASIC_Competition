@@ -186,11 +186,17 @@ INJ_CMDS = {
 }
 
 TRACE_TRIG_CMDS = {
+    "EMIT_MARKER": 0,
+    "MARKER": 0,
+    "MARK": 0,
     "START": 0,
-    "STOP": 1,
-    "MARK": 2,
-    "CLR": 3,
-    "CLEAR": 3,
+    "ARM_LA": 1,
+    "ARM": 1,
+    "TRIGGER_NOW": 2,
+    "TRIG": 2,
+    "NOW": 2,
+    "STOP_LA": 3,
+    "STOP": 3,
 }
 
 _BIN_OPS = {
@@ -772,7 +778,11 @@ def _encode_instruction(
     elif mnemonic == "TRACE_TRIG":
         tokens = _split_tokens(rest)
         if len(tokens) != 1:
-            raise AssemblyError("TRACE_TRIG syntax: TRACE_TRIG <START|STOP|MARK|CLR|0..3>", line_no, filename)
+            raise AssemblyError(
+                "TRACE_TRIG syntax: TRACE_TRIG <EMIT_MARKER|ARM_LA|TRIGGER_NOW|STOP_LA|0..3>",
+                line_no,
+                filename,
+            )
         cmd_tok = tokens[0].upper()
         cmd = (
             TRACE_TRIG_CMDS[cmd_tok]

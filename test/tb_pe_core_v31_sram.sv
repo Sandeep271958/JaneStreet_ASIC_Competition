@@ -112,6 +112,7 @@ module tb_pe_core_v31_sram (
     wire [23:0] next_pin_out_mask_unused, next_pin_out_val_unused;
     wire [23:0] next_pin_oe_mask_unused, next_pin_oe_val_unused;
     wire        plse_rx_sample_en_unused, plse_rx_push_blk_unused;
+    wire        stream_tx_ack_unused, stream_rx_ack_unused;
 
     pe_core #(
         .DEFAULT_OUT_BASE (5'd10),
@@ -145,7 +146,12 @@ module tb_pe_core_v31_sram (
         .host_tx_data           (host_tx_data),
         .chain_rx_push          (chain_rx_push),
         .chain_rx_data          (chain_rx_data),
+        .stream_tx_push         (1'b0),
+        .stream_tx_data         (16'd0),
+        .stream_tx_ack          (stream_tx_ack_unused),
         .host_rx_pop            (host_rx_pop),
+        .stream_rx_pop          (1'b0),
+        .stream_rx_ack          (stream_rx_ack_unused),
         .host_rx_data           (host_rx_data),
         .tx_fifo_full           (tx_fifo_full),
         .tx_fifo_empty          (tx_fifo_empty),

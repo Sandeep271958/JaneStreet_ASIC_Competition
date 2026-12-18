@@ -75,12 +75,14 @@ class RegAddr(IntEnum):
     IRQ_FLAGS = 0x02
     XBAR_CTRL = 0x03
     XBAR_OD_MASK = 0x04
+    WIRE_MEM_CFG = 0x05
     XBAR_PIN_MAP = 0x05
     TRACE_CTRL = 0x06
     TRACE_STATUS = 0x07
     TRACE_TRIG_MASK = 0x08
     TRACE_TRIG_VAL = 0x09
     TRACE_RD_ADDR = 0x0A
+    TRACE_DATA = 0x0B
     TRACE_RD_DATA = 0x0B
     C0_DBG_STATUS = 0x0C
     C1_DBG_STATUS = 0x0D
@@ -126,18 +128,20 @@ class RegAddr(IntEnum):
     CORE1_FAULT_CFG = 0x38
     CORE1_TX_FIFO = 0x39
     CORE1_RX_FIFO = 0x3A
+    STREAM_LEN = 0x23
     C0_PLSE_BIT_CLKS = 0x3E
     C1_PLSE_BIT_CLKS = 0x3F
 
 
 REG_WIDTH_BYTES: Dict[int, int] = {
     RegAddr.SYS_STATUS: 2,
-    RegAddr.XBAR_PIN_MAP: 2,
+    RegAddr.WIRE_MEM_CFG: 2,
     RegAddr.TRACE_STATUS: 2,
     RegAddr.TRACE_TRIG_MASK: 2,
     RegAddr.TRACE_TRIG_VAL: 2,
     RegAddr.TRACE_RD_ADDR: 2,
-    RegAddr.TRACE_RD_DATA: 4,
+    RegAddr.TRACE_DATA: 4,
+    RegAddr.STREAM_LEN: 2,
     RegAddr.C0_DBG_STATUS: 2,
     RegAddr.C1_DBG_STATUS: 2,
     RegAddr.CORE0_MEM_ADDR: 2,
@@ -1191,6 +1195,9 @@ class CoreEdgeActions:
     chain_wdata: int = 0
     xbar_od_lsb_wr: bool = False
     xbar_od_lsb_val: int = 0
+    trace_trig_valid: bool = False
+    trace_trig_cmd: int = 0
+    trace_mark_pulse: bool = False
 
 
 @dataclass
@@ -1992,6 +1999,10 @@ class CoreModel:
                     cmd = (opnd >> 9) & 0x7
                     self.plse.apply_inj_ctrl(cmd)
 
+                elif op == 0b1100:  # TRACE_TRIG
+                    actions.trace_trig_valid = True
+                    actions.trace_trig_cmd = (opnd >> 10) & 0x3
+
                 # Delay, breakpoint, and fetch-retirement update
                 if self.stalled:
                     self.delay_cnt = 0
@@ -1999,6 +2010,8 @@ class CoreModel:
                     self.delay_cnt = delay
                     if act_brkpt:
                         next_brkpt_step_armed = False
+                    if (not was_exec_pending) and self.fetch.ir_trace_mark:
+                        actions.trace_mark_pulse = True
                     if (not branch_taken) and (not was_exec_pending):
                         retire_seq = True
 
@@ -2125,20 +2138,20 @@ class ProtocolEmulatorGolden:
         self.xbar_ctrl = 0
         self.xbar_od_mask = 0
 
-        # S2 Trace LA read stub (512 x 32)
+        # Tri-Modal 2 KB Wire Memory Controller (`pe_trace` + 512 x 32 SRAM)
+        self.wire_mem_cfg = 0
+        self.stream_len = 0
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
         self.trace_rd_addr = 0
         self.trace_sram: List[int] = [0] * 512
-        self._trace_sram_addr_q = 0
-        self._trace_sram_men_q = False
-        self._trace_sram_ren_q = False
-        self._trace_sram_rd_s1_q = False
-        self._trace_sram_dout_q = 0
-        self._trace_rd_buf_q = 0
-        self._trace_rd_pop_q = False
+        self._trace_hw_clear_go_pulse = False
+        self._trace_ctrl_wr_pulse = False
+        self._trace_clr_pulse = False
         self._trace_rd_addr_wr_pulse = False
+        self._trace_rd_pop_q = False
+        self._trace_reset_state(clear_sram=False)
 
         # Core RAM pointers
         self.core_mem_addr = [0, 0]
@@ -2180,18 +2193,18 @@ class ProtocolEmulatorGolden:
         self.timestamp = 0
         self.xbar_ctrl = 0
         self.xbar_od_mask = 0
+        self.wire_mem_cfg = 0
+        self.stream_len = 0
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
         self.trace_rd_addr = 0
-        self._trace_sram_addr_q = 0
-        self._trace_sram_men_q = False
-        self._trace_sram_ren_q = False
-        self._trace_sram_rd_s1_q = False
-        self._trace_sram_dout_q = 0
-        self._trace_rd_buf_q = 0
-        self._trace_rd_pop_q = False
+        self._trace_hw_clear_go_pulse = False
+        self._trace_ctrl_wr_pulse = False
+        self._trace_clr_pulse = False
         self._trace_rd_addr_wr_pulse = False
+        self._trace_rd_pop_q = False
+        self._trace_reset_state(clear_sram=False)
         self.core_mem_addr = [0, 0]
         self.uo_out = 0
         self.uio_out = 0
@@ -2273,10 +2286,519 @@ class ProtocolEmulatorGolden:
                 )
             )
 
+    def _trace_reset_state(self, clear_sram: bool = False) -> None:
+        if clear_sram:
+            self.trace_sram = [0] * 512
+        self._trace_wr_ptr_q = 0
+        self._trace_full_q = False
+        self._trace_wrapped_q = False
+        self._trace_armed_q = False
+        self._trace_triggered_q = False
+        self._trace_hw_clear_busy_q = False
+        self._trace_clear_cnt_q = 0
+        self._trace_prev_mode_q = 0
+        self._trace_host_prefetch_pending_q = False
+        self._trace_rd_dst_host_q = False
+        self._trace_rd_dst_host_s1_q = False
+        self._trace_rd_buf_q = 0
+        self._trace_sram_addr_q = 0
+        self._trace_sram_men_q = False
+        self._trace_sram_ren_q = False
+        self._trace_sram_wen_q = False
+        self._trace_sram_din_q = 0
+        self._trace_sram_dout_q = 0
+        self._trace_prev_bus_q = 0
+        self._trace_delta_cnt_q = 0
+        self._trace_seen_baseline_q = False
+        self._trace_post_rem_q = 0
+        self._trace_skid_buf_q = [0, 0]
+        self._trace_skid_occ_q = 0
+        self._trace_pref_addr_q = 0
+        self._trace_pref_done_q = False
+        self._trace_rd_dst_skid_q = False
+        self._trace_rd_dst_skid_s1_q = False
+        self._trace_rpl_drv_en_q = False
+        self._trace_rpl_oe_q = 0
+        self._trace_rpl_val_q = 0
+        self._trace_rpl_active_q = False
+        self._trace_rpl_hold_cnt_q = 0
+        self._trace_rpl_idx_q = 0
+        self._trace_rpl_last_done_q = False
+        self._trace_stx_word_q = 0
+        self._trace_stx_valid_q = False
+        self._trace_stx_hi_half_q = False
+        self._trace_stx_word_idx_q = 0
+        self._trace_srx_hi_half_q = False
+        self._trace_srx_lo_q = 0
+        self._trace_srx_word_idx_q = 0
+
+    def _step_pe_trace(
+        self,
+        *,
+        comb: dict,
+        pre_trace_bus: int,
+        pre_trace_busy: bool,
+        act0: CoreEdgeActions,
+        act1: CoreEdgeActions,
+        stream_tx_ack: bool,
+        stream_rx_ack: bool,
+        srx_rdata: int,
+    ) -> None:
+        """Advance Tri-Modal `pe_trace` + `u_sram_trace` 1 clock cycle (1:1 with `src/pe_trace.sv`)."""
+        # 1. Pre-edge `sram_dout` vs post-edge SRAM array update (`posedge clk` updates `sram_dout` AFTER reads!)
+        pre_sram_dout = self._trace_sram_dout_q
+        if self._trace_sram_men_q:
+            addr_idx = self._trace_sram_addr_q & 0x1FF
+            if self._trace_sram_wen_q:
+                self.trace_sram[addr_idx] = self._trace_sram_din_q & 0xFFFF_FFFF
+            if self._trace_sram_ren_q:
+                next_sram_dout = self.trace_sram[addr_idx] & 0xFFFF_FFFF
+            else:
+                next_sram_dout = pre_sram_dout
+        else:
+            next_sram_dout = pre_sram_dout
+        self._trace_sram_dout_q = next_sram_dout
+
+        # Snapshot pre-edge FF state to preserve exact Verilog non-blocking (<=) semantics
+        pre_wr_ptr = self._trace_wr_ptr_q
+        pre_full = self._trace_full_q
+        pre_armed = self._trace_armed_q
+        pre_triggered = self._trace_triggered_q
+        pre_hw_clr_busy = self._trace_hw_clear_busy_q
+        pre_clear_cnt = self._trace_clear_cnt_q
+        pre_prev_mode = self._trace_prev_mode_q
+
+        pre_host_prefetch_pending = self._trace_host_prefetch_pending_q
+        pre_rd_dst_host = self._trace_rd_dst_host_q
+        pre_rd_dst_host_s1 = self._trace_rd_dst_host_s1_q
+
+        pre_prev_bus = self._trace_prev_bus_q
+        pre_delta_cnt = self._trace_delta_cnt_q
+        pre_seen_baseline = self._trace_seen_baseline_q
+        pre_post_rem = self._trace_post_rem_q
+
+        pre_skid_buf0 = self._trace_skid_buf_q[0]
+        pre_skid_buf1 = self._trace_skid_buf_q[1]
+        pre_skid_occ = self._trace_skid_occ_q
+        pre_pref_addr = self._trace_pref_addr_q
+        pre_pref_done = self._trace_pref_done_q
+        pre_rd_dst_skid = self._trace_rd_dst_skid_q
+        pre_rd_dst_skid_s1 = self._trace_rd_dst_skid_s1_q
+
+        pre_rpl_active = self._trace_rpl_active_q
+        pre_rpl_hold_cnt = self._trace_rpl_hold_cnt_q
+        pre_rpl_idx = self._trace_rpl_idx_q
+        pre_rpl_last_done = self._trace_rpl_last_done_q
+
+        pre_stx_word = self._trace_stx_word_q
+        pre_stx_valid = self._trace_stx_valid_q
+        pre_stx_hi_half = self._trace_stx_hi_half_q
+        pre_stx_word_idx = self._trace_stx_word_idx_q
+
+        pre_srx_hi_half = self._trace_srx_hi_half_q
+        pre_srx_lo = self._trace_srx_lo_q
+        pre_srx_word_idx = self._trace_srx_word_idx_q
+
+        pre_rd_pop_q = self._trace_rd_pop_q
+
+        # 2. Pre-edge combinational evaluation (`src/pe_trace.sv` lines 97-258)
+        mode = self.wire_mem_cfg & 0x3
+        replay_loop = bool(self.wire_mem_cfg & 0x8)
+        replay_fuzz_en = bool(self.wire_mem_cfg & 0x10)
+        post_trig_cnt = (self.wire_mem_cfg >> 8) & 0xFF
+
+        la_en = bool(self.trace_ctrl & 0x1)
+        la_wrap_en = bool(self.trace_ctrl & 0x8)
+        trig_mode = (self.trace_ctrl >> 4) & 0x3
+
+        raw_sl = self.stream_len & 0x3FF
+        eff_len = 512 if (raw_sl == 0 or raw_sl >= 512) else raw_sl
+        odd_last = bool(self.stream_len & 0x400)
+
+        mode_stable = mode == pre_prev_mode
+        base_active = (
+            la_en
+            and (not pre_full)
+            and (not pre_hw_clr_busy)
+            and (not self._trace_clr_pulse)
+            and mode_stable
+        )
+        cap_active = base_active and (mode == 0)
+        rpl_active = base_active and (mode == 1)
+        stx_active = base_active and (mode == 2)
+        srx_active = base_active and (mode == 3)
+
+        c0_mark_evt = cap_active and (act0.trace_mark_pulse or (act0.trace_trig_valid and act0.trace_trig_cmd == 0))
+        c1_mark_evt = cap_active and (act1.trace_mark_pulse or (act1.trace_trig_valid and act1.trace_trig_cmd == 0))
+        marker_any = c0_mark_evt or c1_mark_evt
+
+        c0_arm_evt = cap_active and act0.trace_trig_valid and (act0.trace_trig_cmd == 1)
+        c1_arm_evt = cap_active and act1.trace_trig_valid and (act1.trace_trig_cmd == 1)
+        c0_trig_evt = cap_active and act0.trace_trig_valid and (act0.trace_trig_cmd == 2)
+        c1_trig_evt = cap_active and act1.trace_trig_valid and (act1.trace_trig_cmd == 2)
+        c0_stop_evt = cap_active and act0.trace_trig_valid and (act0.trace_trig_cmd == 3)
+        c1_stop_evt = cap_active and act1.trace_trig_valid and (act1.trace_trig_cmd == 3)
+
+        stop_cmd = c0_stop_evt or (c1_stop_evt and not act0.trace_trig_valid)
+        arm_cmd = c0_arm_evt or (c1_arm_evt and not act0.trace_trig_valid)
+        force_trig = c0_trig_evt or (c1_trig_evt and not act0.trace_trig_valid)
+
+        pat_match = (self.trace_trig_mask != 0) and (
+            (pre_trace_bus & self.trace_trig_mask) == (self.trace_trig_val & self.trace_trig_mask)
+        )
+        if trig_mode == 0:
+            trig_src_match = (not la_wrap_en) or (pre_armed and pat_match) or marker_any or force_trig
+        elif trig_mode == 1:
+            trig_src_match = (pre_armed and pat_match) or force_trig
+        elif trig_mode == 2:
+            trig_src_match = marker_any or force_trig
+        else:
+            trig_src_match = (pre_armed and pat_match) or marker_any or force_trig
+        trig_fires = cap_active and (not stop_cmd) and (not pre_triggered) and trig_src_match
+
+        stx_is_last_word = pre_stx_valid and ((pre_stx_word_idx + 1) == eff_len)
+        stx_last_half = pre_stx_hi_half or (stx_is_last_word and odd_last)
+        stx_need_load = stx_active and ((not pre_stx_valid) or (stream_tx_ack and stx_last_half and (not stx_is_last_word)))
+        stx_finishing = stx_active and pre_stx_valid and stream_tx_ack and stx_last_half and stx_is_last_word
+
+        rpl_need_next = rpl_active and ((not pre_rpl_active) or (pre_rpl_hold_cnt == 0 and (not pre_rpl_last_done)))
+        rpl_finishing = rpl_active and pre_rpl_active and (pre_rpl_hold_cnt == 0) and pre_rpl_last_done
+
+        eng_pref_active = rpl_active or stx_active
+        eng_want_consume = rpl_need_next if (mode == 1) else stx_need_load
+        stream_has_data = (pre_skid_occ != 0) or (pre_rd_dst_skid_s1 and eng_pref_active)
+        will_consume_stream = eng_want_consume and stream_has_data
+        consumed_word = (pre_skid_buf0 if pre_skid_occ != 0 else pre_sram_dout) & 0xFFFF_FFFF
+
+        skid_pop = will_consume_stream and (pre_skid_occ != 0)
+        skid_push = pre_rd_dst_skid_s1 and eng_pref_active and not (will_consume_stream and (pre_skid_occ == 0))
+        eng_finishing = rpl_finishing if (mode == 1) else stx_finishing
+        inflight_cnt = (
+            pre_skid_occ
+            + (1 if pre_rd_dst_skid else 0)
+            + (1 if pre_rd_dst_skid_s1 else 0)
+            - (1 if will_consume_stream else 0)
+        )
+        eng_can_launch = eng_pref_active and (not pre_pref_done) and (not eng_finishing) and (inflight_cnt < 2)
+
+        rpl_raw_delta = (consumed_word >> 16) & 0x3FFF
+        rpl_raw_oe = (consumed_word >> 8) & 0xFF
+        rpl_raw_val = consumed_word & 0xFF
+        prng_val = 0  # Temporary 0 until T3.4d pe_prng integration
+        rpl_fuzz_val = (
+            (rpl_raw_val ^ (1 << (prng_val & 7)))
+            if (replay_fuzz_en and ((prng_val >> 4) & 0xF) == 0xF)
+            else rpl_raw_val
+        )
+        rpl_fuzz_delta = rpl_raw_delta
+        if replay_fuzz_en:
+            p9_11 = (prng_val >> 9) & 0x7
+            if p9_11 == 0b100 and rpl_raw_delta > 0:
+                rpl_fuzz_delta = rpl_raw_delta - 1
+            elif p9_11 == 0b101 and rpl_raw_delta < 0x3FFF:
+                rpl_fuzz_delta = rpl_raw_delta + 1
+
+        # 3. Sequential updates (`src/pe_trace.sv` lines 319-676)
+        self._trace_prev_mode_q = mode
+        self._trace_rd_pop_q = comb["trace_rd_pop"]
+        self._trace_rd_dst_host_s1_q = pre_rd_dst_host
+        self._trace_rd_dst_skid_s1_q = pre_rd_dst_skid
+
+        self._trace_sram_men_q = False
+        self._trace_sram_ren_q = False
+        self._trace_sram_wen_q = False
+        self._trace_rd_dst_host_q = False
+        self._trace_rd_dst_skid_q = False
+
+        if pre_rd_dst_host_s1:
+            self._trace_rd_buf_q = pre_sram_dout & 0xFFFF_FFFF
+
+        if self._trace_ctrl_wr_pulse and bool(self.trace_ctrl & 0x2) and (not self._trace_clr_pulse) and (not pre_full) and (not pre_triggered):
+            self._trace_armed_q = True
+
+        if self._trace_clr_pulse:
+            self._trace_wr_ptr_q = 0
+            self._trace_full_q = False
+            self._trace_wrapped_q = False
+            self._trace_armed_q = False
+            self._trace_triggered_q = False
+            self._trace_delta_cnt_q = 0
+            self._trace_seen_baseline_q = False
+            self._trace_post_rem_q = 0
+            self._trace_skid_occ_q = 0
+            self._trace_pref_addr_q = 0
+            self._trace_pref_done_q = False
+            self._trace_rd_dst_skid_s1_q = False
+            self._trace_rpl_drv_en_q = False
+            self._trace_rpl_oe_q = 0
+            self._trace_rpl_val_q = 0
+            self._trace_rpl_active_q = False
+            self._trace_rpl_hold_cnt_q = 0
+            self._trace_rpl_idx_q = 0
+            self._trace_rpl_last_done_q = False
+            self._trace_stx_valid_q = False
+            self._trace_stx_hi_half_q = False
+            self._trace_stx_word_idx_q = 0
+            self._trace_srx_hi_half_q = False
+            self._trace_srx_word_idx_q = 0
+
+        # Priority tree: hw_clear_busy -> hw_clear_go -> active operation
+        if pre_hw_clr_busy:
+            if pre_clear_cnt < 512:
+                self._trace_sram_men_q = True
+                self._trace_sram_wen_q = True
+                self._trace_sram_addr_q = pre_clear_cnt & 0x1FF
+                self._trace_sram_din_q = 0
+                self._trace_clear_cnt_q = (pre_clear_cnt + 1) & 0x3FF
+            else:
+                self._trace_hw_clear_busy_q = False
+        elif self._trace_hw_clear_go_pulse and (not pre_trace_busy):
+            self._trace_hw_clear_busy_q = True
+            self._trace_clear_cnt_q = 0
+            self._trace_wr_ptr_q = 0
+            self._trace_full_q = False
+            self._trace_wrapped_q = False
+            self._trace_armed_q = False
+            self._trace_triggered_q = False
+            self._trace_rd_buf_q = 0
+            self._trace_host_prefetch_pending_q = False
+            self._trace_rd_dst_host_s1_q = False
+            self._trace_delta_cnt_q = 0
+            self._trace_seen_baseline_q = False
+            self._trace_post_rem_q = 0
+            self._trace_skid_occ_q = 0
+            self._trace_pref_addr_q = 0
+            self._trace_pref_done_q = False
+            self._trace_rd_dst_skid_s1_q = False
+            self._trace_rpl_drv_en_q = False
+            self._trace_rpl_active_q = False
+            self._trace_rpl_hold_cnt_q = 0
+            self._trace_rpl_idx_q = 0
+            self._trace_rpl_last_done_q = False
+            self._trace_stx_valid_q = False
+            self._trace_stx_hi_half_q = False
+            self._trace_stx_word_idx_q = 0
+            self._trace_srx_hi_half_q = False
+            self._trace_srx_word_idx_q = 0
+        else:
+            if not rpl_active:
+                self._trace_rpl_drv_en_q = False
+                self._trace_rpl_active_q = False
+                self._trace_rpl_hold_cnt_q = 0
+                self._trace_rpl_idx_q = 0
+                self._trace_rpl_last_done_q = False
+            if not stx_active:
+                self._trace_stx_valid_q = False
+                self._trace_stx_hi_half_q = False
+                self._trace_stx_word_idx_q = 0
+            if not eng_pref_active:
+                self._trace_skid_occ_q = 0
+                self._trace_pref_addr_q = 0
+                self._trace_pref_done_q = False
+                self._trace_rd_dst_skid_s1_q = False
+            if not srx_active:
+                self._trace_srx_hi_half_q = False
+                self._trace_srx_word_idx_q = 0
+            if not cap_active:
+                self._trace_seen_baseline_q = False
+                self._trace_delta_cnt_q = 0
+
+            # Host R/W when !trace_busy
+            if not pre_trace_busy:
+                if comb["trace_wr_en"]:
+                    self._trace_sram_men_q = True
+                    self._trace_sram_wen_q = True
+                    self._trace_sram_addr_q = comb["trace_wr_addr"] & 0x1FF
+                    self._trace_sram_din_q = comb["trace_wr_data"] & 0xFFFF_FFFF
+                    self._trace_host_prefetch_pending_q = True
+                elif self._trace_rd_addr_wr_pulse or pre_rd_pop_q or pre_host_prefetch_pending:
+                    self._trace_sram_men_q = True
+                    self._trace_sram_ren_q = True
+                    self._trace_sram_addr_q = self.trace_rd_addr & 0x1FF
+                    self._trace_rd_dst_host_q = True
+                    self._trace_host_prefetch_pending_q = False
+
+            # Mode 00: CAPTURE
+            if cap_active:
+                if stop_cmd:
+                    self._trace_full_q = True
+                    self._trace_armed_q = False
+                else:
+                    if arm_cmd and (not pre_triggered):
+                        self._trace_armed_q = True
+                    if pre_triggered or la_wrap_en or trig_fires:
+                        pin_chg = (not pre_seen_baseline) or (pre_trace_bus != pre_prev_bus)
+                        cap_event = trig_fires or marker_any or pin_chg or (pre_delta_cnt == 0x3FFF)
+                        if c0_mark_evt:
+                            cap_src = 0b01
+                        elif c1_mark_evt:
+                            cap_src = 0b10
+                        elif trig_fires or pin_chg:
+                            cap_src = 0b00
+                        else:
+                            cap_src = 0b11
+                        if cap_event:
+                            self._trace_sram_men_q = True
+                            self._trace_sram_wen_q = True
+                            self._trace_sram_addr_q = pre_wr_ptr & 0x1FF
+                            self._trace_sram_din_q = ((cap_src & 0x3) << 30) | ((pre_delta_cnt & 0x3FFF) << 16) | (pre_trace_bus & 0xFFFF)
+                            self._trace_wr_ptr_q = (pre_wr_ptr + 1) & 0x1FF
+                            if pre_wr_ptr == 511:
+                                self._trace_wrapped_q = True
+                            self._trace_prev_bus_q = pre_trace_bus & 0xFFFF
+                            self._trace_delta_cnt_q = 0
+                            self._trace_seen_baseline_q = True
+
+                            if trig_fires:
+                                self._trace_triggered_q = True
+                                self._trace_armed_q = False
+                                if la_wrap_en:
+                                    if post_trig_cnt == 0:
+                                        self._trace_full_q = True
+                                    else:
+                                        self._trace_post_rem_q = post_trig_cnt & 0xFF
+                                elif pre_wr_ptr == 511:
+                                    self._trace_full_q = True
+                            elif la_wrap_en and pre_triggered:
+                                self._trace_post_rem_q = (pre_post_rem - 1) & 0xFF
+                                if pre_post_rem == 1:
+                                    self._trace_full_q = True
+                            elif (not la_wrap_en) and (pre_wr_ptr == 511):
+                                self._trace_full_q = True
+                                self._trace_armed_q = False
+                        else:
+                            self._trace_delta_cnt_q = (pre_delta_cnt + 1) & 0x3FFF
+                    else:
+                        self._trace_prev_bus_q = pre_trace_bus & 0xFFFF
+                        self._trace_delta_cnt_q = 0
+
+            # Shared 2-Word Prefetch Skid Engine (REPLAY / STREAM_TX)
+            if eng_pref_active:
+                if skid_push and not skid_pop:
+                    self._trace_skid_buf_q[pre_skid_occ & 1] = pre_sram_dout & 0xFFFF_FFFF
+                    self._trace_skid_occ_q = (pre_skid_occ + 1) & 0x3
+                elif skid_pop and not skid_push:
+                    self._trace_skid_buf_q[0] = pre_skid_buf1
+                    self._trace_skid_occ_q = (pre_skid_occ - 1) & 0x3
+                elif skid_push and skid_pop:
+                    if pre_skid_occ == 1:
+                        self._trace_skid_buf_q[0] = pre_sram_dout & 0xFFFF_FFFF
+                    else:
+                        self._trace_skid_buf_q[0] = pre_skid_buf1
+                        self._trace_skid_buf_q[1] = pre_sram_dout & 0xFFFF_FFFF
+
+                if eng_can_launch:
+                    self._trace_sram_men_q = True
+                    self._trace_sram_ren_q = True
+                    self._trace_sram_addr_q = pre_pref_addr & 0x1FF
+                    self._trace_rd_dst_skid_q = True
+                    if (pre_pref_addr + 1) >= eff_len:
+                        if (mode == 1) and replay_loop:
+                            self._trace_pref_addr_q = 0
+                        else:
+                            self._trace_pref_done_q = True
+                    else:
+                        self._trace_pref_addr_q = (pre_pref_addr + 1) & 0x3FF
+
+            # Mode 01: REPLAY
+            if rpl_active:
+                if rpl_finishing:
+                    self._trace_full_q = True
+                    self._trace_rpl_drv_en_q = False
+                    self._trace_rpl_active_q = False
+                elif will_consume_stream:
+                    self._trace_rpl_drv_en_q = True
+                    self._trace_rpl_oe_q = rpl_raw_oe
+                    self._trace_rpl_val_q = rpl_fuzz_val
+                    self._trace_rpl_hold_cnt_q = rpl_fuzz_delta
+                    self._trace_rpl_active_q = True
+
+                    self._trace_wr_ptr_q = (pre_wr_ptr + 1) & 0x1FF
+                    if pre_wr_ptr == 511:
+                        self._trace_wrapped_q = True
+
+                    if (pre_rpl_idx + 1) >= eff_len:
+                        if replay_loop:
+                            self._trace_rpl_idx_q = 0
+                            self._trace_wrapped_q = True
+                        else:
+                            self._trace_rpl_last_done_q = True
+                    else:
+                        self._trace_rpl_idx_q = (pre_rpl_idx + 1) & 0x3FF
+                elif pre_rpl_active and (pre_rpl_hold_cnt != 0):
+                    self._trace_rpl_hold_cnt_q = (pre_rpl_hold_cnt - 1) & 0x3FFF
+
+            # Mode 10: STREAM_TX
+            if stx_active:
+                if pre_stx_valid and stream_tx_ack:
+                    if not stx_last_half:
+                        self._trace_stx_hi_half_q = True
+                    else:
+                        self._trace_stx_hi_half_q = False
+                        self._trace_stx_word_idx_q = (pre_stx_word_idx + 1) & 0x3FF
+                        self._trace_wr_ptr_q = (pre_wr_ptr + 1) & 0x1FF
+                        if pre_wr_ptr == 511:
+                            self._trace_wrapped_q = True
+                        if stx_is_last_word:
+                            self._trace_stx_valid_q = False
+                            self._trace_full_q = True
+                        elif will_consume_stream:
+                            self._trace_stx_word_q = consumed_word
+                            self._trace_stx_valid_q = True
+                        else:
+                            self._trace_stx_valid_q = False
+                elif (not pre_stx_valid) and will_consume_stream:
+                    self._trace_stx_word_q = consumed_word
+                    self._trace_stx_valid_q = True
+                    self._trace_stx_hi_half_q = False
+
+            # Mode 11: STREAM_RX
+            if srx_active and stream_rx_ack:
+                srx_last_word = (pre_srx_word_idx + 1) == eff_len
+                if not pre_srx_hi_half:
+                    if srx_last_word and odd_last:
+                        self._trace_sram_men_q = True
+                        self._trace_sram_wen_q = True
+                        self._trace_sram_addr_q = pre_srx_word_idx & 0x1FF
+                        self._trace_sram_din_q = srx_rdata & 0xFFFF
+                        self._trace_srx_word_idx_q = (pre_srx_word_idx + 1) & 0x3FF
+                        self._trace_wr_ptr_q = (pre_wr_ptr + 1) & 0x1FF
+                        if pre_wr_ptr == 511:
+                            self._trace_wrapped_q = True
+                        self._trace_full_q = True
+                    else:
+                        self._trace_srx_lo_q = srx_rdata & 0xFFFF
+                        self._trace_srx_hi_half_q = True
+                else:
+                    self._trace_sram_men_q = True
+                    self._trace_sram_wen_q = True
+                    self._trace_sram_addr_q = pre_srx_word_idx & 0x1FF
+                    self._trace_sram_din_q = ((srx_rdata & 0xFFFF) << 16) | (pre_srx_lo & 0xFFFF)
+                    self._trace_srx_hi_half_q = False
+                    self._trace_srx_word_idx_q = (pre_srx_word_idx + 1) & 0x3FF
+                    self._trace_wr_ptr_q = (pre_wr_ptr + 1) & 0x1FF
+                    if pre_wr_ptr == 511:
+                        self._trace_wrapped_q = True
+                    if srx_last_word:
+                        self._trace_full_q = True
+
+    def _trace_busy(self) -> bool:
+        return (bool(self.trace_ctrl & 1) and not self._trace_full_q) or self._trace_hw_clear_busy_q
+
     def _trace_rd_data_mux(self) -> int:
-        if (self.trace_ctrl & 1) != 0:
+        if self._trace_busy():
             return 0xDEAD_BEEF
         return self._trace_rd_buf_q
+
+    def _trace_status_16(self) -> int:
+        return (
+            ((1 if self._trace_hw_clear_busy_q else 0) << 13)
+            | ((1 if self._trace_triggered_q else 0) << 12)
+            | ((1 if self._trace_armed_q else 0) << 11)
+            | ((1 if self._trace_wrapped_q else 0) << 10)
+            | ((1 if self._trace_full_q else 0) << 9)
+            | (self._trace_wr_ptr_q & 0x1FF)
+        )
 
     def _sys_status_16(self) -> int:
         c0, c1 = self.cores[0], self.cores[1]
@@ -2292,9 +2814,9 @@ class ProtocolEmulatorGolden:
         )
         return (
             (any_err << 15)
-            | (0 << 14)
-            | (0 << 13)
-            | (0 << 12)
+            | ((1 if self._trace_wrapped_q else 0) << 14)
+            | ((1 if self._trace_full_q else 0) << 13)
+            | ((1 if self._trace_armed_q else 0) << 12)
             | ((1 if len(c1.rx_fifo) >= 4 else 0) << 11)
             | ((1 if len(c1.rx_fifo) == 0 else 0) << 10)
             | ((1 if len(c1.tx_fifo) >= 4 else 0) << 9)
@@ -2350,14 +2872,25 @@ class ProtocolEmulatorGolden:
             self.xbar_ctrl = v8
         elif addr == RegAddr.XBAR_OD_MASK:
             self.xbar_od_mask = v8
+        elif addr == RegAddr.WIRE_MEM_CFG:
+            self.wire_mem_cfg = v16 & 0xFF1F
+            if v16 & 0x0020:
+                self._trace_hw_clear_go_pulse = True
         elif addr == RegAddr.TRACE_CTRL:
             self.trace_ctrl = v8 & 0x3B
+            self._trace_ctrl_wr_pulse = True
+            if v8 & 0x04:
+                self._trace_clr_pulse = True
+        elif addr == RegAddr.STREAM_LEN:
+            self.stream_len = v16 & 0x07FF
         elif addr == RegAddr.TRACE_TRIG_MASK:
             self.trace_trig_mask = v16
         elif addr == RegAddr.TRACE_TRIG_VAL:
             self.trace_trig_val = v16
         elif addr == RegAddr.TRACE_RD_ADDR:
             self.trace_rd_addr = value & 0x1FF
+            self._trace_rd_addr_wr_pulse = True
+            self._trace_rd_addr_wr_pulse = True
         elif addr == RegAddr.CORE0_MEM_ADDR:
             self.core_mem_addr[0] = value & 0x1FF
         elif addr == RegAddr.CORE1_MEM_ADDR:
@@ -2425,12 +2958,14 @@ class ProtocolEmulatorGolden:
             return self.xbar_ctrl
         if addr == RegAddr.XBAR_OD_MASK:
             return self.xbar_od_mask
-        if addr == RegAddr.XBAR_PIN_MAP:
-            return 0
+        if addr == RegAddr.WIRE_MEM_CFG:
+            return self.wire_mem_cfg & 0xFF1F
         if addr == RegAddr.TRACE_CTRL:
             return self.trace_ctrl
         if addr == RegAddr.TRACE_STATUS:
-            return 0
+            return self._trace_status_16()
+        if addr == RegAddr.STREAM_LEN:
+            return self.stream_len & 0x07FF
         if addr == RegAddr.TRACE_TRIG_MASK:
             return self.trace_trig_mask
         if addr == RegAddr.TRACE_TRIG_VAL:
@@ -2549,6 +3084,9 @@ class ProtocolEmulatorGolden:
             "dbg_step_c1": False,
             "irq_clr_mask": 0,
             "trace_rd_pop": False,
+            "trace_wr_en": False,
+            "trace_wr_addr": self.trace_rd_addr & 0x1FF,
+            "trace_wr_data": 0,
             "reg_wr_commit": False,
             "reg_wr_addr": self._spi_addr,
             "reg_wr_data": self._spi_word_buf,
@@ -2566,13 +3104,14 @@ class ProtocolEmulatorGolden:
                 next_miso_bit = (next_miso_shift >> 7) & 1
 
             if rising_sclk:
+                trace_busy_now = self._trace_busy()
                 if (
                     self._spi_header_done
                     and self._spi_bit_cnt == 0
                     and self._spi_cmd == 0b11
                     and (self._spi_addr & 0x3) == 0b10
                     and self._spi_trace_need_pop
-                    and (self.trace_ctrl & 1) == 0
+                    and not trace_busy_now
                 ):
                     comb["trace_rd_pop"] = True
                 if self._spi_bit_cnt == 7:
@@ -2585,9 +3124,9 @@ class ProtocolEmulatorGolden:
                                 comb["c0_rx_pop"] = True
                             elif hdr_addr == RegAddr.CORE1_RX_FIFO and len(self.cores[1].rx_fifo) > 0:
                                 comb["c1_rx_pop"] = True
-                            elif hdr_addr == RegAddr.TRACE_RD_DATA and (self.trace_ctrl & 1) == 0:
+                            elif hdr_addr == RegAddr.TRACE_DATA and not trace_busy_now:
                                 comb["trace_rd_pop"] = True
-                        elif hdr_cmd == 0b11 and (hdr_addr & 0x3) == 0b10 and (self.trace_ctrl & 1) == 0:
+                        elif hdr_cmd == 0b11 and (hdr_addr & 0x3) == 0b10 and not trace_busy_now:
                             comb["hdr_trace_val"] = self._trace_rd_data_mux()
                             comb["trace_rd_pop"] = True
                         elif hdr_cmd == 0b11 and (hdr_addr & 0x3) == 0b10:
@@ -2608,14 +3147,19 @@ class ProtocolEmulatorGolden:
                                     comb["reg_wr_data"] = (mosi_next << 24) | (self._spi_word_buf & 0xFFFFFF)
                         elif self._spi_cmd == 0b10 and self._spi_byte_idx == 3:
                             wdata = (mosi_next << 24) | (self._spi_word_buf & 0xFFFFFF)
-                            if (self._spi_addr & 0x20) == 0:
+                            sel = (self._spi_addr >> 4) & 0x3
+                            if sel == 0b00:
                                 comb["c0_imem_wr_en"] = True
                                 comb["c0_imem_wr_addr"] = self.core_mem_addr[0] & 0x1FF
                                 comb["c0_imem_wr_data"] = wdata
-                            else:
+                            elif sel == 0b10:
                                 comb["c1_imem_wr_en"] = True
                                 comb["c1_imem_wr_addr"] = self.core_mem_addr[1] & 0x1FF
                                 comb["c1_imem_wr_data"] = wdata
+                            elif sel == 0b01 and not trace_busy_now:
+                                comb["trace_wr_en"] = True
+                                comb["trace_wr_addr"] = self.trace_rd_addr & 0x1FF
+                                comb["trace_wr_data"] = wdata
                         elif self._spi_cmd == 0b11 and self._spi_byte_idx == 1:
                             if (self._spi_addr & 0x3) == 0b00:
                                 comb["c0_tx_push"] = True
@@ -2654,6 +3198,10 @@ class ProtocolEmulatorGolden:
                 comb["dbg_step_c1"] = bool(rwd & 0x80)
             elif rwa == RegAddr.IRQ_FLAGS:
                 comb["irq_clr_mask"] = rwd & 0xFF
+            elif rwa == RegAddr.TRACE_DATA and not self._trace_busy():
+                comb["trace_wr_en"] = True
+                comb["trace_wr_addr"] = self.trace_rd_addr & 0x1FF
+                comb["trace_wr_data"] = rwd & 0xFFFF_FFFF
 
         comb["miso_bit_out"] = self._spi_miso_bit
         comb["next_miso_bit"] = next_miso_bit
@@ -2699,16 +3247,47 @@ class ProtocolEmulatorGolden:
         c1_in_bus = ((ext_bus & ~c0_m_reg) | (c0_v_reg & c0_m_reg)) if (self.xbar_ctrl & 0x01) else ext_bus
         c0_in_bus = ((ext_bus & ~c1_m_reg) | (c1_v_reg & c1_m_reg)) if (self.xbar_ctrl & 0x02) else ext_bus
 
-        # Snapshot pre-edge FIFO full & enable state for dual-core symmetry
+        # Snapshot pre-edge FIFO, enable, alert & trace state for dual-core symmetry
         c0_en_now = self.core_en[0]
         c1_en_now = self.core_en[1]
         c0_tx_full_now = len(self.cores[0].tx_fifo) >= 4
         c1_tx_full_now = len(self.cores[1].tx_fifo) >= 4
+        c0_rx_empty_now = len(self.cores[0].rx_fifo) == 0
+        c1_rx_empty_now = len(self.cores[1].rx_fifo) == 0
+        c0_rx_front_now = self.cores[0].rx_fifo[0] if self.cores[0].rx_fifo else 0
+        c1_rx_front_now = self.cores[1].rx_fifo[0] if self.cores[1].rx_fifo else 0
         pre_c0_brkpt = self.cores[0].brkpt_hit
         pre_c1_brkpt = self.cores[1].brkpt_hit
+        pre_trace_full = self._trace_full_q
+        pre_trace_busy = self._trace_busy()
+        pre_trace_bus = (((self.uo_out >> 2) & 0x3F) << 10) | (((sync_ui_in >> 4) & 0x3) << 8) | (sync_uio_in & 0xFF)
 
-        # Step both cores (commit chain_rx via second micro-phase if chain_push fired)
-        # First compute actions with chain_rx=False; if Core A pushed chain into Core B's TX FIFO, push it cleanly!
+        trace_mode_now = self.wire_mem_cfg & 0x3
+        trace_core_sel_now = (self.wire_mem_cfg >> 2) & 0x1
+        pre_rpl_active = (
+            self._trace_rpl_drv_en_q
+            and bool(self.trace_ctrl & 1)
+            and (trace_mode_now == 1)
+            and (not self._trace_full_q)
+            and (not self._trace_hw_clear_busy_q)
+        )
+        pre_rpl_oe = self._trace_rpl_oe_q
+        pre_rpl_val = self._trace_rpl_val_q
+
+        trace_base_act_pre = (
+            bool(self.trace_ctrl & 1)
+            and (not pre_trace_full)
+            and (not self._trace_hw_clear_busy_q)
+            and (not self._trace_clr_pulse)
+            and (trace_mode_now == self._trace_prev_mode_q)
+        )
+        stream_tx_req_pre = trace_base_act_pre and (trace_mode_now == 2) and self._trace_stx_valid_q
+        stream_tx_data_pre = (
+            ((self._trace_stx_word_q >> 16) if self._trace_stx_hi_half_q else self._trace_stx_word_q) & 0xFFFF
+        )
+        stream_rx_req_pre = trace_base_act_pre and (trace_mode_now == 3)
+
+        # Step both cores (commit chain_rx / stream_tx / stream_rx handshakes consistently with `pe_fifo`)
         c0_peer_tx_in = (c1_v_reg >> self.cores[1].out_base) & 1 if self.cores[1].out_base < 24 else 0
         c1_peer_tx_in = (c0_v_reg >> self.cores[0].out_base) & 1 if self.cores[0].out_base < 24 else 0
 
@@ -2752,17 +3331,62 @@ class ProtocolEmulatorGolden:
             host_rx_pop=comb["c1_rx_pop"],
             peer_tx_in=c1_peer_tx_in,
         )
-        # Apply chain_rx TX FIFO pushes after both cores stepped
-        if act0.chain_push and not comb["c1_sw_rst"] and not comb["c1_tx_push"] and len(self.cores[1].tx_fifo) < 4:
-            self.cores[1].tx_fifo.append(act0.chain_wdata & 0xFFFF)
-        if act1.chain_push and not comb["c0_sw_rst"] and not comb["c0_tx_push"] and len(self.cores[0].tx_fifo) < 4:
-            self.cores[0].tx_fifo.append(act1.chain_wdata & 0xFFFF)
+
+        # Evaluate STREAM_TX & STREAM_RX handshakes (`chain_rx > host_tx > stream_tx`, `host_rx_pop > stream_rx_pop`)
+        c0_stream_tx_ack = (
+            stream_tx_req_pre
+            and (trace_core_sel_now == 0)
+            and (not c0_tx_full_now)
+            and (not comb["c0_tx_push"])
+            and (not act1.chain_push)
+        )
+        c1_stream_tx_ack = (
+            stream_tx_req_pre
+            and (trace_core_sel_now == 1)
+            and (not c1_tx_full_now)
+            and (not comb["c1_tx_push"])
+            and (not act0.chain_push)
+        )
+        stream_tx_ack = c1_stream_tx_ack if trace_core_sel_now else c0_stream_tx_ack
+
+        c0_stream_rx_ack = (
+            stream_rx_req_pre
+            and (trace_core_sel_now == 0)
+            and (not c0_rx_empty_now)
+            and (not comb["c0_rx_pop"])
+        )
+        c1_stream_rx_ack = (
+            stream_rx_req_pre
+            and (trace_core_sel_now == 1)
+            and (not c1_rx_empty_now)
+            and (not comb["c1_rx_pop"])
+        )
+        stream_rx_ack = c1_stream_rx_ack if trace_core_sel_now else c0_stream_rx_ack
+        srx_rdata = c1_rx_front_now if trace_core_sel_now else c0_rx_front_now
+
+        # Apply chain_rx and stream_tx TX FIFO pushes (respecting pre-edge `tx_fifo_full`)
+        if not comb["c1_sw_rst"] and not c1_tx_full_now:
+            if act0.chain_push and not comb["c1_tx_push"] and len(self.cores[1].tx_fifo) < 4:
+                self.cores[1].tx_fifo.append(act0.chain_wdata & 0xFFFF)
+            elif c1_stream_tx_ack and len(self.cores[1].tx_fifo) < 4:
+                self.cores[1].tx_fifo.append(stream_tx_data_pre)
+        if not comb["c0_sw_rst"] and not c0_tx_full_now:
+            if act1.chain_push and not comb["c0_tx_push"] and len(self.cores[0].tx_fifo) < 4:
+                self.cores[0].tx_fifo.append(act1.chain_wdata & 0xFFFF)
+            elif c0_stream_tx_ack and len(self.cores[0].tx_fifo) < 4:
+                self.cores[0].tx_fifo.append(stream_tx_data_pre)
+
+        # Apply stream_rx pops AFTER `CoreModel.step()` so `rx_fifo` overflow check saw pre-edge full
+        if c0_stream_rx_ack and (not comb["c0_sw_rst"]) and self.cores[0].rx_fifo:
+            self.cores[0].rx_fifo.pop(0)
+        if c1_stream_rx_ack and (not comb["c1_sw_rst"]) and self.cores[1].rx_fifo:
+            self.cores[1].rx_fifo.pop(0)
 
         # Inter-core IRQ flags (`next_core_irq_flags` feeds STATUS_IRQ uo_out[1])
         next_core_irq = (self.irq_flags | act0.irq_set | act1.irq_set) & ~(act0.irq_clr | act1.irq_clr) & 0xFF
         next_irq_flags = next_core_irq & ~comb["irq_clr_mask"] & 0xFF
 
-        # Crossbar output combining using pre-edge xbar_od_mask & next outputs (or pre-edge on sw_rst)
+        # Crossbar output combining using pre-edge xbar_od_mask, REPLAY override & next outputs
         if comb["c0_sw_rst"]:
             m0, v0, oe0, oe_mask0 = c0_m_reg, c0_v_reg, c0_oe_reg, c0_oe_mask_reg
         else:
@@ -2777,12 +3401,12 @@ class ProtocolEmulatorGolden:
         comb_oe = (oe0 & (oe_mask0 | m0) & ~m1) | (oe1 & (oe_mask1 | m1))
 
         new_uo = (comb_val >> 8) & 0xFC
-        if next_core_irq != 0 or pre_c0_brkpt or pre_c1_brkpt:
+        if next_core_irq != 0 or pre_c0_brkpt or pre_c1_brkpt or pre_trace_full:
             new_uo |= 0x02
         new_uo |= comb["next_miso_bit"] & 0x01
 
-        new_uio_out = comb_val & 0xFF
-        new_uio_oe = comb_oe & 0xFF
+        new_uio_out = pre_rpl_val if pre_rpl_active else (comb_val & 0xFF)
+        new_uio_oe = pre_rpl_oe if pre_rpl_active else (comb_oe & 0xFF)
 
         for p in range(8):
             if (self.xbar_od_mask >> p) & 1:
@@ -2794,24 +3418,19 @@ class ProtocolEmulatorGolden:
             new_uio_oe = 0
             new_uo &= 0x03
 
-        # Trace SRAM stub update
-        next_trace_dout = self._trace_sram_dout_q
-        if self._trace_sram_men_q and self._trace_sram_ren_q:
-            next_trace_dout = self.trace_sram[self._trace_sram_addr_q & 0x1FF]
-        self._trace_sram_dout_q = next_trace_dout
-        if self._trace_sram_rd_s1_q:
-            self._trace_rd_buf_q = next_trace_dout
-        self._trace_sram_rd_s1_q = self._trace_sram_ren_q
-        if (self._trace_rd_addr_wr_pulse or self._trace_rd_pop_q) and (self.trace_ctrl & 1) == 0:
-            self._trace_sram_addr_q = self.trace_rd_addr & 0x1FF
-            self._trace_sram_men_q = True
-            self._trace_sram_ren_q = True
-        else:
-            self._trace_sram_men_q = False
-            self._trace_sram_ren_q = False
-        self._trace_rd_pop_q = comb["trace_rd_pop"]
+        # Advance Tri-Modal `pe_trace` + `u_sram_trace`
+        self._step_pe_trace(
+            comb=comb,
+            pre_trace_bus=pre_trace_bus,
+            pre_trace_busy=pre_trace_busy,
+            act0=act0,
+            act1=act1,
+            stream_tx_ack=stream_tx_ack,
+            stream_rx_ack=stream_rx_ack,
+            srx_rdata=srx_rdata,
+        )
 
-        # Commit Host SPI sequential state
+        # Commit Host SPI sequential state (clear 1-cycle control pulses before new SPI/write_reg commit)
         self._spi_cs_n_sync = [comb["raw_cs_n"], self._spi_cs_n_sync[0]]
         self._spi_sclk_sync = [comb["raw_sclk"], self._spi_sclk_sync[0]]
         self._spi_mosi_sync = [comb["raw_mosi"], self._spi_mosi_sync[0]]
@@ -2819,6 +3438,9 @@ class ProtocolEmulatorGolden:
         self._spi_prev_sclk = sclk_s_before
         self._spi_miso_bit = comb["next_miso_bit"]
         self._spi_miso_shift = comb["next_miso_shift"]
+        self._trace_hw_clear_go_pulse = False
+        self._trace_ctrl_wr_pulse = False
+        self._trace_clr_pulse = False
         self._trace_rd_addr_wr_pulse = False
 
         if act0.xbar_od_lsb_wr:
@@ -2850,7 +3472,7 @@ class ProtocolEmulatorGolden:
                     and self._spi_trace_need_pop
                 ):
                     self._spi_trace_need_pop = False
-                    if (self.trace_ctrl & 1) == 0:
+                    if not pre_trace_busy:
                         self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
 
                 if self._spi_bit_cnt == 7:
@@ -2862,7 +3484,7 @@ class ProtocolEmulatorGolden:
                         self._spi_addr = mb & 0x3F
                         if self._spi_cmd == 0b00:
                             self._spi_word_buf = comb["hdr_read_val"]
-                            if self._spi_addr == RegAddr.TRACE_RD_DATA and (self.trace_ctrl & 1) == 0:
+                            if self._spi_addr == RegAddr.TRACE_RD_DATA and not pre_trace_busy:
                                 self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
                             elif self._spi_addr == RegAddr.CORE0_FSM_PORT:
                                 self.core_mem_addr[0] = (self.core_mem_addr[0] + 1) & 0x1FF
@@ -2870,7 +3492,7 @@ class ProtocolEmulatorGolden:
                                 self.core_mem_addr[1] = (self.core_mem_addr[1] + 1) & 0x1FF
                         elif self._spi_cmd == 0b11 and (self._spi_addr & 0x3) == 0b10:
                             self._spi_word_buf = comb["hdr_trace_val"]
-                            if (self.trace_ctrl & 1) == 0:
+                            if not pre_trace_busy:
                                 self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
                     else:
                         if self._spi_cmd == 0b00:
@@ -2886,8 +3508,13 @@ class ProtocolEmulatorGolden:
                         elif self._spi_cmd == 0b10:
                             if self._spi_byte_idx == 3:
                                 self._spi_byte_idx = 0
-                                cid = 1 if (self._spi_addr & 0x20) else 0
-                                self.core_mem_addr[cid] = (self.core_mem_addr[cid] + 1) & 0x1FF
+                                sel = (self._spi_addr >> 4) & 0x3
+                                if sel == 0b00:
+                                    self.core_mem_addr[0] = (self.core_mem_addr[0] + 1) & 0x1FF
+                                elif sel == 0b10:
+                                    self.core_mem_addr[1] = (self.core_mem_addr[1] + 1) & 0x1FF
+                                elif sel == 0b01 and not pre_trace_busy:
+                                    self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
                             else:
                                 shift = 8 * self._spi_byte_idx
                                 self._spi_word_buf = (self._spi_word_buf & ~(0xFF << shift)) | (mb << shift)
@@ -2915,6 +3542,9 @@ class ProtocolEmulatorGolden:
             if rwa == RegAddr.TRACE_RD_ADDR:
                 self.trace_rd_addr = rwd & 0x1FF
                 self._trace_rd_addr_wr_pulse = True
+            elif rwa == RegAddr.TRACE_DATA:
+                if not pre_trace_busy:
+                    self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
             elif rwa not in (RegAddr.CORE0_TX_FIFO, RegAddr.CORE1_TX_FIFO, RegAddr.IRQ_FLAGS):
                 if rwa == RegAddr.SYS_CTRL:
                     self.core_en[0] = bool(rwd & 0x01)

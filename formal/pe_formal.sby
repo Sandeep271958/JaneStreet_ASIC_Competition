@@ -8,6 +8,8 @@ plse_cover
 core_bmc
 core_cover
 top_bmc
+trace_bmc
+trace_cover
 
 [options]
 fifo_bmc: mode bmc
@@ -28,6 +30,10 @@ core_cover: mode cover
 core_cover: depth 12
 top_bmc: mode bmc
 top_bmc: depth 5
+trace_bmc: mode bmc
+trace_bmc: depth 12
+trace_cover: mode cover
+trace_cover: depth 12
 
 [engines]
 smtbmc bitwuzla
@@ -36,6 +42,8 @@ smtbmc bitwuzla
 plse_bmc: read -formal -DFORMAL -DUNIT_PLSE_FORMAL assertions.sv
 plse_cover: read -formal -DFORMAL -DUNIT_PLSE_FORMAL assertions.sv
 top_bmc: read -formal -DFORMAL assertions.sv
+trace_bmc: read -formal -DFORMAL assertions.sv
+trace_cover: read -formal -DFORMAL assertions.sv
 fifo_bmc: read -formal -DFORMAL assertions.sv
 fifo_cover: read -formal -DFORMAL assertions.sv
 core_bmc: read -formal -DFORMAL assertions.sv
@@ -51,9 +59,15 @@ top_bmc: read -formal -DFORMAL pe_core.sv
 top_bmc: read -formal -DFORMAL pe_plse.sv
 top_bmc: read -formal -DFORMAL pe_crossbar.sv
 top_bmc: read -formal -DFORMAL pe_host_spi.sv
+top_bmc: read -formal -DFORMAL pe_trace.sv
 top_bmc: read -formal -DFORMAL sram_bb.v
 top_bmc: prep -top tt_um_sandeep271958_uplse
 top_bmc: async2sync
+
+trace_bmc: read -formal -DFORMAL pe_trace.sv
+trace_bmc: prep -top pe_trace
+trace_cover: read -formal -DFORMAL pe_trace.sv
+trace_cover: prep -top pe_trace
 
 fifo_bmc: read -formal -DFORMAL pe_fifo.sv
 fifo_bmc: prep -top pe_fifo
@@ -90,5 +104,6 @@ src/pe_core.sv
 src/pe_plse.sv
 src/pe_crossbar.sv
 src/pe_host_spi.sv
+src/pe_trace.sv
 src/sram_bb.v
 formal/assertions.sv

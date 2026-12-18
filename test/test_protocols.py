@@ -224,7 +224,10 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
         (RegAddr.CORE1_PLSE_INIT, 0x1234A55A, 4, 0x1234A55A),
         (RegAddr.CORE1_PLSE_CTRL, 0xDF, 1, 0x9F),
         (RegAddr.CORE1_PLSE_FILT, 0x0F, 1, 0x0F),
-        (RegAddr.XBAR_PIN_MAP, 0xA55A, 2, 0x0000),  # Retired in v3.1 (RO 0)
+        (RegAddr.WIRE_MEM_CFG, 0xA51A, 2, 0xA51A),
+        (RegAddr.WIRE_MEM_CFG, 0x0000, 2, 0x0000),
+        (RegAddr.STREAM_LEN, 0x055A, 2, 0x055A),
+        (RegAddr.STREAM_LEN, 0x0000, 2, 0x0000),
         (RegAddr.XBAR_CTRL, 0x3F, 1, 0x3F),
         (RegAddr.XBAR_OD_MASK, 0xA5, 1, 0xA5),
         (RegAddr.CORE0_WRAP_TARGET, 0x83E5, 2, 0x83E5),

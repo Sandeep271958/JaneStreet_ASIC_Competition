@@ -84,14 +84,38 @@ module tt_um_sandeep271958_uplse (
     wire        c0_xbar_od_lsb_wr, c1_xbar_od_lsb_wr;
     wire [4:0]  c0_xbar_od_lsb_val, c1_xbar_od_lsb_val;
 
+    wire [15:0] wire_mem_cfg;
+    wire        hw_clear_go_pulse;
     wire [7:0]  trace_ctrl;
+    wire        trace_ctrl_wr_pulse;
     wire        trace_clr_pulse;
     wire [15:0] trace_trig_mask;
     wire [15:0] trace_trig_val;
     wire [8:0]  trace_rd_addr;
     wire        trace_rd_addr_wr_pulse;
     wire        trace_rd_pop;
+    wire        trace_wr_en;
+    wire [8:0]  trace_wr_addr;
+    wire [31:0] trace_wr_data;
+    wire [15:0] stream_len;
     wire [31:0] trace_rd_data;
+    wire [8:0]  trace_wr_ptr;
+    wire        trace_full;
+    wire        trace_wrapped;
+    wire        trace_armed;
+    wire        trace_triggered;
+    wire        trace_hw_clear_busy;
+    wire        replay_active;
+    wire [7:0]  replay_uio_oe;
+    wire [7:0]  replay_uio_out;
+    wire [15:0] trace_bus;
+    wire        stream_tx_req;
+    wire        stream_tx_core_sel;
+    wire [15:0] stream_tx_data;
+    wire        c0_stream_tx_ack, c1_stream_tx_ack;
+    wire        stream_rx_req;
+    wire        stream_rx_core_sel;
+    wire        c0_stream_rx_ack, c1_stream_rx_ack;
 
     wire        c0_imem_wr_en, c1_imem_wr_en;
     wire [8:0]  c0_imem_wr_addr, c1_imem_wr_addr;
@@ -130,12 +154,7 @@ module tt_um_sandeep271958_uplse (
     wire [15:0] c0_fault_cfg, c1_fault_cfg;
     wire        c0_fault_cfg_wr_pulse, c1_fault_cfg_wr_pulse;
 
-    // S2 Trace LA Status & Arbitration Stub (replaced by pe_trace.sv in S3 T3.4)
-    localparam logic [8:0] TRACE_STUB_WR_PTR    = 9'd0;
-    localparam logic       TRACE_STUB_FULL      = 1'b0;
-    localparam logic       TRACE_STUB_WRAPPED   = 1'b0;
-    localparam logic       TRACE_STUB_ARMED     = 1'b0;
-    localparam logic       TRACE_STUB_TRIGGERED = 1'b0;
+    // u_pe_trace drives u_sram_trace status, replay outputs, and streaming FIFOs
 
     pe_host_spi u_host_spi (
         .clk                     (clk),
@@ -180,19 +199,27 @@ module tt_um_sandeep271958_uplse (
         .c0_xbar_od_lsb_val      (c0_xbar_od_lsb_val),
         .c1_xbar_od_lsb_wr       (c1_xbar_od_lsb_wr),
         .c1_xbar_od_lsb_val      (c1_xbar_od_lsb_val),
-        .trace_wr_ptr            (TRACE_STUB_WR_PTR),
-        .trace_full              (TRACE_STUB_FULL),
-        .trace_wrapped           (TRACE_STUB_WRAPPED),
-        .trace_armed             (TRACE_STUB_ARMED),
-        .trace_triggered         (TRACE_STUB_TRIGGERED),
+        .trace_wr_ptr            (trace_wr_ptr),
+        .trace_full              (trace_full),
+        .trace_wrapped           (trace_wrapped),
+        .trace_armed             (trace_armed),
+        .trace_triggered         (trace_triggered),
+        .trace_hw_clear_busy     (trace_hw_clear_busy),
         .trace_rd_data           (trace_rd_data),
+        .wire_mem_cfg            (wire_mem_cfg),
+        .hw_clear_go_pulse       (hw_clear_go_pulse),
         .trace_ctrl              (trace_ctrl),
+        .trace_ctrl_wr_pulse     (trace_ctrl_wr_pulse),
         .trace_clr_pulse         (trace_clr_pulse),
         .trace_trig_mask         (trace_trig_mask),
         .trace_trig_val          (trace_trig_val),
         .trace_rd_addr           (trace_rd_addr),
         .trace_rd_addr_wr_pulse  (trace_rd_addr_wr_pulse),
         .trace_rd_pop            (trace_rd_pop),
+        .trace_wr_en             (trace_wr_en),
+        .trace_wr_addr           (trace_wr_addr),
+        .trace_wr_data           (trace_wr_data),
+        .stream_len              (stream_len),
         .c0_imem_wr_en           (c0_imem_wr_en),
         .c0_imem_wr_addr         (c0_imem_wr_addr),
         .c0_imem_wr_data         (c0_imem_wr_data),
@@ -396,7 +423,12 @@ module tt_um_sandeep271958_uplse (
         .host_tx_data           (c0_tx_wdata),
         .chain_rx_push          (c1_chain_tx_push),
         .chain_rx_data          (c1_chain_tx_wdata),
+        .stream_tx_push         (stream_tx_req && !stream_tx_core_sel),
+        .stream_tx_data         (stream_tx_data),
+        .stream_tx_ack          (c0_stream_tx_ack),
         .host_rx_pop            (c0_rx_pop),
+        .stream_rx_pop          (stream_rx_req && !stream_rx_core_sel),
+        .stream_rx_ack          (c0_stream_rx_ack),
         .host_rx_data           (c0_rx_rdata),
         .tx_fifo_full           (c0_tx_full),
         .tx_fifo_empty          (c0_tx_empty),
@@ -559,7 +591,12 @@ module tt_um_sandeep271958_uplse (
         .host_tx_data           (c1_tx_wdata),
         .chain_rx_push          (c0_chain_tx_push),
         .chain_rx_data          (c0_chain_tx_wdata),
+        .stream_tx_push         (stream_tx_req && stream_tx_core_sel),
+        .stream_tx_data         (stream_tx_data),
+        .stream_tx_ack          (c1_stream_tx_ack),
         .host_rx_pop            (c1_rx_pop),
+        .stream_rx_pop          (stream_rx_req && stream_rx_core_sel),
+        .stream_rx_ack          (c1_stream_rx_ack),
         .host_rx_data           (c1_rx_rdata),
         .tx_fifo_full           (c1_tx_full),
         .tx_fifo_empty          (c1_tx_empty),
@@ -687,51 +724,79 @@ module tt_um_sandeep271958_uplse (
     );
 
     // -----------------------------------------------------------------------
-    // 6. u_sram_trace 512x32 Macro + S2 Registered Host Read Stub (pe_trace in S3)
+    // 6. Tri-Modal 2 KB Wire Memory Controller (`pe_trace`) & `u_sram_trace`
     // -----------------------------------------------------------------------
-    logic [8:0]  trace_sram_addr_q;
-    logic        trace_sram_men_q;
-    logic        trace_sram_ren_q;
-    logic        trace_sram_rd_s1_q;
-    logic        trace_rd_pop_q;
-    logic [31:0] trace_rd_buf_q;
-    wire  [31:0] trace_sram_dout;
+    wire [8:0]  trace_sram_addr_q;
+    wire        trace_sram_men_q;
+    wire        trace_sram_ren_q;
+    wire        trace_sram_wen_q;
+    wire [31:0] trace_sram_din_q;
+    wire [31:0] trace_sram_dout;
 
-    always_ff @(posedge clk) begin
-        if (!rst_sync_n) begin
-            trace_sram_addr_q  <= 9'd0;
-            trace_sram_men_q   <= 1'b0;
-            trace_sram_ren_q   <= 1'b0;
-            trace_sram_rd_s1_q <= 1'b0;
-            trace_rd_pop_q     <= 1'b0;
-            trace_rd_buf_q     <= 32'd0;
-        end else if (ena) begin
-            trace_rd_pop_q     <= trace_rd_pop;
-            trace_sram_rd_s1_q <= trace_sram_ren_q;
-            if (trace_sram_rd_s1_q) begin
-                trace_rd_buf_q <= trace_sram_dout;
-            end
-            if ((trace_rd_addr_wr_pulse || trace_rd_pop_q) && !(trace_ctrl[0] && !TRACE_STUB_FULL)) begin
-                trace_sram_addr_q <= trace_rd_addr;
-                trace_sram_men_q  <= 1'b1;
-                trace_sram_ren_q  <= 1'b1;
-            end else begin
-                trace_sram_men_q <= 1'b0;
-                trace_sram_ren_q <= 1'b0;
-            end
-        end
-    end
-
-    assign trace_rd_data = (trace_ctrl[0] && !TRACE_STUB_FULL) ? 32'hDEAD_BEEF : trace_rd_buf_q;
+    pe_trace u_pe_trace (
+        .clk                    (clk),
+        .rst_n                  (rst_sync_n),
+        .ena                    (ena),
+        .wire_mem_cfg           (wire_mem_cfg),
+        .hw_clear_go_pulse      (hw_clear_go_pulse),
+        .trace_ctrl             (trace_ctrl),
+        .trace_ctrl_wr_pulse    (trace_ctrl_wr_pulse),
+        .trace_clr_pulse        (trace_clr_pulse),
+        .trace_trig_mask        (trace_trig_mask),
+        .trace_trig_val         (trace_trig_val),
+        .trace_rd_addr          (trace_rd_addr),
+        .trace_rd_addr_wr_pulse (trace_rd_addr_wr_pulse),
+        .trace_rd_pop           (trace_rd_pop),
+        .trace_wr_en            (trace_wr_en),
+        .trace_wr_addr          (trace_wr_addr),
+        .trace_wr_data          (trace_wr_data),
+        .stream_len             (stream_len),
+        .trace_wr_ptr           (trace_wr_ptr),
+        .trace_full             (trace_full),
+        .trace_wrapped          (trace_wrapped),
+        .trace_armed            (trace_armed),
+        .trace_triggered        (trace_triggered),
+        .trace_hw_clear_busy    (trace_hw_clear_busy),
+        .trace_rd_data          (trace_rd_data),
+        .trace_bus              (trace_bus),
+        .c0_trace_trig_valid    (c0_trace_trig_valid),
+        .c0_trace_trig_cmd      (c0_trace_trig_cmd),
+        .c0_trace_mark_pulse    (c0_trace_mark_pulse),
+        .c1_trace_trig_valid    (c1_trace_trig_valid),
+        .c1_trace_trig_cmd      (c1_trace_trig_cmd),
+        .c1_trace_mark_pulse    (c1_trace_mark_pulse),
+        .ext_freeze_la          (1'b0),
+        .prng_val               (32'd0),
+        .replay_active          (replay_active),
+        .replay_uio_oe          (replay_uio_oe),
+        .replay_uio_out         (replay_uio_out),
+        .stream_tx_req          (stream_tx_req),
+        .stream_tx_core_sel     (stream_tx_core_sel),
+        .stream_tx_data         (stream_tx_data),
+        .c0_stream_tx_ack       (c0_stream_tx_ack),
+        .c1_stream_tx_ack       (c1_stream_tx_ack),
+        .stream_rx_req          (stream_rx_req),
+        .stream_rx_core_sel     (stream_rx_core_sel),
+        .c0_stream_rx_ack       (c0_stream_rx_ack),
+        .c1_stream_rx_ack       (c1_stream_rx_ack),
+        .c0_rx_rdata            (c0_rx_rdata),
+        .c1_rx_rdata            (c1_rx_rdata),
+        .sram_dout              (trace_sram_dout),
+        .sram_addr_q            (trace_sram_addr_q),
+        .sram_men_q             (trace_sram_men_q),
+        .sram_ren_q             (trace_sram_ren_q),
+        .sram_wen_q             (trace_sram_wen_q),
+        .sram_din_q             (trace_sram_din_q)
+    );
 
     (* keep *)
     RM_IHPSG13_1P_512x32_c2_bm_bist u_sram_trace (
         .A_CLK       (clk),
         .A_MEN       (trace_sram_men_q & ena),
-        .A_WEN       (1'b0),
+        .A_WEN       (trace_sram_wen_q),
         .A_REN       (trace_sram_ren_q),
         .A_ADDR      (trace_sram_addr_q),
-        .A_DIN       (32'd0),
+        .A_DIN       (trace_sram_din_q),
         .A_DLY       (1'b1),
         .A_DOUT      (trace_sram_dout),
         .A_BM        (32'hFFFF_FFFF),
@@ -755,7 +820,7 @@ module tt_um_sandeep271958_uplse (
         .xbar_ctrl        (xbar_ctrl),
         .xbar_od_mask     (xbar_od_mask),
         .irq_flags        (next_core_irq_flags),
-        .alert_irq        (c0_brkpt_hit | c1_brkpt_hit | TRACE_STUB_FULL),
+        .alert_irq        (c0_brkpt_hit | c1_brkpt_hit | trace_full),
         .spi_miso_out     (spi_miso_out),
         .ui_in            (ui_in),
         .uio_in           (uio_in),
@@ -771,9 +836,13 @@ module tt_um_sandeep271958_uplse (
         .c1_next_out_val  (c1_eff_next_val),
         .c1_next_oe_mask  (c1_eff_next_oe_mask),
         .c1_next_oe_val   (c1_eff_next_oe_val),
+        .replay_active    (replay_active),
+        .replay_uio_oe    (replay_uio_oe),
+        .replay_uio_out   (replay_uio_out),
         .c0_pin_in_raw    (c0_pin_in_raw),
         .c1_pin_in_raw    (c1_pin_in_raw),
         .ext_trig_sync    (ext_trig_sync),
+        .trace_bus        (trace_bus),
         .uo_out           (uo_out),
         .uio_out          (uio_out),
         .uio_oe           (uio_oe)
@@ -785,10 +854,7 @@ module tt_um_sandeep271958_uplse (
         c0_eff_div, c1_eff_div,
         c0_tx_delay, c1_tx_delay,
         c0_plse_ctrl[3], c1_plse_ctrl[3],
-        c0_inj_ctrl_arg, c1_inj_ctrl_arg,
-        c0_trace_trig_valid, c0_trace_trig_cmd, c0_trace_mark_pulse,
-        c1_trace_trig_valid, c1_trace_trig_cmd, c1_trace_mark_pulse,
-        trace_ctrl[7:1], trace_clr_pulse, trace_trig_mask, trace_trig_val
+        c0_inj_ctrl_arg, c1_inj_ctrl_arg
     };
 
 `ifdef FORMAL

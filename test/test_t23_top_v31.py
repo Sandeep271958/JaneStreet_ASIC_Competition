@@ -38,6 +38,7 @@ RTL_SOURCES = [
     ROOT_DIR / "src" / "pe_plse.sv",
     ROOT_DIR / "src" / "pe_crossbar.sv",
     ROOT_DIR / "src" / "pe_host_spi.sv",
+    ROOT_DIR / "src" / "pe_trace.sv",
     ROOT_DIR / "src" / "tt_um_sandeep271958_uplse.v",
     ROOT_DIR / "test" / "tb_top_v31_sram.sv",
 ]
@@ -48,7 +49,7 @@ REG_SYS_STATUS      = 0x01
 REG_IRQ_FLAGS       = 0x02
 REG_XBAR_CTRL       = 0x03
 REG_XBAR_OD_MASK    = 0x04
-REG_XBAR_PIN_MAP    = 0x05
+REG_WIRE_MEM_CFG    = 0x05
 REG_TRACE_CTRL      = 0x06
 REG_TRACE_STATUS    = 0x07
 REG_TRACE_TRIG_MASK = 0x08
@@ -246,9 +247,8 @@ class TopV31Dut:
         return self.step_idle(4)
 
     def seed_trace_sram(self, addr: int, data: int) -> None:
-        self._lib.tb_top_set_trace_seed(self._h, 1, addr & 0x1FF, data & 0xFFFFFFFF)
-        self.step_idle(1)
-        self._lib.tb_top_set_trace_seed(self._h, 0, 0, 0)
+        self.reg_write(REG_TRACE_RD_ADDR, addr & 0x1FF, 2)
+        self.reg_write(REG_TRACE_RD_DATA, data & 0xFFFFFFFF, 4)
 
     def spi_xfer(self, tx_bytes: List[int], *, half_clks: int = 6) -> List[int]:
         """Execute Mode 0 SPI transfer at <= 5.0 MHz (half_clks >= 6 @ 60 MHz)."""
@@ -420,9 +420,10 @@ def test_1_register_map_rw_sweep(dut: TopV31Dut) -> None:
         got_f = dut.reg_read(f_reg, 2)
         assert got_f == exp_v, f"FAULT_CFG 0x{f_reg:02X}: expected masked 0x{exp_v:04X}, got 0x{got_f:04X}"
 
-    # Retired XBAR_PIN_MAP reads 0 even after write
-    dut.reg_write(REG_XBAR_PIN_MAP, 0xABCD, 2)
-    assert dut.reg_read(REG_XBAR_PIN_MAP, 2) == 0
+    # 0x05 is active WIRE_MEM_CFG in T3.4b (mask 0xFF1F; hw_clear_go[5] W1P & [7:6]=0)
+    dut.reg_write(REG_WIRE_MEM_CFG, 0xABCD & 0xFFDF, 2)
+    assert dut.reg_read(REG_WIRE_MEM_CFG, 2) == (0xABCD & 0xFF1F)
+    dut.reg_write(REG_WIRE_MEM_CFG, 0x0000, 2)
 
     # DIV_INT == 0 clamps to 1
     dut.reg_write(REG_C0_DIV_INT, 0, 2)
@@ -432,7 +433,7 @@ def test_1_register_map_rw_sweep(dut: TopV31Dut) -> None:
 
     # Restore clean defaults
     dut.reset()
-    print("[PASS] test_1_register_map_rw_sweep (all 0x00..0x3F 8b/16b/32b + retired 0x05 + DIV_INT clamp)")
+    print("[PASS] test_1_register_map_rw_sweep (all 0x00..0x3F 8b/16b/32b + WIRE_MEM_CFG + DIV_INT clamp)")
 
 
 def test_2_high_sram_burst_load_both_cores(dut: TopV31Dut) -> None:

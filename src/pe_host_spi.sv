@@ -7,11 +7,11 @@
  *   Byte 0: [CMD[7:6] | ADDR[5:0]]
  *     CMD 00: Read register (1, 2, or 4 bytes little-endian)
  *     CMD 01: Write register (1, 2, or 4 bytes little-endian)
- *     CMD 10: Burst write 512x32 IMEM (4 bytes/word LE from CORE*_MEM_ADDR[8:0],
- *             auto-incrementing; ADDR[5]=0 -> Core 0, ADDR[5]=1 -> Core 1)
+ *     CMD 10: Burst write 512x32 SRAM (4 bytes/word LE;
+ *             ADDR[5:4]=00 -> Core 0 IMEM, 10 -> Core 1 IMEM, 01 -> Trace SRAM)
  *     CMD 11: Burst streaming (ADDR[1:0]=00 -> C0 TX_FIFO 16b,
  *                              ADDR[1:0]=01 -> C1 TX_FIFO 16b,
- *                              ADDR[1:0]=10 -> TRACE_RD_DATA 32b)
+ *                              ADDR[1:0]=10 -> TRACE_DATA 32b)
  */
 module pe_host_spi (
     input  wire        clk,
@@ -63,20 +63,28 @@ module pe_host_spi (
     input  wire        c1_xbar_od_lsb_wr,
     input  wire [4:0]  c1_xbar_od_lsb_val,
 
-    // Trace LA status & readback (pe_trace / u_sram_trace)
-    input  wire [8:0]  trace_wr_ptr,
-    input  wire        trace_full,
-    input  wire        trace_wrapped,
-    input  wire        trace_armed,
-    input  wire        trace_triggered,
-    input  wire [31:0] trace_rd_data,
-    output logic [7:0] trace_ctrl,
-    output logic       trace_clr_pulse,
+    // Trace & Wire Memory status & control (pe_trace / u_sram_trace)
+    input  wire [8:0]   trace_wr_ptr,
+    input  wire         trace_full,
+    input  wire         trace_wrapped,
+    input  wire         trace_armed,
+    input  wire         trace_triggered,
+    input  wire         trace_hw_clear_busy,
+    input  wire [31:0]  trace_rd_data,
+    output logic [15:0] wire_mem_cfg,
+    output logic        hw_clear_go_pulse,
+    output logic [7:0]  trace_ctrl,
+    output logic        trace_ctrl_wr_pulse,
+    output logic        trace_clr_pulse,
     output logic [15:0] trace_trig_mask,
     output logic [15:0] trace_trig_val,
-    output logic [8:0] trace_rd_addr,
-    output logic       trace_rd_addr_wr_pulse,
-    output logic       trace_rd_pop,
+    output logic [8:0]  trace_rd_addr,
+    output logic        trace_rd_addr_wr_pulse,
+    output logic        trace_rd_pop,
+    output logic        trace_wr_en,
+    output logic [8:0]  trace_wr_addr,
+    output logic [31:0] trace_wr_data,
+    output logic [15:0] stream_len,
 
     // Program memory write ports (512x32)
     output logic        c0_imem_wr_en,
@@ -169,13 +177,13 @@ module pe_host_spi (
         REG_IRQ_FLAGS       = 6'h02,
         REG_XBAR_CTRL       = 6'h03,
         REG_XBAR_OD_MASK    = 6'h04,
-        REG_XBAR_PIN_MAP    = 6'h05, // Retired (RO 16'h0000)
+        REG_WIRE_MEM_CFG    = 6'h05,
         REG_TRACE_CTRL      = 6'h06,
         REG_TRACE_STATUS    = 6'h07,
         REG_TRACE_TRIG_MASK = 6'h08,
         REG_TRACE_TRIG_VAL  = 6'h09,
         REG_TRACE_RD_ADDR   = 6'h0A,
-        REG_TRACE_RD_DATA   = 6'h0B,
+        REG_TRACE_DATA      = 6'h0B,
         REG_C0_DBG_STATUS   = 6'h0C,
         REG_C1_DBG_STATUS   = 6'h0D,
         REG_CORE0_MEM_ADDR  = 6'h0E,
@@ -223,7 +231,8 @@ module pe_host_spi (
         REG_C1_TX_FIFO      = 6'h39,
         REG_C1_RX_FIFO      = 6'h3A,
 
-        // v3.5 Explicit Bit Period Registers (0x3E..0x3F)
+        // v3.5 Wire Memory & Bit Period Registers (0x23, 0x3E..0x3F)
+        REG_STREAM_LEN       = 6'h23,
         REG_C0_PLSE_BIT_CLKS = 6'h3E,
         REG_C1_PLSE_BIT_CLKS = 6'h3F;
 
@@ -254,8 +263,11 @@ module pe_host_spi (
         (core0_en && !c0_stalled)
     };
 
+    wire trace_busy = (trace_ctrl[0] && !trace_full) || trace_hw_clear_busy;
+
     wire [15:0] trace_status_16 = {
-        3'b000,
+        2'b00,
+        trace_hw_clear_busy,
         trace_triggered,
         trace_armed,
         trace_wrapped,
@@ -288,7 +300,7 @@ module pe_host_spi (
     // Returns last byte index (0 = 1-byte/8b, 1 = 2-byte/16b, 3 = 4-byte/32b)
     function automatic logic [1:0] reg_max_byte_idx(input logic [5:0] a);
         case (a)
-            REG_TRACE_RD_DATA,
+            REG_TRACE_DATA,
             REG_C0_CRC_POLY,
             REG_C0_CRC_INIT,
             REG_C0_CRC_VAL,
@@ -297,7 +309,8 @@ module pe_host_spi (
             REG_C1_CRC_VAL:      reg_max_byte_idx = 2'd3;
 
             REG_SYS_STATUS,
-            REG_XBAR_PIN_MAP,
+            REG_WIRE_MEM_CFG,
+            REG_STREAM_LEN,
             REG_TRACE_STATUS,
             REG_TRACE_TRIG_MASK,
             REG_TRACE_TRIG_VAL,
@@ -344,13 +357,13 @@ module pe_host_spi (
             REG_IRQ_FLAGS:       read_reg_mux = {24'd0, irq_flags};
             REG_XBAR_CTRL:       read_reg_mux = {24'd0, xbar_ctrl};
             REG_XBAR_OD_MASK:    read_reg_mux = {24'd0, xbar_od_mask};
-            REG_XBAR_PIN_MAP:    read_reg_mux = 32'd0;
+            REG_WIRE_MEM_CFG:    read_reg_mux = {16'd0, wire_mem_cfg & 16'hFF1F};
             REG_TRACE_CTRL:      read_reg_mux = {24'd0, trace_ctrl};
             REG_TRACE_STATUS:    read_reg_mux = {16'd0, trace_status_16};
             REG_TRACE_TRIG_MASK: read_reg_mux = {16'd0, trace_trig_mask};
             REG_TRACE_TRIG_VAL:  read_reg_mux = {16'd0, trace_trig_val};
             REG_TRACE_RD_ADDR:   read_reg_mux = {23'd0, trace_rd_addr};
-            REG_TRACE_RD_DATA:   read_reg_mux = trace_rd_data;
+            REG_TRACE_DATA:      read_reg_mux = trace_rd_data;
             REG_C0_DBG_STATUS:   read_reg_mux = {16'd0, c0_dbg_status_16};
             REG_C1_DBG_STATUS:   read_reg_mux = {16'd0, c1_dbg_status_16};
             REG_CORE0_MEM_ADDR:  read_reg_mux = {23'd0, c0_mem_addr};
@@ -393,6 +406,7 @@ module pe_host_spi (
             REG_C1_FSM_PORT:     read_reg_mux = {26'd0, c1_fsm_rdata};
             REG_C1_FAULT_CFG:    read_reg_mux = {16'd0, c1_fault_cfg};
             REG_C1_RX_FIFO:      read_reg_mux = {16'd0, c1_rx_empty ? 16'd0 : c1_rx_fifo_rdata};
+            REG_STREAM_LEN:      read_reg_mux = {16'd0, stream_len & 16'h07FF};
             REG_C0_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c0_plse_bit_clks};
             REG_C1_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c1_plse_bit_clks};
             default:             read_reg_mux = 32'd0;
@@ -461,6 +475,9 @@ module pe_host_spi (
         c1_tx_wdata     = 16'd0;
         c1_rx_pop       = 1'b0;
         trace_rd_pop    = 1'b0;
+        trace_wr_en     = 1'b0;
+        trace_wr_addr   = trace_rd_addr;
+        trace_wr_data   = 32'd0;
 
         core0_sw_rst      = 1'b0;
         core1_sw_rst      = 1'b0;
@@ -481,7 +498,7 @@ module pe_host_spi (
 
             if (ena && rising_sclk) begin
                 if (header_done && bit_cnt == 3'd0 && spi_cmd == 2'b11 && spi_addr[1:0] == 2'b10 &&
-                    trace_need_pop && !(trace_ctrl[0] && !trace_full)) begin
+                    trace_need_pop && !trace_busy) begin
                     trace_rd_pop = 1'b1;
                 end
                 if (bit_cnt == 3'd7) begin
@@ -491,10 +508,10 @@ module pe_host_spi (
                                 c0_rx_pop = 1'b1;
                             end else if (mosi_next_byte[5:0] == REG_C1_RX_FIFO && !c1_rx_empty) begin
                                 c1_rx_pop = 1'b1;
-                            end else if (mosi_next_byte[5:0] == REG_TRACE_RD_DATA && !(trace_ctrl[0] && !trace_full)) begin
+                            end else if (mosi_next_byte[5:0] == REG_TRACE_DATA && !trace_busy) begin
                                 trace_rd_pop = 1'b1;
                             end
-                        end else if (mosi_next_byte[7:6] == 2'b11 && mosi_next_byte[1:0] == 2'b10 && !(trace_ctrl[0] && !trace_full)) begin
+                        end else if (mosi_next_byte[7:6] == 2'b11 && mosi_next_byte[1:0] == 2'b10 && !trace_busy) begin
                             trace_rd_pop = 1'b1;
                         end
                     end else begin
@@ -509,15 +526,26 @@ module pe_host_spi (
                                 endcase
                             end
                         end else if (spi_cmd == 2'b10 && byte_idx == 2'd3) begin
-                            if (spi_addr[5] == 1'b0) begin
-                                c0_imem_wr_en   = 1'b1;
-                                c0_imem_wr_addr = c0_mem_addr;
-                                c0_imem_wr_data = {mosi_next_byte, word_buf[23:0]};
-                            end else begin
-                                c1_imem_wr_en   = 1'b1;
-                                c1_imem_wr_addr = c1_mem_addr;
-                                c1_imem_wr_data = {mosi_next_byte, word_buf[23:0]};
-                            end
+                            case (spi_addr[5:4])
+                                2'b00: begin
+                                    c0_imem_wr_en   = 1'b1;
+                                    c0_imem_wr_addr = c0_mem_addr;
+                                    c0_imem_wr_data = {mosi_next_byte, word_buf[23:0]};
+                                end
+                                2'b10: begin
+                                    c1_imem_wr_en   = 1'b1;
+                                    c1_imem_wr_addr = c1_mem_addr;
+                                    c1_imem_wr_data = {mosi_next_byte, word_buf[23:0]};
+                                end
+                                2'b01: begin
+                                    if (!trace_busy) begin
+                                        trace_wr_en   = 1'b1;
+                                        trace_wr_addr = trace_rd_addr;
+                                        trace_wr_data = {mosi_next_byte, word_buf[23:0]};
+                                    end
+                                end
+                                default: ;
+                            endcase
                         end else if (spi_cmd == 2'b11) begin
                             if (spi_addr[1:0] == 2'b00 && byte_idx == 2'd1) begin
                                 c0_tx_push  = 1'b1;
@@ -579,6 +607,13 @@ module pe_host_spi (
                 REG_IRQ_FLAGS: begin
                     irq_host_clr_mask = reg_wr_data[7:0];
                 end
+                REG_TRACE_DATA: begin
+                    if (!trace_busy) begin
+                        trace_wr_en   = 1'b1;
+                        trace_wr_addr = trace_rd_addr;
+                        trace_wr_data = reg_wr_data;
+                    end
+                end
                 default: ;
             endcase
         end
@@ -612,12 +647,16 @@ module pe_host_spi (
             chain_10                <= 1'b0;
             xbar_ctrl               <= 8'h00;
             xbar_od_mask            <= 8'h00;
+            wire_mem_cfg            <= 16'h0000;
+            hw_clear_go_pulse       <= 1'b0;
             trace_ctrl              <= 8'h00;
+            trace_ctrl_wr_pulse     <= 1'b0;
             trace_clr_pulse         <= 1'b0;
             trace_trig_mask         <= 16'hFFFF;
             trace_trig_val          <= 16'h0000;
             trace_rd_addr           <= 9'd0;
             trace_rd_addr_wr_pulse  <= 1'b0;
+            stream_len              <= 16'h0000;
             c0_mem_addr             <= 9'd0;
             c1_mem_addr             <= 9'd0;
 
@@ -671,6 +710,8 @@ module pe_host_spi (
             miso_bit_reg            <= next_miso_bit;
             miso_shift              <= next_miso_shift;
 
+            hw_clear_go_pulse       <= 1'b0;
+            trace_ctrl_wr_pulse     <= 1'b0;
             trace_clr_pulse         <= 1'b0;
             trace_rd_addr_wr_pulse  <= 1'b0;
             c0_plse_cfg_wr_pulse    <= 1'b0;
@@ -709,7 +750,7 @@ module pe_host_spi (
 
                     if (header_done && bit_cnt == 3'd0 && spi_cmd == 2'b11 && spi_addr[1:0] == 2'b10 && trace_need_pop) begin
                         trace_need_pop <= 1'b0;
-                        if (!(trace_ctrl[0] && !trace_full)) begin
+                        if (!trace_busy) begin
                             trace_rd_addr <= trace_rd_addr + 9'd1;
                         end
                     end
@@ -723,7 +764,7 @@ module pe_host_spi (
                             spi_addr    <= mosi_byte[5:0];
                             if (mosi_byte[7:6] == 2'b00) begin
                                 word_buf <= read_reg_mux(mosi_byte[5:0]);
-                                if (mosi_byte[5:0] == REG_TRACE_RD_DATA && !(trace_ctrl[0] && !trace_full)) begin
+                                if (mosi_byte[5:0] == REG_TRACE_DATA && !trace_busy) begin
                                     trace_rd_addr <= trace_rd_addr + 9'd1;
                                 end else if (mosi_byte[5:0] == REG_C0_FSM_PORT) begin
                                     c0_mem_addr <= c0_mem_addr + 9'd1;
@@ -732,7 +773,7 @@ module pe_host_spi (
                                 end
                             end else if (mosi_byte[7:6] == 2'b11 && mosi_byte[1:0] == 2'b10) begin
                                 word_buf <= trace_rd_data;
-                                if (!(trace_ctrl[0] && !trace_full)) begin
+                                if (!trace_busy) begin
                                     trace_rd_addr <= trace_rd_addr + 9'd1;
                                 end
                             end
@@ -754,11 +795,12 @@ module pe_host_spi (
                             end else if (spi_cmd == 2'b10) begin
                                 if (byte_idx == 2'd3) begin
                                     byte_idx <= 2'd0;
-                                    if (spi_addr[5] == 1'b0) begin
-                                        c0_mem_addr <= c0_mem_addr + 9'd1;
-                                    end else begin
-                                        c1_mem_addr <= c1_mem_addr + 9'd1;
-                                    end
+                                    case (spi_addr[5:4])
+                                        2'b00: c0_mem_addr <= c0_mem_addr + 9'd1;
+                                        2'b10: c1_mem_addr <= c1_mem_addr + 9'd1;
+                                        2'b01: if (!trace_busy) trace_rd_addr <= trace_rd_addr + 9'd1;
+                                        default: ;
+                                    endcase
                                 end else begin
                                     case (byte_idx)
                                         2'd0: word_buf[7:0]   <= mosi_byte;
@@ -804,9 +846,14 @@ module pe_host_spi (
                     end
                     REG_XBAR_CTRL:       xbar_ctrl    <= reg_wr_data[7:0];
                     REG_XBAR_OD_MASK:    xbar_od_mask <= reg_wr_data[7:0];
+                    REG_WIRE_MEM_CFG: begin
+                        wire_mem_cfg      <= reg_wr_data[15:0] & 16'hFF1F;
+                        hw_clear_go_pulse <= reg_wr_data[5];
+                    end
                     REG_TRACE_CTRL: begin
-                        trace_ctrl      <= reg_wr_data[7:0] & 8'h3B;
-                        trace_clr_pulse <= reg_wr_data[2];
+                        trace_ctrl          <= reg_wr_data[7:0] & 8'h3B;
+                        trace_ctrl_wr_pulse <= 1'b1;
+                        trace_clr_pulse     <= reg_wr_data[2];
                     end
                     REG_TRACE_TRIG_MASK: trace_trig_mask <= reg_wr_data[15:0];
                     REG_TRACE_TRIG_VAL:  trace_trig_val  <= reg_wr_data[15:0];
@@ -814,6 +861,12 @@ module pe_host_spi (
                         trace_rd_addr          <= reg_wr_data[8:0];
                         trace_rd_addr_wr_pulse <= 1'b1;
                     end
+                    REG_TRACE_DATA: begin
+                        if (!trace_busy) begin
+                            trace_rd_addr <= trace_rd_addr + 9'd1;
+                        end
+                    end
+                    REG_STREAM_LEN:      stream_len  <= reg_wr_data[15:0] & 16'h07FF;
                     REG_CORE0_MEM_ADDR:  c0_mem_addr <= reg_wr_data[8:0];
                     REG_CORE1_MEM_ADDR:  c1_mem_addr <= reg_wr_data[8:0];
 

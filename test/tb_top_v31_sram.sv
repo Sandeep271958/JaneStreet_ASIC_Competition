@@ -34,11 +34,7 @@ module tb_top_v31_sram (
         .rst_n   (rst_n)
     );
 
-    always @(posedge clk) begin
-        if (trace_seed_en) begin
-            u_dut.u_sram_trace.i_SRAM_1P_behavioral_bm_bist.memory[trace_seed_addr] <= trace_seed_data;
-        end
-    end
+    wire _unused_tb = &{1'b0, trace_seed_en, trace_seed_addr, trace_seed_data};
 
     assign dbg_timestamp  = u_dut.timestamp_q;
     assign dbg_rst_sync_n = u_dut.rst_sync_n;

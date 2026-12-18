@@ -7,7 +7,7 @@ Tiny Tapeout Datasheet & Jane Street ASIC Competition Submission Write-Up
 - **Top Module:** `tt_um_sandeep271958_uplse`
 - **Target Technology:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`), Tiny Tapeout 8×4 Tiles
 - **Nominal System Clock:** **60.0 MHz** (`16.667 ns`, matched to RP2350 demo board `120 MHz / 2`)
-- **Current Branch Status (`T2.6` Signed Off on `main`; `T3.4a-GDS` Hardened & Verified Green on `s3/uplse-v31`, Dec 18, 2026):** **32-bit ISA v3.1** + `pe_fetch` (`3 × RM_IHPSG13_1P_512x32_c2_bm_bist` foundry SRAM macros) + unified `0x00..0x3F` Host SPI + generic `XBAR_OD_MASK[7:0]` + 2-FF input/reset sync closed **`66.40 MHz`** post-RCX slow corner on `main` (**`+1.6060 ns` setup, `+0.2015 ns` fast hold, `0` max-slew/max-cap/DRC/LVS violations, `10/10` precheck, `22/22` GLS**, Run `49263969836`). Branch `s3/uplse-v31` now hardens full **`T3.1–T3.4a` U-PLSE v3.5 Core PHY** (4-state TX/RX Mealy FSM LUTs, `C0/C1_PLSE_BIT_CLKS`, signed-trim RX CDR, HW RX destuffer, symmetric TX+RX `CRC-5/8/15/16/32`, generic `PLSE_PAT_MATCH`, and deterministic fault triggers), closing **`64.03 MHz`** slow (`+0.9761 ns` setup, `+0.1577 ns` fast hold, `0` slew/cap/DRC/LVS/Antenna/Overlap, `100%` IR-drop `0.604 mV`, `precheck` PASS, **`36/36` structural `gl_test` PASS**, Run `50148582413` + `test` `50148582429`); **`T3.4b–T3.4d`** add Tri-Modal 2 KB `pe_trace`, `pe_assert`, and `pe_prng`.
+- **Current Branch Status (`T2.6` Signed Off on `main`; `T3.4a-GDS` Hardened Green & `T3.4b` Local Verified on `s3/uplse-v31`, Dec 18, 2026):** **32-bit ISA v3.1** + `pe_fetch` (`3 × RM_IHPSG13_1P_512x32_c2_bm_bist` foundry SRAM macros) + unified `0x00..0x3F` Host SPI + generic `XBAR_OD_MASK[7:0]` + 2-FF input/reset sync closed **`66.40 MHz`** post-RCX slow corner on `main` (`Run 49263969836`). Branch `s3/uplse-v31` hardened **`T3.1–T3.4a` U-PLSE v3.5 Core PHY** (`64.03 MHz` slow, `+0.9761 ns` setup, `+0.1577 ns` fast hold, `0` slew/cap/DRC/LVS/Antenna/Overlap, `100%` IR-drop `0.604 mV`, `precheck` PASS, **`36/36` structural `gl_test` PASS**, Run `50148582413` + `test` `50148582429`) and now includes **`T3.4b` (`src/pe_trace.sv` Tri-Modal 2 KB Wire Memory)** locally verified across `40/40` Verilator diff + `5/5` clean-room tests; **`T3.4c–T3.4d`** add `pe_assert` and `pe_prng` ahead of `T3.5` GDS hardening.
 - **License:** Apache 2.0
 
 ---
@@ -34,7 +34,7 @@ Each of the two symmetric cores combines:
 3. **Registered 24-Pin Crossbar, Trace SRAM & Host SPI CDC (`src/pe_crossbar.sv`, `src/pe_host_spi.sv`):**
    - **Host SPI Mode 0 Slave (`0x00..0x3F`, `<= 5.0 MHz`):** 2-FF CDC synchronizers on `CS_N`/`SCLK`/`MOSI`, direct registered `HOST_MISO` (`uo_out[0]`), unified little-endian CSRs, `CMD 10` 4-byte `512×32` SRAM IMEM burst loader, `CMD 11` FIFO/trace streaming, and strict `ena == 0` gating across all sideband strobes and `.A_MEN(sram_men_q & ena)`.
    - **2-FF External Input & Reset Sync (`rst_sync_n`):** Async-assert / sync-release reset synchronizer plus 2-FF metastability synchronizers on `ui_in[7:3]`/`uio_in[7:0]` (bypassed only on internal `LOOPBACK_01`/`10`).
-   - **Generic Open-Drain & Dedicated Trace SRAM (`u_sram_trace`):** Zero hardcoded protocol pins—generic `XBAR_OD_MASK[7:0]` across `uio[7:0]`, generic `PLSE_PAT_MATCH`, and the 3rd `512×32` IHP SRAM wired for Host SPI readout (`TRACE_RD_ADDR`/`DATA` & `CMD 11`, returning `0xDEAD_BEEF` while `TRACE_CTRL.en` is active; upgrading to full Tri-Modal `pe_trace` in `T3.4b`).
+   - **Generic Open-Drain & Tri-Modal 2 KB Wire Memory (`u_sram_trace`, `src/pe_trace.sv`):** Zero hardcoded protocol pins—generic `XBAR_OD_MASK[7:0]` across `uio[7:0]`, generic `PLSE_PAT_MATCH`, and the 3rd `512×32` IHP SRAM driven through a strictly FF-registered boundary (`CAPTURE` 16-pin 60 MHz RLE LA + 513-cycle `hw_clear_go`, `REPLAY` zero-bubble waveform playback, `STREAM_TX`/`STREAM_RX` 2 KB packet bursts via `0x23` `STREAM_LEN`, `0x0B` `TRACE_DATA` 32b R/W & `CMD 10/11`, returning `0xDEAD_BEEF` while `trace_busy`).
 
 ---
 
@@ -165,7 +165,7 @@ python3 test/test_t22b_fetch_core.py
 python3 test/test_t23_top_v31.py
 python3 test/verilator_harness.py --module \
   test_core test_plse test_uart test_spi test_i2c test_usb test_protocols \
-  test_t31_fsm_lut test_t33_cdr_destuff_crc32 test_t34a_generic_faults
+  test_t31_fsm_lut test_t33_cdr_destuff_crc32 test_t34a_generic_faults test_t34b_wire_mem
 python3 test/test_t25_clean_room.py
 ```
 
@@ -185,4 +185,4 @@ The ASIC connects directly to a Tiny Tapeout carrier / **Raspberry Pi Pico 2 (RP
 - **Dedicated Outputs (`uo_out[7:0]`):** `[0]=HOST_MISO`, `[1]=STATUS_IRQ`, `[7:2]=PROTO_OUT[5:0]`
 - **Bidirectional (`uio[7:0]`):** `[7:0]=PROTO_IO[7:0]`
 
-> **Verification Summary (Honest Executed Scope):** Local Verilator regressions (`13/13` golden, `4/4` `T2.2b`, `8/8` `T2.3`, `36/36` differential harness, `4/4` `T2.5` clean-room `106.1k` cycles) and strict `-Wall` & `-DFORMAL --assert` lint (`0` warnings) all pass locally on `s3/uplse-v31` (`T3.4a`). `T2.6` hardened GDS/STA/Precheck (`10/10`)/GLS (`22/22`) is CI-signed off on `main` (`49263969836`), and `T3.4a` GDS verification is actively running in CI before proceeding to `T3.4b`–`T3.4d`. See [`docs/TIMING_CLOSURE.md`](TIMING_CLOSURE.md) §6.6–§6.7 and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md) for exact metrics and caught bugs.
+> **Verification Summary (Honest Executed Scope):** Local Verilator regressions (`13/13` golden, `4/4` `T2.2b`, `8/8` `T2.3`, `40/40` differential harness incl. `T3.4b` 1,526 B MTU `STREAM`/RLE/REPLAY, `5/5` clean-room `106.1k` cycles + `T3.4b` Wire Memory) and strict `-Wall` & `-DFORMAL --assert` lint (`0` warnings) all pass locally on `s3/uplse-v31` (`T3.4b`). `T2.6` (`1192892` on `main`) and `T3.4a-GDS` (`930afaf` on `s3/uplse-v31`, Run `50148582413` `64.03 MHz` / `precheck` PASS / `36/36` `gl_test`) are CI-signed off; `T3.4b` CI (`test`/`docs`) runs upon push, with `T3.5` GDS hardening scheduled after `T3.4c`–`T3.4d`. See [`docs/TIMING_CLOSURE.md`](TIMING_CLOSURE.md) §6.6–§6.7 and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md) for exact metrics and caught bugs.

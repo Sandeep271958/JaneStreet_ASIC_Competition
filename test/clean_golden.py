@@ -1,7 +1,7 @@
-"""Clean-room cycle-accurate golden behavioral model for U-PLSE v3.1 (Sprint S2).
+"""Clean-room cycle-accurate golden behavioral model for U-PLSE v3.5 (T3.4b).
 
-Authored strictly from docs/ARCHITECTURE.md (including Section 7.4) without
-inspecting any other repository source, test, assembler, or formal files.
+Authored strictly from docs/ARCHITECTURE.md (including Section 6.1 & Section 7.4)
+without inspecting any other repository source, test, assembler, or formal files.
 Standard library only.
 """
 
@@ -40,6 +40,12 @@ OP_TIME = 0b1001
 OP_CDR_SYNC = 0b1010
 OP_INJ_CTRL = 0b1011
 OP_TRACE_TRIG = 0b1100
+
+# Wire Memory modes (WIRE_MEM_CFG[1:0])
+WM_CAPTURE = 0b00
+WM_REPLAY = 0b01
+WM_STREAM_TX = 0b10
+WM_STREAM_RX = 0b11
 
 # CRC width enum in Sprint S2 (width_sel=100 reserved for S3 pe_plse)
 CRC_WIDTHS = {
@@ -396,16 +402,25 @@ class CleanEmulatorModel:
         self.spi_wbuf = 0
         self.spi_miso_shift = 0
         self.spi_trace_pending = False
-        self.spi_trace_inc_pending = False
         self.miso_out_q = 0
 
-        # Trace SRAM registered read interface
+        # Trace SRAM registered read/write interface & pe_trace Tri-Modal state
         self.trace_sram_ren_q = 0
         self.trace_sram_rd_s1_q = 0
+        self.trace_sram_wen_q = 0
+        self.trace_sram_wdata_q = 0
+        self.trace_sram_men_q = 0
         self.trace_sram_addr_q = 0
         self.trace_sram_dout_q = 0
+        self.trace_rd_buf_q = 0
+        self.trace_host_rd_s1_q = False
+        self.trace_post_wr_fetch_q = False
+        self.hw_clear_go_pulse_q = False
+        self.trace_ctrl_wr_pulse_q = False
+        self.trace_clr_pulse_q = False
+        self.trace_rd_addr_wr_pulse_q = False
 
-        # Global control, status, crossbar, trace registers (Section 7.4.1)
+        # Global control, status, crossbar, wire-memory, trace & v3.5 registers (Section 7.4.1)
         self.c0_en = False
         self.c1_en = False
         self.chain_01 = False
@@ -413,16 +428,52 @@ class CleanEmulatorModel:
         self.irq_flags = 0
         self.xbar_ctrl = 0
         self.xbar_od_mask = 0
+        self.wire_mem_cfg = 0
         self.trace_ctrl = 0
         self.trace_wr_ptr = 0
         self.trace_full = False
         self.trace_wrapped = False
         self.trace_armed = False
         self.trace_triggered = False
+        self.hw_clear_busy = False
+        self.hw_clear_idx = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0
         self.trace_rd_addr = 0
         self.core_mem_addr = [0, 0]
+
+        # T3.4b pe_trace CAPTURE / REPLAY / STREAM internal state
+        self.cap_seen_baseline = False
+        self.cap_prev_bus_q = 0
+        self.cap_delta_cnt_q = 0
+        self.cap_post_rem_q = 0
+        self.prev_trace_mode_q = WM_CAPTURE
+        self.trace_skid_fifo: deque[int] = deque(maxlen=SKID_DEPTH)
+        self.replay_drv_en_q = False
+        self.replay_oe_q = 0
+        self.replay_val_q = 0
+        self.rpl_hold_cnt_q = 0
+        self.rpl_fetch_idx = 0
+        self.rpl_consumed = 0
+        self.stx_word_valid_q = False
+        self.stx_word_q = 0
+        self.stx_hi = 0
+        self.stx_words_done = 0
+        self.stx_fetch_idx = 0
+        self.srx_hi = 0
+        self.srx_lo_buf = 0
+        self.srx_words_done = 0
+
+        # v3.5 additional registers (0x23..0x27, 0x3B..0x3F)
+        self.stream_len = 0
+        self.assert_ctrl = 0
+        self.assert_status = 0
+        self.assert_sel_cfg = [0, 0, 0, 0]
+        self.assert_thresh = [0, 0, 0, 0]
+        self.assert_log = 0
+        self.assert_idx = 0x3C
+        self.prng_seed = 0xACE1_1337
+        self.plse_bit_clks = [1, 1]
 
         # Global 16-bit timestamp
         self.timestamp = 0
@@ -537,7 +588,7 @@ class CleanEmulatorModel:
         prev_mosi_sync0 = self.mosi_sync0
         prev_mosi_sync1 = self.mosi_sync1
 
-        # Snapshot pre-edge crossbar inputs (for registered pe_crossbar & LOOPBACK_01/10)
+        # Snapshot pre-edge crossbar & pe_trace inputs
         c0_pre = self.cores[0]
         c1_pre = self.cores[1]
         pre_c0_out, pre_c0_omask = c0_pre.eff_out_pins(), c0_pre.out_mask
@@ -547,9 +598,50 @@ class CleanEmulatorModel:
         pre_irq_flags = self.irq_flags
         pre_c0_brkpt = c0_pre.brkpt_hit
         pre_c1_brkpt = c1_pre.brkpt_hit
+        pre_uo_out = self.uo_out
+        pre_trace_ctrl = self.trace_ctrl
+        pre_wire_mem_cfg = self.wire_mem_cfg
+        pre_stream_len = self.stream_len
         pre_trace_full = self.trace_full
+        pre_hw_clear_busy = self.hw_clear_busy
+        pre_trace_busy = ((pre_trace_ctrl & 1) and not pre_trace_full) or pre_hw_clear_busy
+        pre_hw_clear_go_pulse = self.hw_clear_go_pulse_q
+        pre_trace_ctrl_wr_pulse = self.trace_ctrl_wr_pulse_q
+        pre_trace_clr_pulse = self.trace_clr_pulse_q
+        pre_trace_rd_addr_wr_pulse = self.trace_rd_addr_wr_pulse_q
+        self.hw_clear_go_pulse_q = False
+        self.trace_ctrl_wr_pulse_q = False
+        self.trace_clr_pulse_q = False
+        self.trace_rd_addr_wr_pulse_q = False
+        pre_replay_drv_en = (
+            self.replay_drv_en_q
+            and bool(pre_trace_ctrl & 1)
+            and ((pre_wire_mem_cfg & 0x3) == WM_REPLAY)
+            and (not pre_trace_full)
+            and (not pre_hw_clear_busy)
+        )
+        pre_replay_oe = self.replay_oe_q
+        pre_replay_val = self.replay_val_q
         pre_xbar_ctrl = self.xbar_ctrl
         pre_xbar_od_mask = self.xbar_od_mask
+
+        # Pre-edge u_sram_trace registered boundary
+        prev_tr_ren = self.trace_sram_ren_q
+        prev_tr_s1 = self.trace_sram_rd_s1_q
+        prev_tr_dout = self.trace_sram_dout_q
+        prev_tr_wen = self.trace_sram_wen_q
+        prev_tr_men = self.trace_sram_men_q
+        prev_tr_addr = self.trace_sram_addr_q
+        prev_tr_wdata = self.trace_sram_wdata_q
+
+        if prev_tr_wen and prev_tr_men:
+            self.trace_sram[prev_tr_addr & 0x1FF] = prev_tr_wdata & 0xFFFF_FFFF
+        next_tr_dout = (
+            self.trace_sram[prev_tr_addr & 0x1FF] & 0xFFFF_FFFF
+            if (prev_tr_ren and prev_tr_men)
+            else prev_tr_dout
+        )
+        next_tr_s1 = prev_tr_ren
 
         # Update 2-FF synchronizers (SPEC-24: all 8 bits of ui_in and uio_in)
         self.ext_ui_sync0 = ui_in & 0xFF
@@ -569,14 +661,6 @@ class CleanEmulatorModel:
         self.mosi_sync1 = prev_mosi_sync0
 
         # --------------------------------------------------------------
-        # Trace SRAM registered boundary (A_ADDR -> A_DOUT on ren_q)
-        # --------------------------------------------------------------
-        if self.trace_sram_ren_q:
-            self.trace_sram_dout_q = self.trace_sram[self.trace_sram_addr_q & 0x1FF] & 0xFFFF_FFFF
-        self.trace_sram_rd_s1_q = self.trace_sram_ren_q
-        self.trace_sram_ren_q = 0
-
-        # --------------------------------------------------------------
         # Host SPI Slave (combinational strobes fire on Cycle T;
         # registered CSR writes are staged in events["reg_wr"] for T+1)
         # --------------------------------------------------------------
@@ -586,6 +670,9 @@ class CleanEmulatorModel:
             sclk=prev_sclk_sync1,
             sclk_prev=prev_sclk_prev,
             mosi=prev_mosi_sync1,
+            pre_trace_busy=pre_trace_busy,
+            prev_tr_s1=prev_tr_s1,
+            prev_tr_dout=prev_tr_dout,
         )
 
         # --------------------------------------------------------------
@@ -615,11 +702,17 @@ class CleanEmulatorModel:
 
         chain_pushes: list[tuple[int, int]] = []
         od_lsb_writes: list[int | None] = [None, None]
+        trace_marks: list[bool] = [False, False]
+        trace_cmds: list[int | None] = [None, None]
         irq_sets = 0
         irq_clrs = 0
         pre_tx_full = [
             len(self.cores[0].tx_fifo) >= FIFO_DEPTH,
             len(self.cores[1].tx_fifo) >= FIFO_DEPTH,
+        ]
+        pre_rx_empty = [
+            len(self.cores[0].rx_fifo) == 0,
+            len(self.cores[1].rx_fifo) == 0,
         ]
 
         for cid in (0, 1):
@@ -653,7 +746,7 @@ class CleanEmulatorModel:
                 core.ir_parity_checked_q = False
                 continue
 
-            c_sets, c_clrs, c_chain, c_od = self._step_core(
+            c_sets, c_clrs, c_chain, c_od, c_tmark, c_tcmd = self._step_core(
                 cid, pin_buses[cid], pre_peer_tx_full=pre_tx_full[1 - cid]
             )
             irq_sets |= c_sets
@@ -661,6 +754,8 @@ class CleanEmulatorModel:
             if c_chain is not None:
                 chain_pushes.append(c_chain)
             od_lsb_writes[cid] = c_od
+            trace_marks[cid] = c_tmark
+            trace_cmds[cid] = c_tcmd
 
             # Section 7.4.2 (SPEC-18): dbg_step_c* W1P clears brkpt_hit and latches
             # dbg_step_allow at posedge T (independent of div_cnt), so the halted
@@ -679,26 +774,79 @@ class CleanEmulatorModel:
         elif od_lsb_writes[0] is not None:
             self.xbar_od_mask = (self.xbar_od_mask & 0xE0) | (od_lsb_writes[0] & 0x1F)
 
-        # Section 7.4.4 (SPEC-22): Execute host_rx_pop at posedge T after cores evaluate pre-edge rx_fifo_full
-        rx_pop_cid = host_events["rx_pop"]
-        if rx_pop_cid is not None and not sw_rst[rx_pop_cid] and len(self.cores[rx_pop_cid].rx_fifo) > 0:
-            self.cores[rx_pop_cid].rx_fifo.popleft()
+        # --------------------------------------------------------------
+        # Tri-Modal 2 KB Wire Memory (pe_trace) + FIFO Arbiter (T3.4b)
+        # --------------------------------------------------------------
+        chain_targets = {t_cid for t_cid, _ in chain_pushes}
+        host_tx_target = host_tx_push[0] if host_tx_push is not None else None
+        host_rx_pop_cid = host_events["rx_pop"]
 
-        # Section 7.4.4: On TX_FIFO collision (host_tx_push && chain_rx_push), chain_rx wins
-        chain_targets: set[int] = set()
+        trace_bus = (
+            ((pre_uo_out & 0xFC) << 8)
+            | (((prev_ext_ui_sync1 >> 4) & 0x3) << 8)
+            | (prev_ext_uio_sync1 & 0xFF)
+        )
+        stream_tx_push, stream_rx_pop_cid = self._step_pe_trace(
+            pre_trace_ctrl=pre_trace_ctrl,
+            pre_wire_mem_cfg=pre_wire_mem_cfg,
+            pre_stream_len=pre_stream_len,
+            pre_trace_full=pre_trace_full,
+            pre_hw_clear_busy=pre_hw_clear_busy,
+            pre_trace_busy=pre_trace_busy,
+            pre_hw_clear_go_pulse=pre_hw_clear_go_pulse,
+            pre_trace_ctrl_wr_pulse=pre_trace_ctrl_wr_pulse,
+            pre_trace_clr_pulse=pre_trace_clr_pulse,
+            pre_trace_rd_addr_wr_pulse=pre_trace_rd_addr_wr_pulse,
+            prev_tr_s1=prev_tr_s1,
+            prev_tr_dout=prev_tr_dout,
+            next_tr_s1=next_tr_s1,
+            next_tr_dout=next_tr_dout,
+            trace_bus=trace_bus,
+            trace_marks=trace_marks,
+            trace_cmds=trace_cmds,
+            host_events=host_events,
+            sw_rst=sw_rst,
+            pre_tx_full=pre_tx_full,
+            pre_rx_empty=pre_rx_empty,
+            chain_targets=chain_targets,
+            host_tx_target=host_tx_target,
+            host_rx_pop_cid=host_rx_pop_cid,
+        )
+
+        # Section 7.4.4 (SPEC-22): Execute RX_FIFO pops at posedge T after cores evaluate pre-edge rx_fifo_full
+        # Priority: host_rx_pop > stream_rx_pop
+        if host_rx_pop_cid is not None and not sw_rst[host_rx_pop_cid] and len(self.cores[host_rx_pop_cid].rx_fifo) > 0:
+            self.cores[host_rx_pop_cid].rx_fifo.popleft()
+        if (
+            stream_rx_pop_cid is not None
+            and stream_rx_pop_cid != host_rx_pop_cid
+            and not sw_rst[stream_rx_pop_cid]
+            and len(self.cores[stream_rx_pop_cid].rx_fifo) > 0
+        ):
+            self.cores[stream_rx_pop_cid].rx_fifo.popleft()
+
+        # Section 7.4.4: TX_FIFO write priority: chain_rx_push > host_tx_push > stream_tx_push
         for t_cid, t_val in chain_pushes:
-            chain_targets.add(t_cid)
             if len(self.cores[t_cid].tx_fifo) < FIFO_DEPTH:
                 self.cores[t_cid].tx_fifo.append(t_val & 0xFFFF)
         if host_tx_push is not None:
             t_cid, t_val = host_tx_push
             if t_cid not in chain_targets and len(self.cores[t_cid].tx_fifo) < FIFO_DEPTH:
                 self.cores[t_cid].tx_fifo.append(t_val & 0xFFFF)
+        if stream_tx_push is not None:
+            t_cid, t_val = stream_tx_push
+            if (
+                not sw_rst[t_cid]
+                and t_cid not in chain_targets
+                and host_tx_target != t_cid
+                and len(self.cores[t_cid].tx_fifo) < FIFO_DEPTH
+            ):
+                self.cores[t_cid].tx_fifo.append(t_val & 0xFFFF)
 
         # --------------------------------------------------------------
         # Section 7.4.4 (SPEC-14): Registered pe_crossbar from post-step next_*
         # core outputs (pre-reset on sw_rst), pre-edge xbar_ctrl/od_mask,
-        # and next_core_irq_flags (before host W1C) + direct HOST_MISO.
+        # pre-edge REPLAY outputs, and next_core_irq_flags + direct HOST_MISO.
         # --------------------------------------------------------------
         xb_c0_out = pre_c0_out if sw_rst[0] else c0_pre.eff_out_pins()
         xb_c0_omask = pre_c0_omask if sw_rst[0] else c0_pre.out_mask
@@ -725,6 +873,9 @@ class CleanEmulatorModel:
             trace_full=pre_trace_full,
             xbar_ctrl=pre_xbar_ctrl,
             xbar_od_mask=pre_xbar_od_mask,
+            replay_drv_en=pre_replay_drv_en,
+            replay_oe=pre_replay_oe,
+            replay_val=pre_replay_val,
         )
 
         # --------------------------------------------------------------
@@ -752,6 +903,9 @@ class CleanEmulatorModel:
         sclk: int,
         sclk_prev: int,
         mosi: int,
+        pre_trace_busy: bool,
+        prev_tr_s1: int,
+        prev_tr_dout: int,
     ) -> dict:
         events: dict = {
             "c0_sw_rst": False,
@@ -759,6 +913,8 @@ class CleanEmulatorModel:
             "c0_dbg_step": False,
             "c1_dbg_step": False,
             "imem_wr": None,
+            "trace_sram_wr": None,
+            "trace_rd_req": False,
             "tx_push": None,
             "rx_pop": None,
             "irq_host_clr": 0,
@@ -767,12 +923,9 @@ class CleanEmulatorModel:
         }
 
         # Complete Trace SRAM read into spi_rdata once dout_q is valid
-        if self.spi_trace_pending and self.trace_sram_rd_s1_q:
-            self.spi_rdata = self.trace_sram_dout_q & 0xFFFF_FFFF
+        if self.spi_trace_pending and prev_tr_s1:
+            self.spi_rdata = prev_tr_dout & 0xFFFF_FFFF
             self.spi_trace_pending = False
-            if self.spi_trace_inc_pending:
-                self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
-                self.spi_trace_inc_pending = False
 
         if cs_n == 1:
             self.spi_bit_cnt = 0
@@ -807,9 +960,9 @@ class CleanEmulatorModel:
                     self.spi_wbuf = 0
 
                     if self.spi_cmd == 0b00:
-                        self._prepare_reg_read(self.spi_addr, events)
+                        self._prepare_reg_read(self.spi_addr, events, pre_trace_busy)
                     elif self.spi_cmd == 0b11 and (self.spi_addr & 0x3) == 0b10:
-                        self._start_trace_read(auto_inc=True)
+                        self._start_trace_read(events, pre_trace_busy)
                 else:
                     pbyte = self.spi_byte_cnt - 1
                     self.spi_byte_cnt += 1
@@ -825,10 +978,14 @@ class CleanEmulatorModel:
                         lane = pbyte & 0x3
                         self.spi_wbuf |= rx_byte << (8 * lane)
                         if lane == 3:
-                            cid = (self.spi_addr >> 5) & 1
-                            waddr = self.core_mem_addr[cid] & 0x1FF
-                            events["imem_wr"] = (cid, waddr, self.spi_wbuf & 0xFFFF_FFFF)
-                            events["mem_addr_inc"].append(cid)
+                            target_sel = (self.spi_addr >> 4) & 0x3
+                            if target_sel in (0b00, 0b10):
+                                cid = 0 if target_sel == 0b00 else 1
+                                waddr = self.core_mem_addr[cid] & 0x1FF
+                                events["imem_wr"] = (cid, waddr, self.spi_wbuf & 0xFFFF_FFFF)
+                                events["mem_addr_inc"].append(cid)
+                            elif target_sel == 0b01:
+                                events["trace_sram_wr"] = self.spi_wbuf & 0xFFFF_FFFF
                             self.spi_wbuf = 0
                     elif self.spi_cmd == 0b11:
                         sub = self.spi_addr & 0x3
@@ -840,7 +997,7 @@ class CleanEmulatorModel:
                                 self.spi_wbuf = 0
                         elif sub == 0b10:
                             if (pbyte & 0x3) == 3:
-                                self._start_trace_read(auto_inc=True)
+                                self._start_trace_read(events, pre_trace_busy)
             else:
                 self.spi_bit_cnt += 1
 
@@ -861,30 +1018,26 @@ class CleanEmulatorModel:
 
         return events
 
-    def _start_trace_read(self, auto_inc: bool) -> None:
-        trace_en = bool(self.trace_ctrl & 1)
-        if trace_en and not self.trace_full:
+    def _start_trace_read(self, events: dict, pre_trace_busy: bool) -> None:
+        if pre_trace_busy:
             self.spi_rdata = TRACE_BUSY_SENTINEL
             self.spi_trace_pending = False
-            self.spi_trace_inc_pending = False
         else:
-            self.trace_sram_addr_q = self.trace_rd_addr & 0x1FF
-            self.trace_sram_ren_q = 1
             self.spi_trace_pending = True
-            self.spi_trace_inc_pending = auto_inc
+            events["trace_rd_req"] = True
 
     def _reg_width_bytes(self, addr: int) -> int:
-        if addr in (0x00, 0x02, 0x03, 0x04, 0x06):
+        if addr in (0x00, 0x02, 0x03, 0x04, 0x06, 0x3C):
             return 1
-        if addr in (0x0B, 0x19, 0x1A, 0x1C, 0x31, 0x32, 0x34):
+        if addr in (0x0B, 0x19, 0x1A, 0x1C, 0x26, 0x27, 0x31, 0x32, 0x34, 0x3B, 0x3D):
             return 4
         if addr in (0x11, 0x17, 0x1B, 0x1D, 0x29, 0x2F, 0x33, 0x35):
             return 1
         return 2
 
-    def _prepare_reg_read(self, addr: int, events: dict) -> None:
-        if addr == 0x0B:  # TRACE_RD_DATA
-            self._start_trace_read(auto_inc=True)
+    def _prepare_reg_read(self, addr: int, events: dict, pre_trace_busy: bool) -> None:
+        if addr == 0x0B:  # TRACE_DATA
+            self._start_trace_read(events, pre_trace_busy)
             return
         if addr == 0x22:  # C0 RX_FIFO: capture pre-edge head, defer pop to posedge T (SPEC-22)
             c0 = self.cores[0]
@@ -927,7 +1080,7 @@ class CleanEmulatorModel:
         if addr == 0x04:
             return self.xbar_od_mask & 0xFF
         if addr == 0x05:
-            return 0x0000  # XBAR_PIN_MAP retired in v3.1
+            return self.wire_mem_cfg & 0xFF1F
         if addr == 0x06:
             return self.trace_ctrl & 0x3B
         if addr == 0x07:
@@ -937,6 +1090,7 @@ class CleanEmulatorModel:
                 | ((1 if self.trace_wrapped else 0) << 10)
                 | ((1 if self.trace_armed else 0) << 11)
                 | ((1 if self.trace_triggered else 0) << 12)
+                | ((1 if self.hw_clear_busy else 0) << 13)
             )
         if addr == 0x08:
             return self.trace_trig_mask & 0xFFFF
@@ -957,6 +1111,27 @@ class CleanEmulatorModel:
             return self._read_core_reg(0, addr - 0x10)
         if 0x28 <= addr <= 0x3A:
             return self._read_core_reg(1, addr - 0x28)
+
+        if addr == 0x23:
+            return self.stream_len & 0x07FF
+        if addr == 0x24:
+            return self.assert_ctrl & 0xFFFF
+        if addr == 0x25:
+            return self.assert_status & 0xFFFF
+        if addr == 0x26:
+            return self.assert_sel_cfg[self.assert_idx & 0x3] & 0xFFFF_FFFF
+        if addr == 0x27:
+            return self.assert_thresh[self.assert_idx & 0x3] & 0xFFFF_FFFF
+        if addr == 0x3B:
+            return self.assert_log & 0xFFFF_FFFF
+        if addr == 0x3C:
+            return self.assert_idx & 0x3F
+        if addr == 0x3D:
+            return self.prng_seed & 0xFFFF_FFFF
+        if addr == 0x3E:
+            return self.plse_bit_clks[0] & 0xFFFF
+        if addr == 0x3F:
+            return self.plse_bit_clks[1] & 0xFFFF
         return 0
 
     def _read_core_reg(self, cid: int, off: int) -> int:
@@ -1021,6 +1196,9 @@ class CleanEmulatorModel:
         if addr == 0x02:
             events["irq_host_clr"] |= val & 0xFF
             return
+        if addr == 0x0B:  # TRACE_DATA write fires on Cycle T when !trace_busy
+            events["trace_sram_wr"] = val & 0xFFFF_FFFF
+            return
         if addr in (0x1F, 0x37):  # plse_fsm_wr strobe fires on Cycle T; addr auto-inc at T+1
             cid = 0 if addr == 0x1F else 1
             idx = self.core_mem_addr[cid] & 0x1F
@@ -1049,16 +1227,16 @@ class CleanEmulatorModel:
         if addr == 0x04:
             self.xbar_od_mask = val & 0xFF
             return
+        if addr == 0x05:
+            self.wire_mem_cfg = val & 0xFF1F
+            if val & 0x20:
+                self.hw_clear_go_pulse_q = True
+            return
         if addr == 0x06:
             self.trace_ctrl = val & 0x3B
-            if val & 0x02:
-                self.trace_armed = True
-            if val & 0x04:  # W1P clr strobe
-                self.trace_wr_ptr = 0
-                self.trace_full = False
-                self.trace_wrapped = False
-                self.trace_armed = False
-                self.trace_triggered = False
+            self.trace_ctrl_wr_pulse_q = True
+            if val & 0x04:
+                self.trace_clr_pulse_q = True
             return
         if addr == 0x08:
             self.trace_trig_mask = val & 0xFFFF
@@ -1068,7 +1246,7 @@ class CleanEmulatorModel:
             return
         if addr == 0x0A:
             self.trace_rd_addr = val & 0x1FF
-            self._start_trace_read(auto_inc=False)
+            self.trace_rd_addr_wr_pulse_q = True
             return
         if addr == 0x0E:
             self.core_mem_addr[0] = val & 0x1FF
@@ -1081,6 +1259,30 @@ class CleanEmulatorModel:
             self._write_core_reg(0, addr - 0x10, val)
         elif 0x28 <= addr <= 0x3A:
             self._write_core_reg(1, addr - 0x28, val)
+        elif addr == 0x23:
+            self.stream_len = val & 0x07FF
+        elif addr == 0x24:
+            self.assert_ctrl = val & 0xFFFF
+        elif addr == 0x25:
+            # W1C [3:0] and clear violation count on 0xFF write to [15:8]
+            self.assert_status &= ~(val & 0x000F)
+            if ((val >> 8) & 0xFF) == 0xFF:
+                self.assert_status &= 0x00FF
+        elif addr == 0x26:
+            self.assert_sel_cfg[self.assert_idx & 0x3] = val & 0xFFFF_FFFF
+        elif addr == 0x27:
+            self.assert_thresh[self.assert_idx & 0x3] = val & 0xFFFF_FFFF
+        elif addr == 0x3C:
+            self.assert_idx = val & 0x3F
+        elif addr == 0x3D:
+            v32 = val & 0xFFFF_FFFF
+            self.prng_seed = 0xACE1_1337 if v32 == 0 else v32
+        elif addr == 0x3E:
+            v16 = val & 0xFFFF
+            self.plse_bit_clks[0] = 1 if v16 == 0 else v16
+        elif addr == 0x3F:
+            v16 = val & 0xFFFF
+            self.plse_bit_clks[1] = 1 if v16 == 0 else v16
 
     def _write_core_reg(self, cid: int, off: int, val: int) -> None:
         c = self.cores[cid]
@@ -1135,12 +1337,14 @@ class CleanEmulatorModel:
         cid: int,
         pin_bus: int,
         pre_peer_tx_full: bool = False,
-    ) -> tuple[int, int, tuple[int, int] | None, int | None]:
+    ) -> tuple[int, int, tuple[int, int] | None, int | None, bool, int | None]:
         c = self.cores[cid]
         irq_sets = 0
         irq_clrs = 0
         chain_push: tuple[int, int] | None = None
         od_lsb_wr: int | None = None
+        trace_mark = False
+        trace_cmd: int | None = None
 
         prev_dout = c.sram_dout_q
 
@@ -1155,7 +1359,7 @@ class CleanEmulatorModel:
             c.ir_valid_q = False
             c.fetch_state = FETCH_REFILL1
             self._tick_divider_on_stall(c)
-            return (0, 0, None, None)
+            return (0, 0, None, None, False, None)
 
         if c.fetch_state == FETCH_REFILL1:
             if c.sram_ren_q:
@@ -1166,7 +1370,7 @@ class CleanEmulatorModel:
             c.sram_men_q = 1
             c.fetch_state = FETCH_REFILL2
             self._tick_divider_on_stall(c)
-            return (0, 0, None, None)
+            return (0, 0, None, None, False, None)
 
         if c.fetch_state == FETCH_REFILL2:
             c.ir_q = prev_dout
@@ -1181,7 +1385,7 @@ class CleanEmulatorModel:
             c.sram_men_q = 1
             c.fetch_state = FETCH_RUN
             self._tick_divider_on_stall(c)
-            return (0, 0, None, None)
+            return (0, 0, None, None, False, None)
 
         # --------------------------------------------------------------
         # FETCH_RUN: Parity, Breakpoint, Divider, Delay, & ISA
@@ -1216,6 +1420,11 @@ class CleanEmulatorModel:
                 else:
                     c.stalled_out = False
                     c.exec_pending = False
+                    if ex_result["trace_cmd"] is not None:
+                        if ex_result["trace_cmd"] == 0:
+                            trace_mark = True
+                        else:
+                            trace_cmd = ex_result["trace_cmd"]
                     if ex_result["branch"]:
                         taken_branch = True
                         branch_target = ex_result["target"]
@@ -1246,6 +1455,13 @@ class CleanEmulatorModel:
                         c.stalled_out = False
                         c.dbg_step_allow = False
                         c.delay_cnt = (ir >> 16) & 0x1F
+                        if (ir >> 26) & 1:
+                            trace_mark = True
+                        if ex_result["trace_cmd"] is not None:
+                            if ex_result["trace_cmd"] == 0:
+                                trace_mark = True
+                            else:
+                                trace_cmd = ex_result["trace_cmd"]
                         if ex_result["branch"]:
                             taken_branch = True
                             branch_target = ex_result["target"]
@@ -1269,7 +1485,7 @@ class CleanEmulatorModel:
             c.ir_parity_checked_q = False
             c.side_set_applied_for_ir = False
             c.fetch_state = FETCH_REFILL1
-            return (irq_sets, irq_clrs, chain_push, od_lsb_wr)
+            return (irq_sets, irq_clrs, chain_push, od_lsb_wr, trace_mark, trace_cmd)
 
         cur_skid = len(c.skid_fifo)
         cur_ren = c.sram_ren_q
@@ -1301,7 +1517,7 @@ class CleanEmulatorModel:
         c.sram_ren_q = next_ren
         c.sram_men_q = next_ren
 
-        return (irq_sets, irq_clrs, chain_push, od_lsb_wr)
+        return (irq_sets, irq_clrs, chain_push, od_lsb_wr, trace_mark, trace_cmd)
 
     def _tick_divider_on_stall(self, c: CoreState) -> None:
         if c.div_cnt > 0:
@@ -1431,6 +1647,7 @@ class CleanEmulatorModel:
             "chain_push": None,
             "od_lsb_wr": None,
             "cdr_reloaded": False,
+            "trace_cmd": None,
         }
 
         if op == OP_JMP:
@@ -1835,9 +2052,473 @@ class CleanEmulatorModel:
                 c.fault_flip_pending = True
 
         elif op == OP_TRACE_TRIG:
-            pass  # Sprint S2 stubbed pe_trace
+            res["trace_cmd"] = (opnd >> 10) & 0x3
 
         return res
+
+    # ------------------------------------------------------------------
+    # Tri-Modal 2 KB Wire Memory (pe_trace, T3.4b)
+    # ------------------------------------------------------------------
+    def _reset_pe_trace_internal(self) -> None:
+        self.cap_seen_baseline = False
+        self.cap_prev_bus_q = 0
+        self.cap_delta_cnt_q = 0
+        self.cap_post_rem_q = 0
+        self.prev_trace_mode_q = WM_CAPTURE
+        self.trace_skid_fifo.clear()
+        self.replay_drv_en_q = False
+        self.replay_oe_q = 0
+        self.replay_val_q = 0
+        self.rpl_hold_cnt_q = 0
+        self.rpl_fetch_idx = 0
+        self.rpl_consumed = 0
+        self.stx_word_valid_q = False
+        self.stx_word_q = 0
+        self.stx_hi = 0
+        self.stx_words_done = 0
+        self.stx_fetch_idx = 0
+        self.srx_hi = 0
+        self.srx_lo_buf = 0
+        self.srx_words_done = 0
+
+    def _inc_trace_wr_ptr(self) -> None:
+        if self.trace_wr_ptr == 511:
+            self.trace_wrapped = True
+        self.trace_wr_ptr = (self.trace_wr_ptr + 1) & 0x1FF
+
+    def _load_replay_word(self, word32: int, eff_words: int, replay_loop: bool, fuzz_en: bool) -> None:
+        val = word32 & 0xFF
+        oe = (word32 >> 8) & 0xFF
+        delta = (word32 >> 16) & 0x3FFF
+        if fuzz_en:
+            prng = 0  # pe_prng added in T3.4d
+            if ((prng >> 4) & 0xF) == 0xF:
+                val ^= 1 << (prng & 0x7)
+            d_sel = (prng >> 9) & 0x7
+            if d_sel == 0b100:
+                delta = max(0, delta - 1)
+            elif d_sel == 0b101:
+                delta = min(0x3FFF, delta + 1)
+        self.replay_drv_en_q = True
+        self.replay_oe_q = oe
+        self.replay_val_q = val
+        self.rpl_hold_cnt_q = delta
+        self._inc_trace_wr_ptr()
+        self.rpl_consumed += 1
+        if self.rpl_consumed >= eff_words and replay_loop:
+            self.rpl_consumed = 0
+            self.trace_wrapped = True
+
+    def _step_pe_trace(
+        self,
+        pre_trace_ctrl: int,
+        pre_wire_mem_cfg: int,
+        pre_stream_len: int,
+        pre_trace_full: bool,
+        pre_hw_clear_busy: bool,
+        pre_trace_busy: bool,
+        pre_hw_clear_go_pulse: bool,
+        pre_trace_ctrl_wr_pulse: bool,
+        pre_trace_clr_pulse: bool,
+        pre_trace_rd_addr_wr_pulse: bool,
+        prev_tr_s1: int,
+        prev_tr_dout: int,
+        next_tr_s1: int,
+        next_tr_dout: int,
+        trace_bus: int,
+        trace_marks: list[bool],
+        trace_cmds: list[int | None],
+        host_events: dict,
+        sw_rst: list[bool],
+        pre_tx_full: list[bool],
+        pre_rx_empty: list[bool],
+        chain_targets: set[int],
+        host_tx_target: int | None,
+        host_rx_pop_cid: int | None,
+    ) -> tuple[tuple[int, int] | None, int | None]:
+        # Always advance SRAM A_DOUT capture boundary
+        self.trace_sram_dout_q = next_tr_dout
+        self.trace_sram_rd_s1_q = next_tr_s1
+
+        # Update trace_rd_buf_q when a host fetch completes
+        if self.trace_host_rd_s1_q and prev_tr_s1:
+            self.trace_rd_buf_q = prev_tr_dout & 0xFFFF_FFFF
+            self.trace_host_rd_s1_q = False
+
+        # Default: clear one-cycle SRAM launch strobes unless driven below
+        self.trace_sram_ren_q = 0
+        self.trace_sram_wen_q = 0
+        self.trace_sram_men_q = 0
+
+        stream_tx_push: tuple[int, int] | None = None
+        stream_rx_pop_cid: int | None = None
+
+        en = bool(pre_trace_ctrl & 0x01)
+        mode = pre_wire_mem_cfg & 0x03
+        pre_mode_eq = mode == self.prev_trace_mode_q
+        self.prev_trace_mode_q = mode
+        target_cid = (pre_wire_mem_cfg >> 2) & 0x01
+        replay_loop = bool((pre_wire_mem_cfg >> 3) & 0x01)
+        replay_fuzz_en = bool((pre_wire_mem_cfg >> 4) & 0x01)
+        post_trig_cnt = (pre_wire_mem_cfg >> 8) & 0xFF
+        wc = pre_stream_len & 0x3FF
+        eff_words = 512 if (wc == 0 or wc > 512) else wc
+        odd_halfword_last = bool((pre_stream_len >> 10) & 0x01)
+
+        cap_active = en and (mode == WM_CAPTURE) and (not pre_trace_full) and (not pre_hw_clear_busy) and pre_mode_eq
+        rpl_active = en and (mode == WM_REPLAY) and (not pre_trace_full) and (not pre_hw_clear_busy) and pre_mode_eq
+        stx_active = en and (mode == WM_STREAM_TX) and (not pre_trace_full) and (not pre_hw_clear_busy) and pre_mode_eq
+        srx_active = en and (mode == WM_STREAM_RX) and (not pre_trace_full) and (not pre_hw_clear_busy) and pre_mode_eq
+
+        # Reset inactive mode internals cleanly
+        if not cap_active:
+            self.cap_seen_baseline = False
+            self.cap_delta_cnt_q = 0
+            self.cap_post_rem_q = 0
+        if not rpl_active:
+            self.replay_drv_en_q = False
+            self.rpl_hold_cnt_q = 0
+            self.rpl_fetch_idx = 0
+            self.rpl_consumed = 0
+        if not stx_active:
+            self.stx_word_valid_q = False
+            self.stx_word_q = 0
+            self.stx_hi = 0
+            self.stx_words_done = 0
+            self.stx_fetch_idx = 0
+        if not srx_active:
+            self.srx_hi = 0
+            self.srx_lo_buf = 0
+            self.srx_words_done = 0
+        if not (rpl_active or stx_active):
+            self.trace_skid_fifo.clear()
+
+        # --------------------------------------------------------------
+        # 1. Hardware 513-cycle wipe (hw_clear_busy) & 1-cycle SPI pulses (SPEC-31)
+        # --------------------------------------------------------------
+        if pre_hw_clear_busy:
+            if self.hw_clear_idx < TRACE_DEPTH:
+                self.trace_sram_addr_q = self.hw_clear_idx
+                self.trace_sram_wdata_q = 0
+                self.trace_sram_wen_q = 1
+                self.trace_sram_men_q = 1
+                self.hw_clear_idx += 1
+            else:
+                # Cycle 513 commit: addr 511 just wrote into SRAM at top of step
+                self.hw_clear_busy = False
+                self.hw_clear_idx = 0
+                self.trace_rd_buf_q = 0
+                self.trace_wr_ptr = 0
+                self.trace_full = False
+                self.trace_wrapped = False
+                self.trace_armed = False
+                self.trace_triggered = False
+                self._reset_pe_trace_internal()
+            return (None, None)
+
+        if pre_trace_clr_pulse:
+            self.trace_wr_ptr = 0
+            self.trace_full = False
+            self.trace_wrapped = False
+            self.trace_armed = False
+            self.trace_triggered = False
+            self._reset_pe_trace_internal()
+            return (None, None)
+
+        pre_la_armed = self.trace_armed
+        if (
+            pre_trace_ctrl_wr_pulse
+            and bool(pre_trace_ctrl & 0x02)
+            and (not pre_trace_full)
+            and (not self.trace_triggered)
+        ):
+            self.trace_armed = True
+
+        if pre_hw_clear_go_pulse and (not pre_trace_busy):
+            self.hw_clear_busy = True
+            self.hw_clear_idx = 0
+            return (None, None)
+
+        # --------------------------------------------------------------
+        # 2. Idle / Full: Host SRAM port ownership (!pre_trace_busy)
+        # --------------------------------------------------------------
+        if not pre_trace_busy:
+            if host_events["trace_sram_wr"] is not None:
+                self.trace_sram_addr_q = self.trace_rd_addr & 0x1FF
+                self.trace_sram_wdata_q = host_events["trace_sram_wr"] & 0xFFFF_FFFF
+                self.trace_sram_wen_q = 1
+                self.trace_sram_men_q = 1
+                self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
+                self.trace_post_wr_fetch_q = True
+            elif host_events["trace_rd_req"]:
+                self.trace_sram_addr_q = self.trace_rd_addr & 0x1FF
+                self.trace_sram_ren_q = 1
+                self.trace_sram_men_q = 1
+                self.trace_host_rd_s1_q = True
+                self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
+                self.trace_post_wr_fetch_q = False
+            elif pre_trace_rd_addr_wr_pulse or self.trace_post_wr_fetch_q:
+                self.trace_post_wr_fetch_q = False
+                self.trace_sram_addr_q = self.trace_rd_addr & 0x1FF
+                self.trace_sram_ren_q = 1
+                self.trace_sram_men_q = 1
+                self.trace_host_rd_s1_q = True
+            return (None, None)
+
+        # --------------------------------------------------------------
+        # 3. Active Mode 00: CAPTURE (gated on mode == prev_mode_q)
+        # --------------------------------------------------------------
+        if cap_active:
+            c0_mark, c1_mark = trace_marks[0], trace_marks[1]
+            marker = c0_mark or c1_mark
+            ctrl_cmd = trace_cmds[0] if trace_cmds[0] is not None else trace_cmds[1]
+            arm_la = ctrl_cmd == 0b01
+            trigger_now = ctrl_cmd == 0b10
+            stop_la = ctrl_cmd == 0b11
+
+            if stop_la:
+                self.trace_full = True
+                self.trace_armed = False
+                return (None, None)
+
+            wrap_en = bool((pre_trace_ctrl >> 3) & 1)
+            trig_mode = (pre_trace_ctrl >> 4) & 0x3
+            pat_match = (self.trace_trig_mask != 0) and (
+                (trace_bus & self.trace_trig_mask) == (self.trace_trig_val & self.trace_trig_mask)
+            )
+            ext_freeze_la = False  # pe_assert added in T3.4c
+
+            if trig_mode == 0b00:
+                trig_cond = (not wrap_en) or pat_match or marker or trigger_now or ext_freeze_la
+            elif trig_mode == 0b01:
+                trig_cond = (pre_la_armed and pat_match) or trigger_now or ext_freeze_la
+            elif trig_mode == 0b10:
+                trig_cond = marker or trigger_now or ext_freeze_la
+            else:
+                trig_cond = (pre_la_armed and pat_match) or marker or trigger_now or ext_freeze_la
+
+            trig_fires = (not self.trace_triggered) and trig_cond
+            if arm_la and not self.trace_triggered and not trig_fires:
+                self.trace_armed = True
+
+            if wrap_en or self.trace_triggered or trig_fires:
+                log_now = (
+                    (not self.cap_seen_baseline)
+                    or trig_fires
+                    or marker
+                    or (trace_bus != self.cap_prev_bus_q)
+                    or (self.cap_delta_cnt_q == 0x3FFF)
+                )
+                if log_now:
+                    if c0_mark:
+                        trig_src = 0b01
+                    elif c1_mark:
+                        trig_src = 0b10
+                    elif (not self.cap_seen_baseline) or trig_fires or (trace_bus != self.cap_prev_bus_q):
+                        trig_src = 0b00
+                    else:
+                        trig_src = 0b11
+
+                    entry32 = ((trig_src & 0x3) << 30) | ((self.cap_delta_cnt_q & 0x3FFF) << 16) | (trace_bus & 0xFFFF)
+                    self.trace_sram_addr_q = self.trace_wr_ptr & 0x1FF
+                    self.trace_sram_wdata_q = entry32
+                    self.trace_sram_wen_q = 1
+                    self.trace_sram_men_q = 1
+
+                    cur_ptr = self.trace_wr_ptr
+                    self._inc_trace_wr_ptr()
+                    self.cap_delta_cnt_q = 0
+                    self.cap_prev_bus_q = trace_bus & 0xFFFF
+                    self.cap_seen_baseline = True
+
+                    if wrap_en:
+                        if trig_fires:
+                            self.trace_triggered = True
+                            self.trace_armed = False
+                            if post_trig_cnt == 0:
+                                self.trace_full = True
+                            else:
+                                self.cap_post_rem_q = post_trig_cnt
+                        elif self.trace_triggered:
+                            if self.cap_post_rem_q <= 1:
+                                self.cap_post_rem_q = 0
+                                self.trace_full = True
+                            else:
+                                self.cap_post_rem_q -= 1
+                    else:
+                        if trig_fires:
+                            self.trace_triggered = True
+                            self.trace_armed = False
+                        if cur_ptr == 511:
+                            self.trace_full = True
+                else:
+                    self.cap_delta_cnt_q = (self.cap_delta_cnt_q + 1) & 0x3FFF
+                    if trig_fires:
+                        self.trace_triggered = True
+                        self.trace_armed = False
+
+            return (None, None)
+
+        # --------------------------------------------------------------
+        # 4. Active Mode 01: REPLAY (2-word skid FIFO + active register)
+        # --------------------------------------------------------------
+        if rpl_active:
+            cur_skid = len(self.trace_skid_fifo)
+            cur_ren = next_tr_s1
+            cur_s1 = prev_tr_s1
+            will_consume = False
+
+            if not self.replay_drv_en_q:
+                if cur_skid > 0:
+                    w32 = self.trace_skid_fifo.popleft()
+                    if cur_s1:
+                        self.trace_skid_fifo.append(prev_tr_dout)
+                    will_consume = True
+                    self._load_replay_word(w32, eff_words, replay_loop, replay_fuzz_en)
+                elif cur_s1:
+                    will_consume = True
+                    self._load_replay_word(prev_tr_dout, eff_words, replay_loop, replay_fuzz_en)
+            else:
+                if self.rpl_hold_cnt_q > 0:
+                    self.rpl_hold_cnt_q -= 1
+                    if cur_s1:
+                        self.trace_skid_fifo.append(prev_tr_dout)
+                else:
+                    if (not replay_loop) and (self.rpl_consumed >= eff_words):
+                        self.replay_drv_en_q = False
+                        self.trace_full = True
+                        return (None, None)
+                    if cur_skid > 0:
+                        w32 = self.trace_skid_fifo.popleft()
+                        if cur_s1:
+                            self.trace_skid_fifo.append(prev_tr_dout)
+                        will_consume = True
+                        self._load_replay_word(w32, eff_words, replay_loop, replay_fuzz_en)
+                    elif cur_s1:
+                        will_consume = True
+                        self._load_replay_word(prev_tr_dout, eff_words, replay_loop, replay_fuzz_en)
+                    else:
+                        self.replay_drv_en_q = False
+
+            consume_flag = 1 if will_consume else 0
+            can_fetch = replay_loop or (self.rpl_fetch_idx < eff_words)
+            if can_fetch and (cur_skid + cur_ren + cur_s1 - consume_flag) < 2:
+                self.trace_sram_addr_q = self.rpl_fetch_idx & 0x1FF
+                self.trace_sram_ren_q = 1
+                self.trace_sram_men_q = 1
+                if self.rpl_fetch_idx + 1 >= eff_words:
+                    self.rpl_fetch_idx = 0 if replay_loop else eff_words
+                else:
+                    self.rpl_fetch_idx += 1
+            return (None, None)
+
+        # --------------------------------------------------------------
+        # 5. Active Mode 10: STREAM_TX (2-word skid FIFO + active word)
+        # --------------------------------------------------------------
+        if stx_active:
+            cur_skid = len(self.trace_skid_fifo)
+            cur_ren = next_tr_s1
+            cur_s1 = prev_tr_s1
+            will_consume = False
+
+            if not self.stx_word_valid_q:
+                if cur_skid > 0:
+                    self.stx_word_q = self.trace_skid_fifo.popleft()
+                    if cur_s1:
+                        self.trace_skid_fifo.append(prev_tr_dout)
+                    self.stx_word_valid_q = True
+                    self.stx_hi = 0
+                    will_consume = True
+                elif cur_s1:
+                    self.stx_word_q = prev_tr_dout
+                    self.stx_word_valid_q = True
+                    self.stx_hi = 0
+                    will_consume = True
+            else:
+                stx_can_push = (
+                    (not pre_tx_full[target_cid])
+                    and (not sw_rst[target_cid])
+                    and (target_cid not in chain_targets)
+                    and (host_tx_target != target_cid)
+                )
+                if stx_can_push:
+                    hw = (self.stx_word_q & 0xFFFF) if self.stx_hi == 0 else ((self.stx_word_q >> 16) & 0xFFFF)
+                    stream_tx_push = (target_cid, hw)
+                    is_last_word = (self.stx_words_done + 1) >= eff_words
+                    done_this_word = (self.stx_hi == 1) or (is_last_word and odd_halfword_last)
+                    if done_this_word:
+                        self._inc_trace_wr_ptr()
+                        self.stx_words_done += 1
+                        self.stx_hi = 0
+                        if is_last_word:
+                            self.stx_word_valid_q = False
+                            self.trace_full = True
+                            return (stream_tx_push, None)
+                        if cur_skid > 0:
+                            self.stx_word_q = self.trace_skid_fifo.popleft()
+                            if cur_s1:
+                                self.trace_skid_fifo.append(prev_tr_dout)
+                            will_consume = True
+                        elif cur_s1:
+                            self.stx_word_q = prev_tr_dout
+                            will_consume = True
+                        else:
+                            self.stx_word_valid_q = False
+                    else:
+                        self.stx_hi = 1
+                        if cur_s1:
+                            self.trace_skid_fifo.append(prev_tr_dout)
+                else:
+                    if cur_s1:
+                        self.trace_skid_fifo.append(prev_tr_dout)
+
+            consume_flag = 1 if will_consume else 0
+            if (self.stx_fetch_idx < eff_words) and (cur_skid + cur_ren + cur_s1 - consume_flag) < 2:
+                self.trace_sram_addr_q = self.stx_fetch_idx & 0x1FF
+                self.trace_sram_ren_q = 1
+                self.trace_sram_men_q = 1
+                self.stx_fetch_idx += 1
+            return (stream_tx_push, None)
+
+        # --------------------------------------------------------------
+        # 6. Active Mode 11: STREAM_RX (immediate Cycle C0+ RX_FIFO pop)
+        # --------------------------------------------------------------
+        if srx_active:
+            can_pop = (
+                (not pre_rx_empty[target_cid])
+                and (not sw_rst[target_cid])
+                and (host_rx_pop_cid != target_cid)
+            )
+            if can_pop:
+                hw = self.cores[target_cid].rx_fifo[0] & 0xFFFF
+                stream_rx_pop_cid = target_cid
+                is_last_word = (self.srx_words_done + 1) >= eff_words
+                if self.srx_hi == 0:
+                    if is_last_word and odd_halfword_last:
+                        self.trace_sram_addr_q = self.srx_words_done & 0x1FF
+                        self.trace_sram_wdata_q = hw
+                        self.trace_sram_wen_q = 1
+                        self.trace_sram_men_q = 1
+                        self._inc_trace_wr_ptr()
+                        self.srx_words_done += 1
+                        self.trace_full = True
+                    else:
+                        self.srx_lo_buf = hw
+                        self.srx_hi = 1
+                else:
+                    w32 = (hw << 16) | (self.srx_lo_buf & 0xFFFF)
+                    self.trace_sram_addr_q = self.srx_words_done & 0x1FF
+                    self.trace_sram_wdata_q = w32
+                    self.trace_sram_wen_q = 1
+                    self.trace_sram_men_q = 1
+                    self.srx_hi = 0
+                    self._inc_trace_wr_ptr()
+                    self.srx_words_done += 1
+                    if is_last_word:
+                        self.trace_full = True
+            return (None, stream_rx_pop_cid)
+
+        return (None, None)
 
     # ------------------------------------------------------------------
     # Crossbar Input Muxing & Registered Output Staging (Section 7.4.4)
@@ -1876,12 +2557,19 @@ class CleanEmulatorModel:
         trace_full: bool,
         xbar_ctrl: int,
         xbar_od_mask: int,
+        replay_drv_en: bool = False,
+        replay_oe: int = 0,
+        replay_val: int = 0,
     ) -> None:
         # Section 7.4.4 (SPEC-14): Core 1 overrides Core 0 cleanly per pin
         comb_val = ((c0_out & c0_omask & ~c1_omask) | (c1_out & c1_omask)) & 0xFF_FFFF
         c0_oe_en = c0_oe & (c0_oemask | c0_omask) & ~c1_omask
         c1_oe_en = c1_oe & (c1_oemask | c1_omask)
         comb_oe = (c0_oe_en | c1_oe_en) & 0xFF
+
+        if replay_drv_en:
+            comb_val = (comb_val & ~0xFF) | (replay_val & 0xFF)
+            comb_oe = replay_oe & 0xFF
 
         bypass_pads = bool((xbar_ctrl >> 3) & 1)
 

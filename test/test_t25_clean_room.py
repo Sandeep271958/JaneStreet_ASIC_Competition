@@ -40,7 +40,7 @@ REG_SYS_STATUS      = 0x01
 REG_IRQ_FLAGS       = 0x02
 REG_XBAR_CTRL       = 0x03
 REG_XBAR_OD_MASK    = 0x04
-REG_XBAR_PIN_MAP    = 0x05
+REG_WIRE_MEM_CFG    = 0x05
 REG_TRACE_CTRL      = 0x06
 REG_TRACE_STATUS    = 0x07
 REG_TRACE_TRIG_MASK = 0x08
@@ -71,6 +71,7 @@ REG_C0_FSM_PORT     = 0x1F
 REG_C0_FAULT_CFG    = 0x20
 REG_C0_TX_FIFO      = 0x21
 REG_C0_RX_FIFO      = 0x22
+REG_STREAM_LEN      = 0x23
 
 REG_C1_DIV_INT      = 0x28
 REG_C1_DIV_FRAC     = 0x29
@@ -230,7 +231,8 @@ async def run_test_1_clean_room_spi_and_sram_high(dut: VerilatorDut) -> int:
         (REG_SYS_CTRL, 0x00, 1, 0x00),
         (REG_XBAR_CTRL, 0x2B, 1, 0x2B),
         (REG_XBAR_OD_MASK, 0xA5, 1, 0xA5),
-        (REG_XBAR_PIN_MAP, 0xBEEF, 2, 0x0000),
+        (REG_WIRE_MEM_CFG, 0xBE0F, 2, 0xBE0F),
+        (REG_WIRE_MEM_CFG, 0x0000, 2, 0x0000),
         (REG_TRACE_CTRL, 0xFF, 1, 0x3B),
         (REG_TRACE_CTRL, 0x00, 1, 0x00),
         (REG_TRACE_TRIG_MASK, 0x1234, 2, 0x1234),
@@ -646,6 +648,162 @@ async def run_test_4_uninit_sram_prefetch_and_power_cycle_reload(lib_path: Path)
     dut.close()
 
 
+async def spi_load_trace(
+    dut: VerilatorDut,
+    clean: CleanEmulatorModel,
+    start_addr: int,
+    words: List[int],
+    cyc: int,
+) -> int:
+    cyc = await spi_write(dut, clean, REG_TRACE_RD_ADDR, start_addr & 0x1FF, 2, cyc)
+    payload = [(0b10 << 6) | (0b01 << 4)]
+    for w in words:
+        payload.extend([w & 0xFF, (w >> 8) & 0xFF, (w >> 16) & 0xFF, (w >> 24) & 0xFF])
+    _, cyc = await spi_xfer(dut, clean, payload, cyc)
+    return cyc
+
+
+async def spi_stream_trace(
+    dut: VerilatorDut,
+    clean: CleanEmulatorModel,
+    count: int,
+    cyc: int,
+) -> Tuple[List[int], int]:
+    rx, cyc = await spi_xfer(dut, clean, [0xC2] + [0x00] * (4 * count), cyc)
+    out: List[int] = []
+    for i in range(count):
+        base = 1 + 4 * i
+        out.append(rx[base] | (rx[base + 1] << 8) | (rx[base + 2] << 16) | (rx[base + 3] << 24))
+    return out, cyc
+
+
+# ---------------------------------------------------------------------------
+# Test 5: Clean-Room Tri-Modal Wire Memory Verification (T3.4b)
+# ---------------------------------------------------------------------------
+
+async def run_test_5_clean_room_t34b_wire_memory(dut: VerilatorDut) -> None:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+
+    # 1. Host 32b R/W (0x0B), CMD 10 (0x10), CMD 11(10), hw_clear_go 513-cycle wipe & mutex
+    cyc = await spi_write(dut, clean, REG_STREAM_LEN, 0x0412, 2, cyc)
+    assert (await spi_read(dut, clean, REG_STREAM_LEN, 2, cyc))[0] == 0x0412
+    cyc = await spi_write(dut, clean, REG_TRACE_RD_ADDR, 40, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_RD_DATA, 0xCAFEBABE, 4, cyc)
+    cyc = await spi_load_trace(dut, clean, 100, [0x11112222, 0x33334444, 0x55556666], cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_RD_ADDR, 40, 2, cyc)
+    w40, cyc = await spi_read(dut, clean, REG_TRACE_RD_DATA, 4, cyc)
+    assert w40 == 0xCAFEBABE
+    cyc = await spi_write(dut, clean, REG_TRACE_RD_ADDR, 100, 2, cyc)
+    streamed, cyc = await spi_stream_trace(dut, clean, 3, cyc)
+    assert streamed == [0x11112222, 0x33334444, 0x55556666]
+
+    cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, 0x0020, 2, cyc)
+    tst_mid, cyc = await spi_read(dut, clean, REG_TRACE_STATUS, 2, cyc)
+    assert (tst_mid >> 13) & 1 == 1
+    rd_busy, cyc = await spi_read(dut, clean, REG_TRACE_RD_DATA, 4, cyc)
+    assert rd_busy == 0xDEAD_BEEF
+    for _ in range(260):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_RD_ADDR, 100, 2, cyc)
+    assert (await spi_stream_trace(dut, clean, 3, cyc))[0] == [0, 0, 0]
+
+    # 2. CAPTURE (circular trig_mode=01, post_trig_cnt=3, ARM_LA + @TRACE + STOP_LA coverage)
+    prog_cap = pasm.assemble(
+        """
+        .origin 0
+            SET  PINDIRS, 0x0F
+            SET  PINS, 0x03 @TRACE [3]
+            TRACE_TRIG ARM_LA
+            SET  PINS, 0x0A [3]
+        hold:
+            SET  PINS, 0x05 [2]
+            JMP  hold
+        """
+    ).to_contiguous_words()
+    cyc = await spi_load_imem(dut, clean, prog_cap, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_WIDTH, 0x44, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 5, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_TRIG_MASK, 0x000F, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_TRIG_VAL, 0x000A, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, (3 << 8) | 0x00, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x19, 1, cyc)  # trig_mode=01, wrap_en=1, en=1
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    uio_cur = 0
+    for k in range(45):
+        uo, uio_out, uio_oe, cyc = await step_both(dut, clean, cyc, ui_in=(0x11 if k == 20 else 0x01), uio_in=uio_cur)
+        uio_cur = uio_out & uio_oe
+    st_cap, cyc = await spi_read(dut, clean, REG_TRACE_STATUS, 2, cyc)
+    assert ((st_cap >> 9) & 1) == 1 and ((st_cap >> 12) & 1) == 1, f"Clean T3.4b cap fail: 0x{st_cap:04X}"
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x04, 1, cyc)
+
+    # 3. REPLAY (delta=0 back-to-back zero-bubble + XBAR_OD_MASK + replay_loop)
+    recs = [
+        (0 << 16) | (0xFF << 8) | 0x55,
+        (0 << 16) | (0xFF << 8) | 0xAA,
+        (1 << 16) | (0xF0 << 8) | 0x3C,
+    ]
+    cyc = await spi_load_trace(dut, clean, 0, recs, cyc)
+    cyc = await spi_write(dut, clean, REG_STREAM_LEN, len(recs), 2, cyc)
+    cyc = await spi_write(dut, clean, REG_XBAR_OD_MASK, 0x0F, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, 0x0009, 2, cyc)  # REPLAY, loop=1
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x04, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x01, 1, cyc)
+    for _ in range(15):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x00, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_XBAR_OD_MASK, 0x00, 1, cyc)
+
+    # 4. STREAM_TX -> Core 0 -> PUSH chain=1 -> Core 1 -> STREAM_RX (odd_halfword_last=1)
+    prog_fwd0 = pasm.assemble(
+        """
+        .origin 0
+            PULL BLOCK
+            MOV  ISR, OSR
+            PUSH CHAIN BLOCK
+        """
+    ).to_contiguous_words()
+    prog_fwd1 = pasm.assemble(
+        """
+        .origin 0
+            PULL BLOCK
+            MOV  ISR, OSR
+            PUSH BLOCK
+        """
+    ).to_contiguous_words()
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x0C, 1, cyc)
+    cyc = await spi_load_imem(dut, clean, prog_fwd0, 0, 0, cyc)
+    cyc = await spi_load_imem(dut, clean, prog_fwd1, 1, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 2, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_END, 2, 2, cyc)
+
+    tx_burst = [0xBEEF_CAFE, 0xDEAD_1234]  # 4 halfwords -> TX FIFO -> C0 RX? Use odd_halfword_last=1 -> 3 halfwords!
+    cyc = await spi_load_trace(dut, clean, 0, tx_burst, cyc)
+    cyc = await spi_write(dut, clean, REG_STREAM_LEN, (1 << 10) | 2, 2, cyc)  # 3 halfwords
+    cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, 0x0002, 2, cyc)  # STREAM_TX -> C0
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x04, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x01, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x13, 1, cyc)  # chain_01=1, C0+C1 en
+    for _ in range(30):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x00, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_STREAM_LEN, (1 << 10) | 2, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, 0x0007, 2, cyc)  # STREAM_RX <- C1
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x04, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x01, 1, cyc)
+    for _ in range(20):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    st_rx, cyc = await spi_read(dut, clean, REG_TRACE_STATUS, 2, cyc)
+    assert ((st_rx >> 9) & 1) == 1 and (st_rx & 0x1FF) == 2
+    cyc = await spi_write(dut, clean, REG_TRACE_RD_ADDR, 0, 2, cyc)
+    rx_words, cyc = await spi_stream_trace(dut, clean, 2, cyc)
+    assert rx_words == [0xBEEF_CAFE, 0x0000_1234], f"Clean STREAM_RX mismatch: {[hex(x) for x in rx_words]}"
+
+
 def main() -> int:
     lib_path = build_verilator_shared_lib(force=False)
 
@@ -653,6 +811,7 @@ def main() -> int:
         ("test_1_clean_room_spi_and_sram_high", run_test_1_clean_room_spi_and_sram_high),
         ("test_2_clean_room_isa_v31_directed", run_test_2_clean_room_isa_v31_directed),
         ("test_3_clean_room_randomized_100k_cycles", run_test_3_clean_room_randomized_100k_cycles),
+        ("test_5_clean_room_t34b_wire_memory", run_test_5_clean_room_t34b_wire_memory),
     ]:
         dut = VerilatorDut(lib_path)
         try:
@@ -663,7 +822,7 @@ def main() -> int:
 
     run_coroutine_sync(run_test_4_uninit_sram_prefetch_and_power_cycle_reload(lib_path))
     print("[PASS] test_4_uninit_sram_prefetch_and_power_cycle_reload")
-    print("\nT2.5 Clean-Room Differential Suite: ALL 4 TESTS PASS")
+    print("\nT2.5 + T3.4b Clean-Room Differential Suite: ALL 5 TESTS PASS")
     return 0
 
 
