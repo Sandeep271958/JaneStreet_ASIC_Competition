@@ -345,7 +345,7 @@ async def run_test_t34b_replay_zero_bubble_and_crossbar(adapter: DutAdapter) -> 
         f"Expected REPLAY completion full=1 wr_ptr={len(records)}, got 0x{st_rpl:04X}"
     )
 
-    # 2. XBAR_OD_MASK + BYPASS_PADS + replay_loop=1 + replay_fuzz_en=1 (prng=0 deterministic in T3.4b)
+    # 2. XBAR_OD_MASK + BYPASS_PADS + replay_loop=1 + replay_fuzz_en=1 (live pe_prng from T3.4d)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x0F, 1, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.STREAM_LEN, 4, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.WIRE_MEM_CFG, 0x0019, 2, cyc)  # mode=01, loop=1, fuzz=1

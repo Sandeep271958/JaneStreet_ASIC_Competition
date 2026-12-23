@@ -113,6 +113,7 @@ module tb_pe_core_v31_sram (
     wire [23:0] next_pin_oe_mask_unused, next_pin_oe_val_unused;
     wire        plse_rx_sample_en_unused, plse_rx_push_blk_unused;
     wire        stream_tx_ack_unused, stream_rx_ack_unused;
+    wire        prng_step_pulse_unused;
 
     pe_core #(
         .DEFAULT_OUT_BASE (5'd10),
@@ -170,6 +171,8 @@ module tb_pe_core_v31_sram (
         .plse_crc_val           (plse_crc_val),
         .plse_pat_status        (plse_pat_status),
         .cdr_resync_pulse       (cdr_resync_pulse),
+        .prng_lo_in             (16'h1337),
+        .prng_step_pulse        (prng_step_pulse_unused),
         .plse_rx_en             (1'b0),
         .plse_rx_bit            (1'b0),
         .plse_rx_valid          (1'b0),
@@ -236,7 +239,7 @@ module tb_pe_core_v31_sram (
     wire _unused_tb = &{
         next_pin_out_mask_unused, next_pin_out_val_unused,
         next_pin_oe_mask_unused, next_pin_oe_val_unused,
-        plse_rx_sample_en_unused
+        plse_rx_sample_en_unused, prng_step_pulse_unused
     };
 
 endmodule

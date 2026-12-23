@@ -87,6 +87,8 @@ module pe_core #(
     input  wire [31:0] plse_crc_val,
     input  wire        plse_pat_status,
     input  wire        cdr_resync_pulse,
+    input  wire [15:0] prng_lo_in,
+    output logic       prng_step_pulse,
     input  wire        plse_rx_en,
     input  wire        plse_rx_bit,
     input  wire        plse_rx_valid,
@@ -589,6 +591,7 @@ module pe_core #(
         trace_trig_cmd         = 2'd0;
         trace_mark_pulse       = 1'b0;
         cdr_sync_reload_now    = 1'b0;
+        prng_step_pulse        = 1'b0;
 
         did_pre_pull   = 1'b0;
         mov_val        = 16'd0;
@@ -827,6 +830,10 @@ module pe_core #(
                             4'd7:    mov_val = plse_crc_val[15:0];
                             4'd8:    mov_val = plse_crc_val[31:16];
                             4'd9:    mov_val = cfg_timestamp;
+                            4'd10: begin
+                                mov_val         = prng_lo_in;
+                                prng_step_pulse = ena;
+                            end
                             default: mov_val = 16'd0;
                         endcase
                         case (inst_opnd[8:7])

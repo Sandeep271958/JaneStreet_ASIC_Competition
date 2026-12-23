@@ -129,6 +129,13 @@ class RegAddr(IntEnum):
     CORE1_TX_FIFO = 0x39
     CORE1_RX_FIFO = 0x3A
     STREAM_LEN = 0x23
+    ASSERT_CTRL = 0x24
+    ASSERT_STATUS = 0x25
+    ASSERT_SEL_CFG = 0x26
+    ASSERT_THRESH = 0x27
+    ASSERT_LOG = 0x3B
+    ASSERT_IDX = 0x3C
+    PRNG_SEED = 0x3D
     C0_PLSE_BIT_CLKS = 0x3E
     C1_PLSE_BIT_CLKS = 0x3F
 
@@ -142,6 +149,12 @@ REG_WIDTH_BYTES: Dict[int, int] = {
     RegAddr.TRACE_RD_ADDR: 2,
     RegAddr.TRACE_DATA: 4,
     RegAddr.STREAM_LEN: 2,
+    RegAddr.ASSERT_CTRL: 2,
+    RegAddr.ASSERT_STATUS: 2,
+    RegAddr.ASSERT_SEL_CFG: 4,
+    RegAddr.ASSERT_THRESH: 4,
+    RegAddr.ASSERT_LOG: 4,
+    RegAddr.PRNG_SEED: 4,
     RegAddr.C0_DBG_STATUS: 2,
     RegAddr.C1_DBG_STATUS: 2,
     RegAddr.CORE0_MEM_ADDR: 2,
@@ -1198,6 +1211,7 @@ class CoreEdgeActions:
     trace_trig_valid: bool = False
     trace_trig_cmd: int = 0
     trace_mark_pulse: bool = False
+    prng_step: bool = False
 
 
 @dataclass
@@ -1521,6 +1535,7 @@ class CoreModel:
         chain_rx_data: int,
         host_rx_pop: bool,
         peer_tx_in: int = 0,
+        prng_lo_in: int = 0x1337,
     ) -> CoreEdgeActions:
         """Advance 1 system clock cycle matching `pe_fetch.sv` + `pe_core.sv` + `pe_plse.sv`."""
         actions = CoreEdgeActions()
@@ -1839,6 +1854,9 @@ class CoreModel:
                         sv = (self.plse.crc_reg >> 16) & 0xFFFF
                     elif src == 9:
                         sv = timestamp & 0xFFFF
+                    elif src == 10:
+                        sv = prng_lo_in & 0xFFFF
+                        actions.prng_step = True
 
                     if mop == 1:
                         sv = (~sv) & 0xFFFF
@@ -2141,6 +2159,21 @@ class ProtocolEmulatorGolden:
         # Tri-Modal 2 KB Wire Memory Controller (`pe_trace` + 512 x 32 SRAM)
         self.wire_mem_cfg = 0
         self.stream_len = 0
+        self.prng_val = 0xACE1_1337
+        self.assert_ctrl = 0
+        self.assert_idx = 0x3C
+        self._assert_sel_cfg = [0, 0, 0, 0]
+        self._assert_thresh = [0, 0, 0, 0]
+        self._assert_armed = [False, False, False, False]
+        self._assert_cnt = [0, 0, 0, 0]
+        self._assert_prev_valid = [False, False, False, False]
+        self._assert_prev_a = [0, 0, 0, 0]
+        self._assert_prev_b = [0, 0, 0, 0]
+        self._assert_miter_pipe = [0, 0, 0, 0]
+        self._assert_sticky = 0
+        self._assert_viol_cnt = 0
+        self._assert_log_locked = False
+        self._assert_log = 0
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -2195,6 +2228,21 @@ class ProtocolEmulatorGolden:
         self.xbar_od_mask = 0
         self.wire_mem_cfg = 0
         self.stream_len = 0
+        self.prng_val = 0xACE1_1337
+        self.assert_ctrl = 0
+        self.assert_idx = 0x3C
+        self._assert_sel_cfg = [0, 0, 0, 0]
+        self._assert_thresh = [0, 0, 0, 0]
+        self._assert_armed = [False, False, False, False]
+        self._assert_cnt = [0, 0, 0, 0]
+        self._assert_prev_valid = [False, False, False, False]
+        self._assert_prev_a = [0, 0, 0, 0]
+        self._assert_prev_b = [0, 0, 0, 0]
+        self._assert_miter_pipe = [0, 0, 0, 0]
+        self._assert_sticky = 0
+        self._assert_viol_cnt = 0
+        self._assert_log_locked = False
+        self._assert_log = 0
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -2343,7 +2391,9 @@ class ProtocolEmulatorGolden:
         stream_tx_ack: bool,
         stream_rx_ack: bool,
         srx_rdata: int,
-    ) -> None:
+        ext_freeze_la: bool = False,
+        prng_val: int = 0,
+    ) -> bool:
         """Advance Tri-Modal `pe_trace` + `u_sram_trace` 1 clock cycle (1:1 with `src/pe_trace.sv`)."""
         # 1. Pre-edge `sram_dout` vs post-edge SRAM array update (`posedge clk` updates `sram_dout` AFTER reads!)
         pre_sram_dout = self._trace_sram_dout_q
@@ -2447,13 +2497,13 @@ class ProtocolEmulatorGolden:
             (pre_trace_bus & self.trace_trig_mask) == (self.trace_trig_val & self.trace_trig_mask)
         )
         if trig_mode == 0:
-            trig_src_match = (not la_wrap_en) or (pre_armed and pat_match) or marker_any or force_trig
+            trig_src_match = (not la_wrap_en) or (pre_armed and pat_match) or marker_any or force_trig or ext_freeze_la
         elif trig_mode == 1:
-            trig_src_match = (pre_armed and pat_match) or force_trig
+            trig_src_match = (pre_armed and pat_match) or force_trig or ext_freeze_la
         elif trig_mode == 2:
-            trig_src_match = marker_any or force_trig
+            trig_src_match = marker_any or force_trig or ext_freeze_la
         else:
-            trig_src_match = (pre_armed and pat_match) or marker_any or force_trig
+            trig_src_match = (pre_armed and pat_match) or marker_any or force_trig or ext_freeze_la
         trig_fires = cap_active and (not stop_cmd) and (not pre_triggered) and trig_src_match
 
         stx_is_last_word = pre_stx_valid and ((pre_stx_word_idx + 1) == eff_len)
@@ -2484,7 +2534,7 @@ class ProtocolEmulatorGolden:
         rpl_raw_delta = (consumed_word >> 16) & 0x3FFF
         rpl_raw_oe = (consumed_word >> 8) & 0xFF
         rpl_raw_val = consumed_word & 0xFF
-        prng_val = 0  # Temporary 0 until T3.4d pe_prng integration
+        replay_fuzz_step = rpl_active and replay_fuzz_en and will_consume_stream
         rpl_fuzz_val = (
             (rpl_raw_val ^ (1 << (prng_val & 7)))
             if (replay_fuzz_en and ((prng_val >> 4) & 0xF) == 0xF)
@@ -2781,6 +2831,7 @@ class ProtocolEmulatorGolden:
                         self._trace_wrapped_q = True
                     if srx_last_word:
                         self._trace_full_q = True
+        return replay_fuzz_step
 
     def _trace_busy(self) -> bool:
         return (bool(self.trace_ctrl & 1) and not self._trace_full_q) or self._trace_hw_clear_busy_q
@@ -2845,6 +2896,230 @@ class ProtocolEmulatorGolden:
             | (c.pc & 0x1FF)
         )
 
+    def _assert_active_armed(self) -> int:
+        mask = 0
+        for i in range(4):
+            if not ((self.assert_ctrl >> i) & 1):
+                continue
+            rtype = self._assert_sel_cfg[i] & 0x7
+            if rtype in (0, 1, 2):
+                if self._assert_armed[i]:
+                    mask |= 1 << i
+            elif rtype == 3:
+                mask |= 1 << i
+            elif rtype == 4:
+                align = (self._assert_sel_cfg[i] >> 12) & 0x3
+                if self._assert_cnt[i] >= align:
+                    mask |= 1 << i
+        return mask
+
+    def _assert_status_16(self) -> int:
+        return ((self._assert_viol_cnt & 0xFF) << 8) | ((self._assert_active_armed() & 0xF) << 4) | (self._assert_sticky & 0xF)
+
+    def _eval_and_step_assert(
+        self,
+        *,
+        assert_bus: int,
+        c0_eff_val: int,
+        c1_eff_val: int,
+        c0_err_byte: int,
+        c1_err_byte: int,
+        sw_rst_both: bool,
+        sel_cfg_wr_en: bool,
+        thresh_wr_en: bool,
+        cfg_wdata: int,
+        status_wr_en: bool,
+        status_wdata: int,
+    ) -> Tuple[bool, int]:
+        """Evaluate & advance 4-rule x 5-type `pe_assert` (1:1 with `src/pe_assert.sv`)."""
+        def _sat_inc16(v: int) -> int:
+            return 0xFFFF if v == 0xFFFF else (v + 1)
+
+        def _evt(mode: int, prev_valid: bool, prev_v: int, cur_v: int) -> bool:
+            if mode == 0:
+                return prev_valid and (prev_v == 1) and (cur_v == 0)
+            if mode == 1:
+                return prev_valid and (prev_v == 0) and (cur_v == 1)
+            if mode == 2:
+                return cur_v == 0
+            return cur_v == 1
+
+        idx_sel = self.assert_idx & 0x3
+        trig_pin_sel = (self.assert_idx >> 2) & 0xF
+        rule_fire = 0
+        rule_delta = [0, 0, 0, 0]
+
+        n_armed = [False] * 4
+        n_cnt = [0] * 4
+        n_pv = [False] * 4
+        n_pa = [0] * 4
+        n_pb = [0] * 4
+        n_mp = [0] * 4
+
+        for i in range(4):
+            r_en = bool((self.assert_ctrl >> i) & 1)
+            cfg = self._assert_sel_cfg[i]
+            thr = self._assert_thresh[i]
+            r_type = cfg & 0x7
+            pin_a = (cfg >> 4) & 0xF
+            pin_b = (cfg >> 8) & 0xF
+            opt = (cfg >> 12) & 0xF
+            mask = (cfg >> 16) & 0xFF
+            val = (cfg >> 24) & 0xFF
+            tlo = thr & 0xFFFF
+            thi = (thr >> 16) & 0xFFFF
+
+            if not r_en:
+                continue
+
+            cnt = self._assert_cnt[i]
+            cnt_p1 = _sat_inc16(cnt)
+            eff_tlo = 1 if tlo == 0 else tlo
+            sig_a = (assert_bus >> pin_a) & 1
+            sig_b = (assert_bus >> pin_b) & 1
+            armed = self._assert_armed[i]
+            pv = self._assert_prev_valid[i]
+            pa = self._assert_prev_a[i]
+            pb = self._assert_prev_b[i]
+            mp = self._assert_miter_pipe[i]
+
+            if r_type == 0:  # FORBID_STATE
+                sl = ((assert_bus >> 8) & 0xFF) if (opt & 0x8) else (assert_bus & 0xFF)
+                match = (mask != 0) and ((sl & mask) == (val & mask))
+                if match:
+                    n_armed[i] = True
+                    n_cnt[i] = cnt_p1
+                    if cnt < eff_tlo and cnt_p1 == eff_tlo:
+                        rule_fire |= 1 << i
+                        rule_delta[i] = min(eff_tlo, 0x3FFF)
+                else:
+                    n_armed[i] = False
+                    n_cnt[i] = 0
+            elif r_type == 1:  # PULSE_WINDOW
+                pw_act = sig_a if (opt & 1) else (sig_a ^ 1)
+                n_armed[i] = armed
+                n_cnt[i] = cnt
+                n_pb[i] = pb
+                n_pa[i] = pw_act
+                n_pv[i] = True
+                if not armed:
+                    if pv and (pw_act == 1) and (pa == 0):
+                        n_armed[i] = True
+                        n_cnt[i] = 1
+                        n_pb[i] = 0
+                elif pw_act == 1:
+                    n_cnt[i] = cnt_p1
+                    if (thi != 0) and (pb == 0) and (cnt_p1 > thi):
+                        rule_fire |= 1 << i
+                        rule_delta[i] = min(cnt_p1, 0x3FFF)
+                        n_pb[i] = 1
+                else:
+                    if (pb == 0) and (cnt < tlo):
+                        rule_fire |= 1 << i
+                        rule_delta[i] = min(cnt, 0x3FFF)
+                    n_armed[i] = False
+                    n_cnt[i] = 0
+                    n_pb[i] = 0
+            elif r_type == 2:  # DEADLINE_REQ_ACK
+                n_armed[i] = armed
+                n_cnt[i] = cnt
+                n_pa[i] = sig_a
+                n_pb[i] = sig_b
+                n_pv[i] = True
+                ev_a = _evt(opt & 0x3, pv, pa, sig_a)
+                ev_b = _evt((opt >> 2) & 0x3, pv, pb, sig_b)
+                if not armed:
+                    if ev_a and (not ev_b):
+                        n_armed[i] = True
+                        n_cnt[i] = 0
+                elif ev_b:
+                    n_armed[i] = False
+                    n_cnt[i] = 0
+                elif cnt_p1 >= eff_tlo:
+                    rule_fire |= 1 << i
+                    rule_delta[i] = min(cnt_p1, 0x3FFF)
+                    n_armed[i] = False
+                    n_cnt[i] = 0
+                else:
+                    n_cnt[i] = cnt_p1
+            elif r_type == 3:  # PHY_ERR_TRAP
+                msel = opt & 0x3
+                if msel == 0:
+                    eb = c0_err_byte
+                elif msel == 1:
+                    eb = c1_err_byte
+                elif msel == 2:
+                    eb = c0_err_byte | c1_err_byte
+                else:
+                    eb = 0
+                em = ((mask != 0) and ((eb & mask) == (val & mask))) if (opt & 0x4) else ((eb & mask) != 0)
+                if em and (pa == 0):
+                    rule_fire |= 1 << i
+                    rule_delta[i] = 0
+                n_pa[i] = 1 if em else 0
+            elif r_type == 4:  # EQUIV_MITER
+                ref_bus = c1_eff_val if (opt & 0x4) else c0_eff_val
+                ref_bit = (ref_bus >> pin_b) & 1
+                align = opt & 0x3
+                aligned_ref = ref_bit if align == 0 else ((mp >> (align - 1)) & 1)
+                primed = cnt >= align
+                qual_lvl = 1 if (mask == 0 or ((assert_bus & 0xFF) & mask) == (val & mask)) else 0
+                qual = (pv and qual_lvl == 1 and pb == 0) if (opt & 0x8) else (qual_lvl == 1)
+                mhit = 1 if (primed and qual and (sig_a != aligned_ref)) else 0
+                if mhit and (pa == 0):
+                    rule_fire |= 1 << i
+                    rule_delta[i] = min(cnt, 0x3FFF)
+                n_mp[i] = ((mp << 1) | ref_bit) & 0x7
+                n_pa[i] = mhit
+                n_pb[i] = qual_lvl
+                n_pv[i] = True
+                n_cnt[i] = cnt_p1
+
+        freeze_la = bool(rule_fire & ((self.assert_ctrl >> 4) & 0xF))
+        ext_trig_mask = (
+            (1 << trig_pin_sel)
+            if (bool(rule_fire & ((self.assert_ctrl >> 12) & 0xF)) and trig_pin_sel <= 5)
+            else 0
+        )
+
+        # Sequential updates
+        for i in range(4):
+            if sel_cfg_wr_en and idx_sel == i:
+                self._assert_sel_cfg[i] = cfg_wdata & 0xFFFF_FFF7
+            if thresh_wr_en and idx_sel == i:
+                self._assert_thresh[i] = cfg_wdata & 0xFFFF_FFFF
+            self._assert_armed[i] = n_armed[i]
+            self._assert_cnt[i] = n_cnt[i]
+            self._assert_prev_valid[i] = n_pv[i]
+            self._assert_prev_a[i] = n_pa[i]
+            self._assert_prev_b[i] = n_pb[i]
+            self._assert_miter_pipe[i] = n_mp[i]
+
+        sticky_after = (self._assert_sticky & ~(status_wdata & 0xF)) if status_wr_en else self._assert_sticky
+        w1c_clears_all = (
+            status_wr_en
+            and ((status_wdata & 0xF) != 0)
+            and ((self._assert_sticky & ~(status_wdata & 0xF)) == 0)
+        )
+        self._assert_sticky = (sticky_after | rule_fire) & 0xF
+
+        if sw_rst_both or (status_wr_en and (((status_wdata >> 8) & 0xFF) == 0xFF)):
+            self._assert_viol_cnt = 0
+        else:
+            self._assert_viol_cnt = min(255, self._assert_viol_cnt + (rule_fire & 0xF).bit_count())
+
+        if rule_fire != 0:
+            if not self._assert_log_locked:
+                for rid in range(4):
+                    if (rule_fire >> rid) & 1:
+                        self._assert_log = ((assert_bus & 0xFFFF) << 16) | ((rule_delta[rid] & 0x3FFF) << 2) | rid
+                        self._assert_log_locked = True
+                        break
+        elif w1c_clears_all:
+            self._assert_log_locked = False
+
+        return freeze_la, ext_trig_mask
+
     def write_reg(self, addr: int, value: int) -> None:
         v8 = value & 0xFF
         v16 = value & 0xFFFF
@@ -2883,6 +3158,16 @@ class ProtocolEmulatorGolden:
                 self._trace_clr_pulse = True
         elif addr == RegAddr.STREAM_LEN:
             self.stream_len = v16 & 0x07FF
+        elif addr == RegAddr.ASSERT_CTRL:
+            self.assert_ctrl = v16
+        elif addr == RegAddr.ASSERT_IDX:
+            self.assert_idx = v8 & 0x3F
+        elif addr == RegAddr.ASSERT_SEL_CFG:
+            self._assert_sel_cfg[self.assert_idx & 0x3] = v32 & 0xFFFF_FFF7
+        elif addr == RegAddr.ASSERT_THRESH:
+            self._assert_thresh[self.assert_idx & 0x3] = v32
+        elif addr == RegAddr.PRNG_SEED:
+            self.prng_val = 0xACE1_1337 if v32 == 0 else v32
         elif addr == RegAddr.TRACE_TRIG_MASK:
             self.trace_trig_mask = v16
         elif addr == RegAddr.TRACE_TRIG_VAL:
@@ -2966,6 +3251,20 @@ class ProtocolEmulatorGolden:
             return self._trace_status_16()
         if addr == RegAddr.STREAM_LEN:
             return self.stream_len & 0x07FF
+        if addr == RegAddr.ASSERT_CTRL:
+            return self.assert_ctrl & 0xFFFF
+        if addr == RegAddr.ASSERT_STATUS:
+            return self._assert_status_16()
+        if addr == RegAddr.ASSERT_SEL_CFG:
+            return self._assert_sel_cfg[self.assert_idx & 0x3] & 0xFFFF_FFF7
+        if addr == RegAddr.ASSERT_THRESH:
+            return self._assert_thresh[self.assert_idx & 0x3] & 0xFFFF_FFFF
+        if addr == RegAddr.ASSERT_LOG:
+            return self._assert_log & 0xFFFF_FFFF
+        if addr == RegAddr.ASSERT_IDX:
+            return self.assert_idx & 0x3F
+        if addr == RegAddr.PRNG_SEED:
+            return self.prng_val & 0xFFFF_FFFF
         if addr == RegAddr.TRACE_TRIG_MASK:
             return self.trace_trig_mask
         if addr == RegAddr.TRACE_TRIG_VAL:
@@ -3087,6 +3386,13 @@ class ProtocolEmulatorGolden:
             "trace_wr_en": False,
             "trace_wr_addr": self.trace_rd_addr & 0x1FF,
             "trace_wr_data": 0,
+            "assert_sel_cfg_wr_en": False,
+            "assert_thresh_wr_en": False,
+            "assert_cfg_wdata": 0,
+            "assert_status_wr_en": False,
+            "assert_status_wdata": 0,
+            "prng_seed_wr_en": False,
+            "prng_seed_wdata": 0,
             "reg_wr_commit": False,
             "reg_wr_addr": self._spi_addr,
             "reg_wr_data": self._spi_word_buf,
@@ -3202,6 +3508,18 @@ class ProtocolEmulatorGolden:
                 comb["trace_wr_en"] = True
                 comb["trace_wr_addr"] = self.trace_rd_addr & 0x1FF
                 comb["trace_wr_data"] = rwd & 0xFFFF_FFFF
+            elif rwa == RegAddr.ASSERT_STATUS:
+                comb["assert_status_wr_en"] = True
+                comb["assert_status_wdata"] = rwd & 0xFFFF
+            elif rwa == RegAddr.ASSERT_SEL_CFG:
+                comb["assert_sel_cfg_wr_en"] = True
+                comb["assert_cfg_wdata"] = rwd & 0xFFFF_FFFF
+            elif rwa == RegAddr.ASSERT_THRESH:
+                comb["assert_thresh_wr_en"] = True
+                comb["assert_cfg_wdata"] = rwd & 0xFFFF_FFFF
+            elif rwa == RegAddr.PRNG_SEED:
+                comb["prng_seed_wr_en"] = True
+                comb["prng_seed_wdata"] = rwd & 0xFFFF_FFFF
 
         comb["miso_bit_out"] = self._spi_miso_bit
         comb["next_miso_bit"] = next_miso_bit
@@ -3261,6 +3579,11 @@ class ProtocolEmulatorGolden:
         pre_trace_full = self._trace_full_q
         pre_trace_busy = self._trace_busy()
         pre_trace_bus = (((self.uo_out >> 2) & 0x3F) << 10) | (((sync_ui_in >> 4) & 0x3) << 8) | (sync_uio_in & 0xFF)
+        pre_assert_bus = ext_bus & 0xFFFF
+        pre_c0_err_byte = (self._core_dbg_status_16(0) >> 9) & 0x7F
+        pre_c1_err_byte = (self._core_dbg_status_16(1) >> 9) & 0x7F
+        pre_prng_val = self.prng_val & 0xFFFF_FFFF
+        pre_assert_irq_out = bool(self._assert_sticky & ((self.assert_ctrl >> 8) & 0xF))
 
         trace_mode_now = self.wire_mem_cfg & 0x3
         trace_core_sel_now = (self.wire_mem_cfg >> 2) & 0x1
@@ -3310,6 +3633,7 @@ class ProtocolEmulatorGolden:
             chain_rx_data=0,
             host_rx_pop=comb["c0_rx_pop"],
             peer_tx_in=c0_peer_tx_in,
+            prng_lo_in=pre_prng_val & 0xFFFF,
         )
         act1 = self.cores[1].step(
             enabled=c1_en_now,
@@ -3330,6 +3654,7 @@ class ProtocolEmulatorGolden:
             chain_rx_data=0,
             host_rx_pop=comb["c1_rx_pop"],
             peer_tx_in=c1_peer_tx_in,
+            prng_lo_in=pre_prng_val & 0xFFFF,
         )
 
         # Evaluate STREAM_TX & STREAM_RX handshakes (`chain_rx > host_tx > stream_tx`, `host_rx_pop > stream_rx_pop`)
@@ -3400,8 +3725,23 @@ class ProtocolEmulatorGolden:
         comb_val = (v0 & m0 & ~m1) | (v1 & m1)
         comb_oe = (oe0 & (oe_mask0 | m0) & ~m1) | (oe1 & (oe_mask1 | m1))
 
-        new_uo = (comb_val >> 8) & 0xFC
-        if next_core_irq != 0 or pre_c0_brkpt or pre_c1_brkpt or pre_trace_full:
+        # Evaluate & advance `pe_assert` (strictly registered pre-edge inputs)
+        assert_freeze_la, assert_ext_trig_mask = self._eval_and_step_assert(
+            assert_bus=pre_assert_bus,
+            c0_eff_val=c0_v_reg & 0xFFFF,
+            c1_eff_val=c1_v_reg & 0xFFFF,
+            c0_err_byte=pre_c0_err_byte,
+            c1_err_byte=pre_c1_err_byte,
+            sw_rst_both=bool(comb["c0_sw_rst"] and comb["c1_sw_rst"]),
+            sel_cfg_wr_en=comb["assert_sel_cfg_wr_en"],
+            thresh_wr_en=comb["assert_thresh_wr_en"],
+            cfg_wdata=comb["assert_cfg_wdata"],
+            status_wr_en=comb["assert_status_wr_en"],
+            status_wdata=comb["assert_status_wdata"],
+        )
+
+        new_uo = ((comb_val >> 8) | ((assert_ext_trig_mask & 0x3F) << 2)) & 0xFC
+        if next_core_irq != 0 or pre_c0_brkpt or pre_c1_brkpt or pre_trace_full or pre_assert_irq_out:
             new_uo |= 0x02
         new_uo |= comb["next_miso_bit"] & 0x01
 
@@ -3419,7 +3759,7 @@ class ProtocolEmulatorGolden:
             new_uo &= 0x03
 
         # Advance Tri-Modal `pe_trace` + `u_sram_trace`
-        self._step_pe_trace(
+        replay_fuzz_step = self._step_pe_trace(
             comb=comb,
             pre_trace_bus=pre_trace_bus,
             pre_trace_busy=pre_trace_busy,
@@ -3428,7 +3768,17 @@ class ProtocolEmulatorGolden:
             stream_tx_ack=stream_tx_ack,
             stream_rx_ack=stream_rx_ack,
             srx_rdata=srx_rdata,
+            ext_freeze_la=assert_freeze_la,
+            prng_val=pre_prng_val,
         )
+
+        # Advance 32-bit Galois LFSR PRNG (`seed_wr_en` takes priority over `step_en`)
+        if comb["prng_seed_wr_en"]:
+            sd = comb["prng_seed_wdata"] & 0xFFFF_FFFF
+            self.prng_val = 0xACE1_1337 if sd == 0 else sd
+        elif act0.prng_step or act1.prng_step or replay_fuzz_step:
+            lfsr_next = (pre_prng_val >> 1) ^ (0xE000_0200 if (pre_prng_val & 1) else 0)
+            self.prng_val = lfsr_next & 0xFFFF_FFFF
 
         # Commit Host SPI sequential state (clear 1-cycle control pulses before new SPI/write_reg commit)
         self._spi_cs_n_sync = [comb["raw_cs_n"], self._spi_cs_n_sync[0]]
@@ -3545,7 +3895,15 @@ class ProtocolEmulatorGolden:
             elif rwa == RegAddr.TRACE_DATA:
                 if not pre_trace_busy:
                     self.trace_rd_addr = (self.trace_rd_addr + 1) & 0x1FF
-            elif rwa not in (RegAddr.CORE0_TX_FIFO, RegAddr.CORE1_TX_FIFO, RegAddr.IRQ_FLAGS):
+            elif rwa not in (
+                RegAddr.CORE0_TX_FIFO,
+                RegAddr.CORE1_TX_FIFO,
+                RegAddr.IRQ_FLAGS,
+                RegAddr.ASSERT_STATUS,
+                RegAddr.ASSERT_SEL_CFG,
+                RegAddr.ASSERT_THRESH,
+                RegAddr.PRNG_SEED,
+            ):
                 if rwa == RegAddr.SYS_CTRL:
                     self.core_en[0] = bool(rwd & 0x01)
                     self.core_en[1] = bool(rwd & 0x02)

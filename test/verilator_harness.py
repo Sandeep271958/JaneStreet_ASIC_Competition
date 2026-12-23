@@ -34,6 +34,8 @@ RTL_SOURCES = [
     SRC_DIR / "pe_crossbar.sv",
     SRC_DIR / "pe_host_spi.sv",
     SRC_DIR / "pe_trace.sv",
+    SRC_DIR / "pe_assert.sv",
+    SRC_DIR / "pe_prng.sv",
     SRC_DIR / "tt_um_sandeep271958_uplse.v",
 ]
 

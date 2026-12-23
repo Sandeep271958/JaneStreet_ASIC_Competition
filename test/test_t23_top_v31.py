@@ -39,6 +39,8 @@ RTL_SOURCES = [
     ROOT_DIR / "src" / "pe_crossbar.sv",
     ROOT_DIR / "src" / "pe_host_spi.sv",
     ROOT_DIR / "src" / "pe_trace.sv",
+    ROOT_DIR / "src" / "pe_assert.sv",
+    ROOT_DIR / "src" / "pe_prng.sv",
     ROOT_DIR / "src" / "tt_um_sandeep271958_uplse.v",
     ROOT_DIR / "test" / "tb_top_v31_sram.sv",
 ]

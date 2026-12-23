@@ -116,6 +116,8 @@ MOV_SRCS = {
     "CRC": 0b0111,
     "CRC_HI": 0b1000,
     "TIMESTAMP": 0b1001,
+    "PRNG_LO": 0b1010,
+    "PRNG": 0b1010,
 }
 
 SET_DSTS = {

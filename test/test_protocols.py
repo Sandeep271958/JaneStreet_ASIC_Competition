@@ -261,10 +261,10 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
         (RegAddr.CORE0_CRC_VAL, 4),
         (RegAddr.CORE1_CRC_VAL, 4),
         (RegAddr.IRQ_FLAGS, 1),
-        (0x27, 1),
+        (RegAddr.ASSERT_LOG, 4),
     ]:
         _, cyc = await _spi_read_reg(adapter, golden, addr, width, cyc)
-    cyc = await _spi_write_reg(adapter, golden, 0x27, 0x00, 1, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_THRESH, 0x0000_0000, 4, cyc)
 
     # Restore clean defaults and soft-reset cores
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_FRAC, 0x00, 1, cyc)

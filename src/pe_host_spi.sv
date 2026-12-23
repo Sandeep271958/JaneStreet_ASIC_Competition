@@ -86,6 +86,22 @@ module pe_host_spi (
     output logic [31:0] trace_wr_data,
     output logic [15:0] stream_len,
 
+    // Temporal Assertion & PRNG interfaces (T3.4c / T3.4d)
+    output logic [15:0] assert_ctrl,
+    output logic [5:0]  assert_idx,
+    output logic        assert_sel_cfg_wr_en,
+    output logic        assert_thresh_wr_en,
+    output logic [31:0] assert_cfg_wdata,
+    output logic        assert_status_wr_en,
+    output logic [15:0] assert_status_wdata,
+    input  wire  [31:0] assert_sel_cfg_rdata,
+    input  wire  [31:0] assert_thresh_rdata,
+    input  wire  [15:0] assert_status,
+    input  wire  [31:0] assert_log,
+    output logic        prng_seed_wr_en,
+    output logic [31:0] prng_seed_wdata,
+    input  wire  [31:0] prng_val,
+
     // Program memory write ports (512x32)
     output logic        c0_imem_wr_en,
     output logic [8:0]  c0_imem_wr_addr,
@@ -231,8 +247,15 @@ module pe_host_spi (
         REG_C1_TX_FIFO      = 6'h39,
         REG_C1_RX_FIFO      = 6'h3A,
 
-        // v3.5 Wire Memory & Bit Period Registers (0x23, 0x3E..0x3F)
+        // v3.5 Wire Memory, Temporal Assertion, PRNG & Bit Period Registers (0x23..0x27, 0x3B..0x3F)
         REG_STREAM_LEN       = 6'h23,
+        REG_ASSERT_CTRL      = 6'h24,
+        REG_ASSERT_STATUS    = 6'h25,
+        REG_ASSERT_SEL_CFG   = 6'h26,
+        REG_ASSERT_THRESH    = 6'h27,
+        REG_ASSERT_LOG       = 6'h3B,
+        REG_ASSERT_IDX       = 6'h3C,
+        REG_PRNG_SEED        = 6'h3D,
         REG_C0_PLSE_BIT_CLKS = 6'h3E,
         REG_C1_PLSE_BIT_CLKS = 6'h3F;
 
@@ -301,6 +324,10 @@ module pe_host_spi (
     function automatic logic [1:0] reg_max_byte_idx(input logic [5:0] a);
         case (a)
             REG_TRACE_DATA,
+            REG_ASSERT_SEL_CFG,
+            REG_ASSERT_THRESH,
+            REG_ASSERT_LOG,
+            REG_PRNG_SEED,
             REG_C0_CRC_POLY,
             REG_C0_CRC_INIT,
             REG_C0_CRC_VAL,
@@ -311,6 +338,8 @@ module pe_host_spi (
             REG_SYS_STATUS,
             REG_WIRE_MEM_CFG,
             REG_STREAM_LEN,
+            REG_ASSERT_CTRL,
+            REG_ASSERT_STATUS,
             REG_TRACE_STATUS,
             REG_TRACE_TRIG_MASK,
             REG_TRACE_TRIG_VAL,
@@ -407,6 +436,13 @@ module pe_host_spi (
             REG_C1_FAULT_CFG:    read_reg_mux = {16'd0, c1_fault_cfg};
             REG_C1_RX_FIFO:      read_reg_mux = {16'd0, c1_rx_empty ? 16'd0 : c1_rx_fifo_rdata};
             REG_STREAM_LEN:      read_reg_mux = {16'd0, stream_len & 16'h07FF};
+            REG_ASSERT_CTRL:     read_reg_mux = {16'd0, assert_ctrl};
+            REG_ASSERT_STATUS:   read_reg_mux = {16'd0, assert_status};
+            REG_ASSERT_SEL_CFG:  read_reg_mux = assert_sel_cfg_rdata;
+            REG_ASSERT_THRESH:   read_reg_mux = assert_thresh_rdata;
+            REG_ASSERT_LOG:      read_reg_mux = assert_log;
+            REG_ASSERT_IDX:      read_reg_mux = {26'd0, assert_idx};
+            REG_PRNG_SEED:       read_reg_mux = prng_val;
             REG_C0_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c0_plse_bit_clks};
             REG_C1_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c1_plse_bit_clks};
             default:             read_reg_mux = 32'd0;
@@ -479,11 +515,18 @@ module pe_host_spi (
         trace_wr_addr   = trace_rd_addr;
         trace_wr_data   = 32'd0;
 
-        core0_sw_rst      = 1'b0;
-        core1_sw_rst      = 1'b0;
-        dbg_step_c0       = 1'b0;
-        dbg_step_c1       = 1'b0;
-        irq_host_clr_mask = 8'h00;
+        core0_sw_rst        = 1'b0;
+        core1_sw_rst        = 1'b0;
+        dbg_step_c0         = 1'b0;
+        dbg_step_c1         = 1'b0;
+        irq_host_clr_mask   = 8'h00;
+        assert_sel_cfg_wr_en = 1'b0;
+        assert_thresh_wr_en  = 1'b0;
+        assert_cfg_wdata     = reg_wr_data;
+        assert_status_wr_en  = 1'b0;
+        assert_status_wdata  = reg_wr_data[15:0];
+        prng_seed_wr_en      = 1'b0;
+        prng_seed_wdata      = reg_wr_data;
 
         mosi_next_byte = {mosi_shift[6:0], mosi_s};
         tmp_miso       = miso_shift;
@@ -614,6 +657,22 @@ module pe_host_spi (
                         trace_wr_data = reg_wr_data;
                     end
                 end
+                REG_ASSERT_STATUS: begin
+                    assert_status_wr_en = 1'b1;
+                    assert_status_wdata = reg_wr_data[15:0];
+                end
+                REG_ASSERT_SEL_CFG: begin
+                    assert_sel_cfg_wr_en = 1'b1;
+                    assert_cfg_wdata     = reg_wr_data;
+                end
+                REG_ASSERT_THRESH: begin
+                    assert_thresh_wr_en = 1'b1;
+                    assert_cfg_wdata    = reg_wr_data;
+                end
+                REG_PRNG_SEED: begin
+                    prng_seed_wr_en = 1'b1;
+                    prng_seed_wdata = reg_wr_data;
+                end
                 default: ;
             endcase
         end
@@ -657,6 +716,8 @@ module pe_host_spi (
             trace_rd_addr           <= 9'd0;
             trace_rd_addr_wr_pulse  <= 1'b0;
             stream_len              <= 16'h0000;
+            assert_ctrl             <= 16'h0000;
+            assert_idx              <= 6'h3C;
             c0_mem_addr             <= 9'd0;
             c1_mem_addr             <= 9'd0;
 
@@ -867,6 +928,8 @@ module pe_host_spi (
                         end
                     end
                     REG_STREAM_LEN:      stream_len  <= reg_wr_data[15:0] & 16'h07FF;
+                    REG_ASSERT_CTRL:     assert_ctrl <= reg_wr_data[15:0];
+                    REG_ASSERT_IDX:      assert_idx  <= reg_wr_data[5:0];
                     REG_CORE0_MEM_ADDR:  c0_mem_addr <= reg_wr_data[8:0];
                     REG_CORE1_MEM_ADDR:  c1_mem_addr <= reg_wr_data[8:0];
 

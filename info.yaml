@@ -24,6 +24,8 @@ project:
     - "pe_crossbar.sv"
     - "pe_host_spi.sv"
     - "pe_trace.sv"
+    - "pe_assert.sv"
+    - "pe_prng.sv"
     - "sram_bb.v"
 
 # Pinout configuration for Tiny Tapeout 24-pin digital harness

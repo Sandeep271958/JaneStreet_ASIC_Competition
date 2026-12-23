@@ -17,7 +17,8 @@ module pe_crossbar (
     input  wire [7:0]  xbar_ctrl,   // [0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=CHAIN_CLR
     input  wire [7:0]  xbar_od_mask, // Generic per-pin open-drain mask across uio[7:0]
     input  wire [7:0]  irq_flags,
-    input  wire        alert_irq,    // Breakpoint / trace-full alert OR'd onto STATUS_IRQ
+    input  wire        alert_irq,    // Breakpoint / trace-full / assert alert OR'd onto STATUS_IRQ
+    input  wire [5:0]  assert_ext_trig_mask, // Registered 1-clk PROTO_OUT scope trigger
     input  wire        spi_miso_out,
 
     // External physical pad inputs
@@ -51,6 +52,7 @@ module pe_crossbar (
     output wire [23:0] c1_pin_in_raw,
     output wire        ext_trig_sync,
     output wire [15:0] trace_bus,
+    output wire [15:0] assert_bus,
 
     // Registered Tiny Tapeout physical pad outputs
     output wire [7:0]  uo_out,
@@ -81,6 +83,7 @@ module pe_crossbar (
     wire [23:0] ext_bus = {ui_in_sync1_q, uo_out, uio_in_sync1_q};
     assign ext_trig_sync = ui_in_sync1_q[3];
     assign trace_bus     = {ext_bus[15:10], ext_bus[21:20], ext_bus[7:0]};
+    assign assert_bus    = ext_bus[15:0];
 
     // Internal self-test loopback routing (bypasses external 2-FF sync on peer-driven pins)
     assign c1_pin_in_raw = xbar_ctrl[0] ? ((ext_bus & ~c0_eff_mask) | (c0_eff_val & c0_eff_mask)) : ext_bus;
@@ -100,8 +103,9 @@ module pe_crossbar (
     logic [7:0] next_uio_oe;
 
     always_comb begin : comb_pad_drivers
-        next_uo_out_hi    = comb_val[15:9];
-        next_uo_out_hi[1] = (irq_flags != 8'd0) || alert_irq;
+        next_uo_out_hi      = comb_val[15:9];
+        next_uo_out_hi[7:2] = comb_val[15:10] | assert_ext_trig_mask;
+        next_uo_out_hi[1]   = (irq_flags != 8'd0) || alert_irq;
 
         next_uio_out = replay_active ? replay_uio_out : comb_val[7:0];
         next_uio_oe  = replay_active ? replay_uio_oe  : comb_oe[7:0];

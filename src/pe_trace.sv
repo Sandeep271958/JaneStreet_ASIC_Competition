@@ -59,6 +59,7 @@ module pe_trace (
     // External temporal assertion freeze & PRNG hooks (T3.4c / T3.4d)
     input  wire        ext_freeze_la,
     input  wire [31:0] prng_val,
+    output wire        replay_fuzz_step,
 
     // Crossbar REPLAY outputs onto uio[7:0]
     output wire        replay_active,
@@ -114,10 +115,17 @@ module pe_trace (
     logic        la_armed_q;
     logic        la_triggered_q;
     logic        hw_clear_busy_q;
-    logic [9:0]  clear_cnt_q;
     logic [1:0]  prev_mode_q;
 
-    // Host readback / write-followup pipe
+    // Shared mutually-exclusive engine counters & 16-bit auxiliary data register
+    // (hw_clear_busy_q, cap_active, rpl_active, stx_active, srx_active are strictly disjoint;
+    //  mode_stable == 0 drops all four active flags for 1 cycle on mode switch.)
+    logic [9:0]  eng_idx_q;   // clear_cnt (hw_clear) / rpl_idx (REPLAY) / stx_word_idx / srx_word_idx
+    logic [13:0] cnt14_q;     // delta_cnt (CAPTURE) / rpl_hold_cnt (REPLAY)
+    logic [15:0] aux16_q;     // prev_bus (CAPTURE) / srx_lo (STREAM_RX) / {replay_oe, replay_val} (REPLAY)
+    logic        half_sel_q;  // stx_hi_half (STREAM_TX) / srx_hi_half (STREAM_RX)
+
+    // Host readback / write-followup pipe (kept separate so host readback persists across STREAM_TX)
     logic        trace_rd_pop_q;
     logic        host_prefetch_pending_q;
     logic        rd_dst_host_q;
@@ -125,8 +133,6 @@ module pe_trace (
     logic [31:0] trace_rd_buf_q;
 
     // CAPTURE registers
-    logic [15:0] prev_bus_q;
-    logic [13:0] delta_cnt_q;
     logic        seen_baseline_q;
     logic [7:0]  post_rem_q;
 
@@ -140,23 +146,17 @@ module pe_trace (
 
     // REPLAY state
     logic        replay_drv_en_q;
-    logic [7:0]  replay_oe_q;
-    logic [7:0]  replay_val_q;
     logic        rpl_active_q;
-    logic [13:0] rpl_hold_cnt_q;
-    logic [9:0]  rpl_idx_q;
     logic        rpl_last_done_q;
 
     // STREAM_TX state (dedicated active word register matching pe_fetch)
     logic [31:0] stx_word_q;
     logic        stx_valid_q;
-    logic        stx_hi_half_q;
-    logic [9:0]  stx_word_idx_q;
 
-    // STREAM_RX state
-    logic        srx_hi_half_q;
-    logic [15:0] srx_lo_q;
-    logic [9:0]  srx_word_idx_q;
+    // Shared index increment & end comparator across REPLAY / STREAM_TX / STREAM_RX / hw_clear
+    wire [9:0]   eng_idx_p1      = eng_idx_q + 10'd1;
+    wire         eng_idx_at_end  = (eng_idx_p1 >= eff_len);
+    wire         eng_idx_is_last = (eng_idx_p1 == eff_len);
 
     // Single-port SRAM mutex
     wire trace_busy = (la_en && !la_full_q) || hw_clear_busy_q;
@@ -170,8 +170,8 @@ module pe_trace (
     assign trace_rd_data       = trace_busy ? 32'hDEAD_BEEF : trace_rd_buf_q;
 
     assign replay_active  = replay_drv_en_q && la_en && (mode == MODE_REPLAY) && !la_full_q && !hw_clear_busy_q;
-    assign replay_uio_oe  = replay_oe_q;
-    assign replay_uio_out = replay_val_q;
+    assign replay_uio_oe  = aux16_q[15:8];
+    assign replay_uio_out = aux16_q[7:0];
 
     // Active engine qualifiers (require mode stability across cycle)
     wire mode_stable  = (mode == prev_mode_q);
@@ -212,17 +212,17 @@ module pe_trace (
     // STREAM_TX handshake (pure FF-sourced request and data from stx_word_q)
     assign stream_tx_req      = stx_active && stx_valid_q;
     assign stream_tx_core_sel = stream_core_sel;
-    assign stream_tx_data     = stx_hi_half_q ? stx_word_q[31:16] : stx_word_q[15:0];
+    assign stream_tx_data     = half_sel_q ? stx_word_q[31:16] : stx_word_q[15:0];
     wire   stream_tx_ack      = stream_core_sel ? c1_stream_tx_ack : c0_stream_tx_ack;
 
-    wire   stx_is_last_word   = stx_valid_q && ((stx_word_idx_q + 10'd1) == eff_len);
-    wire   stx_last_half      = stx_hi_half_q || (stx_is_last_word && odd_last);
+    wire   stx_is_last_word   = stx_valid_q && eng_idx_is_last;
+    wire   stx_last_half      = half_sel_q || (stx_is_last_word && odd_last);
     wire   stx_need_load      = stx_active && (!stx_valid_q || (stream_tx_ack && stx_last_half && !stx_is_last_word));
     wire   stx_finishing      = stx_active && stx_valid_q && stream_tx_ack && stx_last_half && stx_is_last_word;
 
     // REPLAY pop and completion
-    wire   rpl_need_next      = rpl_active && (!rpl_active_q || ((rpl_hold_cnt_q == 14'd0) && !rpl_last_done_q));
-    wire   rpl_finishing      = rpl_active && rpl_active_q && (rpl_hold_cnt_q == 14'd0) && rpl_last_done_q;
+    wire   rpl_need_next      = rpl_active && (!rpl_active_q || ((cnt14_q == 14'd0) && !rpl_last_done_q));
+    wire   rpl_finishing      = rpl_active && rpl_active_q && (cnt14_q == 14'd0) && rpl_last_done_q;
 
     // Unified prefetch/skid stream handshakes (active word + 2-word skid FIFO matching pe_fetch)
     wire   eng_pref_active    = rpl_active || stx_active;
@@ -236,6 +236,9 @@ module pe_trace (
     wire   eng_finishing      = (mode == MODE_REPLAY) ? rpl_finishing : stx_finishing;
     wire [2:0] inflight_cnt   = {1'b0, skid_occ_q} + {2'b00, rd_dst_skid_q} + {2'b00, rd_dst_skid_s1_q} - {2'b00, will_consume_stream};
     wire   eng_can_launch     = eng_pref_active && !pref_done_q && !eng_finishing && (inflight_cnt < 3'd2);
+
+    // Advance external PRNG on each fuzzed REPLAY record consumption (T3.4d)
+    assign replay_fuzz_step   = rpl_active && replay_fuzz_en && will_consume_stream;
 
     // PRNG perturbation function for REPLAY fuzzing (prng_val wired to pe_prng in T3.4d)
     wire [13:0] rpl_raw_delta = consumed_word[29:16];
@@ -272,8 +275,11 @@ module pe_trace (
             la_armed_q              <= 1'b0;
             la_triggered_q          <= 1'b0;
             hw_clear_busy_q         <= 1'b0;
-            clear_cnt_q             <= 10'd0;
             prev_mode_q             <= 2'd0;
+            eng_idx_q               <= 10'd0;
+            cnt14_q                 <= 14'd0;
+            aux16_q                 <= 16'd0;
+            half_sel_q              <= 1'b0;
 
             trace_rd_pop_q          <= 1'b0;
             host_prefetch_pending_q <= 1'b0;
@@ -281,8 +287,6 @@ module pe_trace (
             rd_dst_host_s1_q        <= 1'b0;
             trace_rd_buf_q          <= 32'd0;
 
-            prev_bus_q              <= 16'd0;
-            delta_cnt_q             <= 14'd0;
             seen_baseline_q         <= 1'b0;
             post_rem_q              <= 8'd0;
 
@@ -295,21 +299,11 @@ module pe_trace (
             rd_dst_skid_s1_q        <= 1'b0;
 
             replay_drv_en_q         <= 1'b0;
-            replay_oe_q             <= 8'd0;
-            replay_val_q            <= 8'd0;
             rpl_active_q            <= 1'b0;
-            rpl_hold_cnt_q          <= 14'd0;
-            rpl_idx_q               <= 10'd0;
             rpl_last_done_q         <= 1'b0;
 
             stx_word_q              <= 32'd0;
             stx_valid_q             <= 1'b0;
-            stx_hi_half_q           <= 1'b0;
-            stx_word_idx_q          <= 10'd0;
-
-            srx_hi_half_q           <= 1'b0;
-            srx_lo_q                <= 16'd0;
-            srx_word_idx_q          <= 10'd0;
 
             sram_addr_q             <= 9'd0;
             sram_men_q              <= 1'b0;
@@ -343,7 +337,9 @@ module pe_trace (
                 la_wrapped_q     <= 1'b0;
                 la_armed_q       <= 1'b0;
                 la_triggered_q   <= 1'b0;
-                delta_cnt_q      <= 14'd0;
+                eng_idx_q        <= 10'd0;
+                cnt14_q          <= 14'd0;
+                half_sel_q       <= 1'b0;
                 seen_baseline_q  <= 1'b0;
                 post_rem_q       <= 8'd0;
                 skid_occ_q       <= 2'd0;
@@ -351,35 +347,31 @@ module pe_trace (
                 pref_done_q      <= 1'b0;
                 rd_dst_skid_s1_q <= 1'b0;
                 replay_drv_en_q  <= 1'b0;
-                replay_oe_q      <= 8'd0;
-                replay_val_q     <= 8'd0;
+                aux16_q          <= 16'd0;
                 rpl_active_q     <= 1'b0;
-                rpl_hold_cnt_q   <= 14'd0;
-                rpl_idx_q        <= 10'd0;
                 rpl_last_done_q  <= 1'b0;
                 stx_valid_q      <= 1'b0;
-                stx_hi_half_q    <= 1'b0;
-                stx_word_idx_q   <= 10'd0;
-                srx_hi_half_q    <= 1'b0;
-                srx_word_idx_q   <= 10'd0;
             end
 
             // ---------------------------------------------------------------
             // 1. Hardware 512-Word Auto-Clear (`hw_clear_go`)
             // ---------------------------------------------------------------
             if (hw_clear_busy_q) begin
-                if (clear_cnt_q < 10'd512) begin
+                if (eng_idx_q < 10'd512) begin
                     sram_men_q  <= 1'b1;
                     sram_wen_q  <= 1'b1;
-                    sram_addr_q <= clear_cnt_q[8:0];
+                    sram_addr_q <= eng_idx_q[8:0];
                     sram_din_q  <= 32'd0;
-                    clear_cnt_q <= clear_cnt_q + 10'd1;
+                    eng_idx_q   <= eng_idx_p1;
                 end else begin
                     hw_clear_busy_q <= 1'b0;
+                    eng_idx_q       <= 10'd0;
                 end
             end else if (hw_clear_go_pulse && !trace_busy) begin
                 hw_clear_busy_q         <= 1'b1;
-                clear_cnt_q             <= 10'd0;
+                eng_idx_q               <= 10'd0;
+                cnt14_q                 <= 14'd0;
+                half_sel_q              <= 1'b0;
                 wr_ptr_q                <= 9'd0;
                 la_full_q               <= 1'b0;
                 la_wrapped_q            <= 1'b0;
@@ -388,7 +380,6 @@ module pe_trace (
                 trace_rd_buf_q          <= 32'd0;
                 host_prefetch_pending_q <= 1'b0;
                 rd_dst_host_s1_q        <= 1'b0;
-                delta_cnt_q             <= 14'd0;
                 seen_baseline_q         <= 1'b0;
                 post_rem_q              <= 8'd0;
                 skid_occ_q              <= 2'd0;
@@ -397,26 +388,25 @@ module pe_trace (
                 rd_dst_skid_s1_q        <= 1'b0;
                 replay_drv_en_q         <= 1'b0;
                 rpl_active_q            <= 1'b0;
-                rpl_hold_cnt_q          <= 14'd0;
-                rpl_idx_q               <= 10'd0;
                 rpl_last_done_q         <= 1'b0;
                 stx_valid_q             <= 1'b0;
-                stx_hi_half_q           <= 1'b0;
-                stx_word_idx_q          <= 10'd0;
-                srx_hi_half_q           <= 1'b0;
-                srx_word_idx_q          <= 10'd0;
             end else begin
                 if (!rpl_active) begin
                     replay_drv_en_q <= 1'b0;
                     rpl_active_q    <= 1'b0;
-                    rpl_hold_cnt_q  <= 14'd0;
-                    rpl_idx_q       <= 10'd0;
                     rpl_last_done_q <= 1'b0;
                 end
                 if (!stx_active) begin
-                    stx_valid_q    <= 1'b0;
-                    stx_hi_half_q  <= 1'b0;
-                    stx_word_idx_q <= 10'd0;
+                    stx_valid_q <= 1'b0;
+                end
+                if (!(rpl_active || stx_active || srx_active)) begin
+                    eng_idx_q <= 10'd0;
+                end
+                if (!(stx_active || srx_active)) begin
+                    half_sel_q <= 1'b0;
+                end
+                if (!(cap_active || rpl_active)) begin
+                    cnt14_q <= 14'd0;
                 end
                 if (!eng_pref_active) begin
                     skid_occ_q       <= 2'd0;
@@ -424,13 +414,8 @@ module pe_trace (
                     pref_done_q      <= 1'b0;
                     rd_dst_skid_s1_q <= 1'b0;
                 end
-                if (!srx_active) begin
-                    srx_hi_half_q  <= 1'b0;
-                    srx_word_idx_q <= 10'd0;
-                end
                 if (!cap_active) begin
                     seen_baseline_q <= 1'b0;
-                    delta_cnt_q     <= 14'd0;
                 end
 
                 // -----------------------------------------------------------
@@ -469,8 +454,8 @@ module pe_trace (
                             logic       cap_event;
                             logic [1:0] cap_src;
 
-                            pin_chg   = (!seen_baseline_q) || (trace_bus != prev_bus_q);
-                            cap_event = trig_fires || marker_any || pin_chg || (delta_cnt_q == 14'h3FFF);
+                            pin_chg   = (!seen_baseline_q) || (trace_bus != aux16_q);
+                            cap_event = trig_fires || marker_any || pin_chg || (cnt14_q == 14'h3FFF);
 
                             if (c0_mark_evt) begin
                                 cap_src = 2'b01;
@@ -486,13 +471,13 @@ module pe_trace (
                                 sram_men_q      <= 1'b1;
                                 sram_wen_q      <= 1'b1;
                                 sram_addr_q     <= wr_ptr_q;
-                                sram_din_q      <= {cap_src, delta_cnt_q, trace_bus};
+                                sram_din_q      <= {cap_src, cnt14_q, trace_bus};
                                 wr_ptr_q        <= wr_ptr_q + 9'd1;
                                 if (wr_ptr_q == 9'd511) begin
                                     la_wrapped_q <= 1'b1;
                                 end
-                                prev_bus_q      <= trace_bus;
-                                delta_cnt_q     <= 14'd0;
+                                aux16_q         <= trace_bus;
+                                cnt14_q         <= 14'd0;
                                 seen_baseline_q <= 1'b1;
 
                                 if (trig_fires) begin
@@ -517,11 +502,11 @@ module pe_trace (
                                     la_armed_q <= 1'b0;
                                 end
                             end else begin
-                                delta_cnt_q <= delta_cnt_q + 14'd1;
+                                cnt14_q <= cnt14_q + 14'd1;
                             end
                         end else begin
-                            prev_bus_q  <= trace_bus;
-                            delta_cnt_q <= 14'd0;
+                            aux16_q <= trace_bus;
+                            cnt14_q <= 14'd0;
                         end
                     end
                 end
@@ -577,9 +562,8 @@ module pe_trace (
                         rpl_active_q    <= 1'b0;
                     end else if (will_consume_stream) begin
                         replay_drv_en_q <= 1'b1;
-                        replay_oe_q     <= rpl_raw_oe;
-                        replay_val_q    <= rpl_fuzz_val;
-                        rpl_hold_cnt_q  <= rpl_fuzz_delta;
+                        aux16_q         <= {rpl_raw_oe, rpl_fuzz_val};
+                        cnt14_q         <= rpl_fuzz_delta;
                         rpl_active_q    <= 1'b1;
 
                         wr_ptr_q <= wr_ptr_q + 9'd1;
@@ -587,18 +571,18 @@ module pe_trace (
                             la_wrapped_q <= 1'b1;
                         end
 
-                        if ((rpl_idx_q + 10'd1) >= eff_len) begin
+                        if (eng_idx_at_end) begin
                             if (replay_loop) begin
-                                rpl_idx_q    <= 10'd0;
+                                eng_idx_q    <= 10'd0;
                                 la_wrapped_q <= 1'b1;
                             end else begin
                                 rpl_last_done_q <= 1'b1;
                             end
                         end else begin
-                            rpl_idx_q <= rpl_idx_q + 10'd1;
+                            eng_idx_q <= eng_idx_p1;
                         end
-                    end else if (rpl_active_q && (rpl_hold_cnt_q != 14'd0)) begin
-                        rpl_hold_cnt_q <= rpl_hold_cnt_q - 14'd1;
+                    end else if (rpl_active_q && (cnt14_q != 14'd0)) begin
+                        cnt14_q <= cnt14_q - 14'd1;
                     end
                 end
 
@@ -608,11 +592,11 @@ module pe_trace (
                 if (stx_active) begin
                     if (stx_valid_q && stream_tx_ack) begin
                         if (!stx_last_half) begin
-                            stx_hi_half_q <= 1'b1;
+                            half_sel_q <= 1'b1;
                         end else begin
-                            stx_hi_half_q  <= 1'b0;
-                            stx_word_idx_q <= stx_word_idx_q + 10'd1;
-                            wr_ptr_q       <= wr_ptr_q + 9'd1;
+                            half_sel_q <= 1'b0;
+                            eng_idx_q  <= eng_idx_p1;
+                            wr_ptr_q   <= wr_ptr_q + 9'd1;
                             if (wr_ptr_q == 9'd511) begin
                                 la_wrapped_q <= 1'b1;
                             end
@@ -627,9 +611,9 @@ module pe_trace (
                             end
                         end
                     end else if (!stx_valid_q && will_consume_stream) begin
-                        stx_word_q    <= consumed_word;
-                        stx_valid_q   <= 1'b1;
-                        stx_hi_half_q <= 1'b0;
+                        stx_word_q  <= consumed_word;
+                        stx_valid_q <= 1'b1;
+                        half_sel_q  <= 1'b0;
                     end
                 end
 
@@ -637,36 +621,34 @@ module pe_trace (
                 // 7. Mode 11: STREAM_RX Burst Packer
                 // -----------------------------------------------------------
                 if (srx_active && stream_rx_ack) begin
-                    logic srx_last_word;
-                    srx_last_word = ((srx_word_idx_q + 10'd1) == eff_len);
-                    if (!srx_hi_half_q) begin
-                        if (srx_last_word && odd_last) begin
-                            sram_men_q     <= 1'b1;
-                            sram_wen_q     <= 1'b1;
-                            sram_addr_q    <= srx_word_idx_q[8:0];
-                            sram_din_q     <= {16'd0, srx_rdata};
-                            srx_word_idx_q <= srx_word_idx_q + 10'd1;
-                            wr_ptr_q       <= wr_ptr_q + 9'd1;
+                    if (!half_sel_q) begin
+                        if (eng_idx_is_last && odd_last) begin
+                            sram_men_q  <= 1'b1;
+                            sram_wen_q  <= 1'b1;
+                            sram_addr_q <= eng_idx_q[8:0];
+                            sram_din_q  <= {16'd0, srx_rdata};
+                            eng_idx_q   <= eng_idx_p1;
+                            wr_ptr_q    <= wr_ptr_q + 9'd1;
                             if (wr_ptr_q == 9'd511) begin
                                 la_wrapped_q <= 1'b1;
                             end
                             la_full_q <= 1'b1;
                         end else begin
-                            srx_lo_q      <= srx_rdata;
-                            srx_hi_half_q <= 1'b1;
+                            aux16_q    <= srx_rdata;
+                            half_sel_q <= 1'b1;
                         end
                     end else begin
-                        sram_men_q     <= 1'b1;
-                        sram_wen_q     <= 1'b1;
-                        sram_addr_q    <= srx_word_idx_q[8:0];
-                        sram_din_q     <= {srx_rdata, srx_lo_q};
-                        srx_hi_half_q  <= 1'b0;
-                        srx_word_idx_q <= srx_word_idx_q + 10'd1;
-                        wr_ptr_q       <= wr_ptr_q + 9'd1;
+                        sram_men_q  <= 1'b1;
+                        sram_wen_q  <= 1'b1;
+                        sram_addr_q <= eng_idx_q[8:0];
+                        sram_din_q  <= {srx_rdata, aux16_q};
+                        half_sel_q  <= 1'b0;
+                        eng_idx_q   <= eng_idx_p1;
+                        wr_ptr_q    <= wr_ptr_q + 9'd1;
                         if (wr_ptr_q == 9'd511) begin
                             la_wrapped_q <= 1'b1;
                         end
-                        if (srx_last_word) begin
+                        if (eng_idx_is_last) begin
                             la_full_q <= 1'b1;
                         end
                     end
@@ -696,9 +678,9 @@ module pe_trace (
 
             cover (cap_active && (wr_ptr_q >= 9'd2));
             cover (rpl_active && (skid_occ_q == 2'd2));
-            cover (stx_active && (stx_word_idx_q >= 10'd1));
+            cover (stx_active && (eng_idx_q >= 10'd1));
             cover ((mode == MODE_STREAM_RX) && la_full_q);
-            cover (hw_clear_busy_q && (clear_cnt_q >= 10'd4));
+            cover (hw_clear_busy_q && (eng_idx_q >= 10'd4));
         end
     end
 `endif

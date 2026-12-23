@@ -161,6 +161,7 @@ class CoreState:
     line_err: bool = False
     sram_parity_err: bool = False
     rx_ovf: bool = False
+    crc_mismatch: bool = False
     fault_armed: bool = False
     fault_flip_pending: bool = False
     fault_skip_pending: bool = False
@@ -236,6 +237,7 @@ class CoreState:
         self.line_err = False
         self.sram_parity_err = False
         self.rx_ovf = False
+        self.crc_mismatch = False
         self.fault_armed = bool((self.fault_cfg >> 7) & 1)
         self.fault_flip_pending = False
         self.fault_skip_pending = False
@@ -349,6 +351,7 @@ class CoreState:
             | ((1 if self.sram_parity_err else 0) << 12)
             | ((1 if self.rx_ovf else 0) << 13)
             | (self.fetch_stall_flag(core_en) << 14)
+            | ((1 if self.crc_mismatch else 0) << 15)
         )
 
     def eff_out_pins(self) -> int:
@@ -358,7 +361,34 @@ class CoreState:
         return self.out_pins
 
     def has_err(self) -> bool:
-        return self.stuff_err or self.line_err or self.sram_parity_err or self.rx_ovf
+        return self.stuff_err or self.line_err or self.sram_parity_err or self.rx_ovf or self.crc_mismatch
+
+
+@dataclass
+class AssertRuleState:
+    """Per-rule configuration and runtime state for pe_assert (Section 6.2)."""
+
+    sel_cfg: int = 0
+    thresh: int = 0
+    armed_q: bool = False
+    cnt_q: int = 0
+    prev_valid_q: bool = False
+    prev_a_q: int = 0
+    prev_b_q: int = 0
+    miter_pipe_q: int = 0
+
+    def reset_runtime(self) -> None:
+        self.armed_q = False
+        self.cnt_q = 0
+        self.prev_valid_q = False
+        self.prev_a_q = 0
+        self.prev_b_q = 0
+        self.miter_pipe_q = 0
+
+    def reset_all(self) -> None:
+        self.sel_cfg = 0
+        self.thresh = 0
+        self.reset_runtime()
 
 
 class CleanEmulatorModel:
@@ -368,6 +398,7 @@ class CleanEmulatorModel:
         self.imem: list[list[int]] = [[0] * IMEM_DEPTH, [0] * IMEM_DEPTH]
         self.trace_sram: list[int] = [0] * TRACE_DEPTH
         self.cores: list[CoreState] = [CoreState(0), CoreState(1)]
+        self.assert_rules: list[AssertRuleState] = [AssertRuleState() for _ in range(4)]
         self.reset()
 
     def reset(self) -> None:
@@ -467,11 +498,13 @@ class CleanEmulatorModel:
         # v3.5 additional registers (0x23..0x27, 0x3B..0x3F)
         self.stream_len = 0
         self.assert_ctrl = 0
-        self.assert_status = 0
-        self.assert_sel_cfg = [0, 0, 0, 0]
-        self.assert_thresh = [0, 0, 0, 0]
+        self.assert_sticky_q = 0
+        self.assert_viol_cnt_q = 0
         self.assert_log = 0
+        self.assert_log_locked_q = False
         self.assert_idx = 0x3C
+        for rule in self.assert_rules:
+            rule.reset_all()
         self.prng_seed = 0xACE1_1337
         self.plse_bit_clks = [1, 1]
 
@@ -595,6 +628,8 @@ class CleanEmulatorModel:
         pre_c0_oe, pre_c0_oemask = c0_pre.oe_pins, c0_pre.oe_mask
         pre_c1_out, pre_c1_omask = c1_pre.eff_out_pins(), c1_pre.out_mask
         pre_c1_oe, pre_c1_oemask = c1_pre.oe_pins, c1_pre.oe_mask
+        pre_c0_err_byte = (c0_pre.dbg_status(self.c0_en) >> 9) & 0x7F
+        pre_c1_err_byte = (c1_pre.dbg_status(self.c1_en) >> 9) & 0x7F
         pre_irq_flags = self.irq_flags
         pre_c0_brkpt = c0_pre.brkpt_hit
         pre_c1_brkpt = c1_pre.brkpt_hit
@@ -624,6 +659,10 @@ class CleanEmulatorModel:
         pre_replay_val = self.replay_val_q
         pre_xbar_ctrl = self.xbar_ctrl
         pre_xbar_od_mask = self.xbar_od_mask
+        pre_prng = self.prng_seed & 0xFFFF_FFFF
+        pre_assert_ctrl = self.assert_ctrl
+        pre_assert_idx = self.assert_idx
+        pre_assert_irq = ((self.assert_sticky_q & ((pre_assert_ctrl >> 8) & 0xF)) != 0)
 
         # Pre-edge u_sram_trace registered boundary
         prev_tr_ren = self.trace_sram_ren_q
@@ -704,6 +743,7 @@ class CleanEmulatorModel:
         od_lsb_writes: list[int | None] = [None, None]
         trace_marks: list[bool] = [False, False]
         trace_cmds: list[int | None] = [None, None]
+        prng_steps: list[bool] = [False, False]
         irq_sets = 0
         irq_clrs = 0
         pre_tx_full = [
@@ -746,8 +786,8 @@ class CleanEmulatorModel:
                 core.ir_parity_checked_q = False
                 continue
 
-            c_sets, c_clrs, c_chain, c_od, c_tmark, c_tcmd = self._step_core(
-                cid, pin_buses[cid], pre_peer_tx_full=pre_tx_full[1 - cid]
+            c_sets, c_clrs, c_chain, c_od, c_tmark, c_tcmd, c_prng_step = self._step_core(
+                cid, pin_buses[cid], pre_peer_tx_full=pre_tx_full[1 - cid], pre_prng=pre_prng
             )
             irq_sets |= c_sets
             irq_clrs |= c_clrs
@@ -756,6 +796,7 @@ class CleanEmulatorModel:
             od_lsb_writes[cid] = c_od
             trace_marks[cid] = c_tmark
             trace_cmds[cid] = c_tcmd
+            prng_steps[cid] = c_prng_step
 
             # Section 7.4.2 (SPEC-18): dbg_step_c* W1P clears brkpt_hit and latches
             # dbg_step_allow at posedge T (independent of div_cnt), so the halted
@@ -775,6 +816,23 @@ class CleanEmulatorModel:
             self.xbar_od_mask = (self.xbar_od_mask & 0xE0) | (od_lsb_writes[0] & 0x1F)
 
         # --------------------------------------------------------------
+        # Temporal Assertion & EQUIV Miter Monitor (pe_assert, T3.4c)
+        # Evaluates strictly pre-edge registered assert_bus / core outputs / error bytes
+        # --------------------------------------------------------------
+        assert_bus = ((pre_uo_out & 0xFF) << 8) | (prev_ext_uio_sync1 & 0xFF)
+        assert_freeze_la, assert_ext_trig_mask = self._step_pe_assert(
+            assert_bus=assert_bus,
+            c0_eff_reg_val=pre_c0_out & 0xFFFF,
+            c1_eff_reg_val=pre_c1_out & 0xFFFF,
+            c0_err_byte=pre_c0_err_byte,
+            c1_err_byte=pre_c1_err_byte,
+            pre_assert_ctrl=pre_assert_ctrl,
+            pre_assert_idx=pre_assert_idx,
+            sw_rst_both=sw_rst[0] and sw_rst[1],
+            assert_status_wr=host_events["assert_status_wr"],
+        )
+
+        # --------------------------------------------------------------
         # Tri-Modal 2 KB Wire Memory (pe_trace) + FIFO Arbiter (T3.4b)
         # --------------------------------------------------------------
         chain_targets = {t_cid for t_cid, _ in chain_pushes}
@@ -786,7 +844,7 @@ class CleanEmulatorModel:
             | (((prev_ext_ui_sync1 >> 4) & 0x3) << 8)
             | (prev_ext_uio_sync1 & 0xFF)
         )
-        stream_tx_push, stream_rx_pop_cid = self._step_pe_trace(
+        stream_tx_push, stream_rx_pop_cid, replay_fuzz_step = self._step_pe_trace(
             pre_trace_ctrl=pre_trace_ctrl,
             pre_wire_mem_cfg=pre_wire_mem_cfg,
             pre_stream_len=pre_stream_len,
@@ -811,6 +869,8 @@ class CleanEmulatorModel:
             chain_targets=chain_targets,
             host_tx_target=host_tx_target,
             host_rx_pop_cid=host_rx_pop_cid,
+            ext_freeze_la=assert_freeze_la,
+            pre_prng=pre_prng,
         )
 
         # Section 7.4.4 (SPEC-22): Execute RX_FIFO pops at posedge T after cores evaluate pre-edge rx_fifo_full
@@ -876,7 +936,14 @@ class CleanEmulatorModel:
             replay_drv_en=pre_replay_drv_en,
             replay_oe=pre_replay_oe,
             replay_val=pre_replay_val,
+            assert_irq_out=pre_assert_irq,
+            assert_ext_trig_mask=assert_ext_trig_mask,
         )
+
+        # Section 6.3: Advance 32-bit Galois PRNG 1 step if any consumer fired
+        # (placed before reg_wr so a PRNG_SEED write takes priority over step_en).
+        if prng_steps[0] or prng_steps[1] or replay_fuzz_step:
+            self._step_prng()
 
         # --------------------------------------------------------------
         # Section 7.4.2 (SPEC-17): Commit registered Host SPI CSR writes
@@ -918,6 +985,7 @@ class CleanEmulatorModel:
             "tx_push": None,
             "rx_pop": None,
             "irq_host_clr": 0,
+            "assert_status_wr": None,
             "reg_wr": [],
             "mem_addr_inc": [],
         }
@@ -1117,11 +1185,11 @@ class CleanEmulatorModel:
         if addr == 0x24:
             return self.assert_ctrl & 0xFFFF
         if addr == 0x25:
-            return self.assert_status & 0xFFFF
+            return self._read_assert_status()
         if addr == 0x26:
-            return self.assert_sel_cfg[self.assert_idx & 0x3] & 0xFFFF_FFFF
+            return self.assert_rules[self.assert_idx & 0x3].sel_cfg & 0xFFFF_FFF7
         if addr == 0x27:
-            return self.assert_thresh[self.assert_idx & 0x3] & 0xFFFF_FFFF
+            return self.assert_rules[self.assert_idx & 0x3].thresh & 0xFFFF_FFFF
         if addr == 0x3B:
             return self.assert_log & 0xFFFF_FFFF
         if addr == 0x3C:
@@ -1212,6 +1280,9 @@ class CleanEmulatorModel:
             cid = 0 if addr == 0x21 else 1
             events["tx_push"] = (cid, val & 0xFFFF)
             return
+        if addr == 0x25:  # ASSERT_STATUS W1C / count clear resolved in pe_assert at posedge T
+            events["assert_status_wr"] = val & 0xFFFF
+            return
         events["reg_wr"].append((addr, val))
 
     def _commit_registered_csr_write(self, addr: int, val: int) -> None:
@@ -1263,15 +1334,10 @@ class CleanEmulatorModel:
             self.stream_len = val & 0x07FF
         elif addr == 0x24:
             self.assert_ctrl = val & 0xFFFF
-        elif addr == 0x25:
-            # W1C [3:0] and clear violation count on 0xFF write to [15:8]
-            self.assert_status &= ~(val & 0x000F)
-            if ((val >> 8) & 0xFF) == 0xFF:
-                self.assert_status &= 0x00FF
         elif addr == 0x26:
-            self.assert_sel_cfg[self.assert_idx & 0x3] = val & 0xFFFF_FFFF
+            self.assert_rules[self.assert_idx & 0x3].sel_cfg = val & 0xFFFF_FFF7
         elif addr == 0x27:
-            self.assert_thresh[self.assert_idx & 0x3] = val & 0xFFFF_FFFF
+            self.assert_rules[self.assert_idx & 0x3].thresh = val & 0xFFFF_FFFF
         elif addr == 0x3C:
             self.assert_idx = val & 0x3F
         elif addr == 0x3D:
@@ -1337,7 +1403,8 @@ class CleanEmulatorModel:
         cid: int,
         pin_bus: int,
         pre_peer_tx_full: bool = False,
-    ) -> tuple[int, int, tuple[int, int] | None, int | None, bool, int | None]:
+        pre_prng: int = 0xACE1_1337,
+    ) -> tuple[int, int, tuple[int, int] | None, int | None, bool, int | None, bool]:
         c = self.cores[cid]
         irq_sets = 0
         irq_clrs = 0
@@ -1345,6 +1412,7 @@ class CleanEmulatorModel:
         od_lsb_wr: int | None = None
         trace_mark = False
         trace_cmd: int | None = None
+        prng_step = False
 
         prev_dout = c.sram_dout_q
 
@@ -1359,7 +1427,7 @@ class CleanEmulatorModel:
             c.ir_valid_q = False
             c.fetch_state = FETCH_REFILL1
             self._tick_divider_on_stall(c)
-            return (0, 0, None, None, False, None)
+            return (0, 0, None, None, False, None, False)
 
         if c.fetch_state == FETCH_REFILL1:
             if c.sram_ren_q:
@@ -1370,7 +1438,7 @@ class CleanEmulatorModel:
             c.sram_men_q = 1
             c.fetch_state = FETCH_REFILL2
             self._tick_divider_on_stall(c)
-            return (0, 0, None, None, False, None)
+            return (0, 0, None, None, False, None, False)
 
         if c.fetch_state == FETCH_REFILL2:
             c.ir_q = prev_dout
@@ -1385,7 +1453,7 @@ class CleanEmulatorModel:
             c.sram_men_q = 1
             c.fetch_state = FETCH_RUN
             self._tick_divider_on_stall(c)
-            return (0, 0, None, None, False, None)
+            return (0, 0, None, None, False, None, False)
 
         # --------------------------------------------------------------
         # FETCH_RUN: Parity, Breakpoint, Divider, Delay, & ISA
@@ -1409,7 +1477,12 @@ class CleanEmulatorModel:
                 self._reload_divider(c)
             elif c.exec_pending:
                 ex_result = self._execute_instruction(
-                    cid, c.exec_ir, is_exec=True, pin_bus=pin_bus, pre_peer_tx_full=pre_peer_tx_full
+                    cid,
+                    c.exec_ir,
+                    is_exec=True,
+                    pin_bus=pin_bus,
+                    pre_peer_tx_full=pre_peer_tx_full,
+                    pre_prng=pre_prng,
                 )
                 irq_sets |= ex_result["irq_sets"]
                 irq_clrs |= ex_result["irq_clrs"]
@@ -1420,6 +1493,8 @@ class CleanEmulatorModel:
                 else:
                     c.stalled_out = False
                     c.exec_pending = False
+                    if ex_result["prng_step"]:
+                        prng_step = True
                     if ex_result["trace_cmd"] is not None:
                         if ex_result["trace_cmd"] == 0:
                             trace_mark = True
@@ -1442,7 +1517,12 @@ class CleanEmulatorModel:
                         c.side_set_applied_for_ir = True
 
                     ex_result = self._execute_instruction(
-                        cid, ir, is_exec=False, pin_bus=pin_bus, pre_peer_tx_full=pre_peer_tx_full
+                        cid,
+                        ir,
+                        is_exec=False,
+                        pin_bus=pin_bus,
+                        pre_peer_tx_full=pre_peer_tx_full,
+                        pre_prng=pre_prng,
                     )
                     irq_sets |= ex_result["irq_sets"]
                     irq_clrs |= ex_result["irq_clrs"]
@@ -1455,6 +1535,8 @@ class CleanEmulatorModel:
                         c.stalled_out = False
                         c.dbg_step_allow = False
                         c.delay_cnt = (ir >> 16) & 0x1F
+                        if ex_result["prng_step"]:
+                            prng_step = True
                         if (ir >> 26) & 1:
                             trace_mark = True
                         if ex_result["trace_cmd"] is not None:
@@ -1485,7 +1567,7 @@ class CleanEmulatorModel:
             c.ir_parity_checked_q = False
             c.side_set_applied_for_ir = False
             c.fetch_state = FETCH_REFILL1
-            return (irq_sets, irq_clrs, chain_push, od_lsb_wr, trace_mark, trace_cmd)
+            return (irq_sets, irq_clrs, chain_push, od_lsb_wr, trace_mark, trace_cmd, prng_step)
 
         cur_skid = len(c.skid_fifo)
         cur_ren = c.sram_ren_q
@@ -1517,7 +1599,7 @@ class CleanEmulatorModel:
         c.sram_ren_q = next_ren
         c.sram_men_q = next_ren
 
-        return (irq_sets, irq_clrs, chain_push, od_lsb_wr, trace_mark, trace_cmd)
+        return (irq_sets, irq_clrs, chain_push, od_lsb_wr, trace_mark, trace_cmd, prng_step)
 
     def _tick_divider_on_stall(self, c: CoreState) -> None:
         if c.div_cnt > 0:
@@ -1633,7 +1715,13 @@ class CleanEmulatorModel:
         c.plse_crc_val = crc & mask
 
     def _execute_instruction(
-        self, cid: int, ir: int, is_exec: bool, pin_bus: int, pre_peer_tx_full: bool = False
+        self,
+        cid: int,
+        ir: int,
+        is_exec: bool,
+        pin_bus: int,
+        pre_peer_tx_full: bool = False,
+        pre_prng: int = 0xACE1_1337,
     ) -> dict:
         c = self.cores[cid]
         op = (ir >> 12) & 0xF
@@ -1648,6 +1736,7 @@ class CleanEmulatorModel:
             "od_lsb_wr": None,
             "cdr_reloaded": False,
             "trace_cmd": None,
+            "prng_step": False,
         }
 
         if op == OP_JMP:
@@ -1865,7 +1954,7 @@ class CleanEmulatorModel:
             dst = (opnd >> 9) & 0x7
             mop = (opnd >> 7) & 0x3
             src = opnd & 0xF
-            # Section 7.4.3 exact MOV src encoding: 4=STATUS, 5=ISR, 6=OSR
+            # Section 7.4.3 exact MOV src encoding: 4=STATUS, 5=ISR, 6=OSR, 10=PRNG_LO
             src_map = {
                 0: self._read_pin_slice(pin_bus, c.in_base),
                 1: c.x,
@@ -1877,7 +1966,10 @@ class CleanEmulatorModel:
                 7: c.plse_crc_val & 0xFFFF,
                 8: (c.plse_crc_val >> 16) & 0xFFFF,
                 9: self.timestamp & 0xFFFF,
+                10: pre_prng & 0xFFFF,
             }
+            if src == 10:
+                res["prng_step"] = True
             val = src_map.get(src, 0) & 0xFFFF
             if mop == 0b01:
                 val = (~val) & 0xFFFF
@@ -2086,12 +2178,14 @@ class CleanEmulatorModel:
             self.trace_wrapped = True
         self.trace_wr_ptr = (self.trace_wr_ptr + 1) & 0x1FF
 
-    def _load_replay_word(self, word32: int, eff_words: int, replay_loop: bool, fuzz_en: bool) -> None:
+    def _load_replay_word(
+        self, word32: int, eff_words: int, replay_loop: bool, fuzz_en: bool, pre_prng: int
+    ) -> bool:
         val = word32 & 0xFF
         oe = (word32 >> 8) & 0xFF
         delta = (word32 >> 16) & 0x3FFF
         if fuzz_en:
-            prng = 0  # pe_prng added in T3.4d
+            prng = pre_prng & 0xFFFF_FFFF
             if ((prng >> 4) & 0xF) == 0xF:
                 val ^= 1 << (prng & 0x7)
             d_sel = (prng >> 9) & 0x7
@@ -2108,6 +2202,7 @@ class CleanEmulatorModel:
         if self.rpl_consumed >= eff_words and replay_loop:
             self.rpl_consumed = 0
             self.trace_wrapped = True
+        return fuzz_en
 
     def _step_pe_trace(
         self,
@@ -2135,7 +2230,9 @@ class CleanEmulatorModel:
         chain_targets: set[int],
         host_tx_target: int | None,
         host_rx_pop_cid: int | None,
-    ) -> tuple[tuple[int, int] | None, int | None]:
+        ext_freeze_la: bool = False,
+        pre_prng: int = 0xACE1_1337,
+    ) -> tuple[tuple[int, int] | None, int | None, bool]:
         # Always advance SRAM A_DOUT capture boundary
         self.trace_sram_dout_q = next_tr_dout
         self.trace_sram_rd_s1_q = next_tr_s1
@@ -2214,7 +2311,7 @@ class CleanEmulatorModel:
                 self.trace_armed = False
                 self.trace_triggered = False
                 self._reset_pe_trace_internal()
-            return (None, None)
+            return (None, None, False)
 
         if pre_trace_clr_pulse:
             self.trace_wr_ptr = 0
@@ -2223,7 +2320,7 @@ class CleanEmulatorModel:
             self.trace_armed = False
             self.trace_triggered = False
             self._reset_pe_trace_internal()
-            return (None, None)
+            return (None, None, False)
 
         pre_la_armed = self.trace_armed
         if (
@@ -2237,7 +2334,7 @@ class CleanEmulatorModel:
         if pre_hw_clear_go_pulse and (not pre_trace_busy):
             self.hw_clear_busy = True
             self.hw_clear_idx = 0
-            return (None, None)
+            return (None, None, False)
 
         # --------------------------------------------------------------
         # 2. Idle / Full: Host SRAM port ownership (!pre_trace_busy)
@@ -2263,7 +2360,7 @@ class CleanEmulatorModel:
                 self.trace_sram_ren_q = 1
                 self.trace_sram_men_q = 1
                 self.trace_host_rd_s1_q = True
-            return (None, None)
+            return (None, None, False)
 
         # --------------------------------------------------------------
         # 3. Active Mode 00: CAPTURE (gated on mode == prev_mode_q)
@@ -2279,14 +2376,13 @@ class CleanEmulatorModel:
             if stop_la:
                 self.trace_full = True
                 self.trace_armed = False
-                return (None, None)
+                return (None, None, False)
 
             wrap_en = bool((pre_trace_ctrl >> 3) & 1)
             trig_mode = (pre_trace_ctrl >> 4) & 0x3
             pat_match = (self.trace_trig_mask != 0) and (
                 (trace_bus & self.trace_trig_mask) == (self.trace_trig_val & self.trace_trig_mask)
             )
-            ext_freeze_la = False  # pe_assert added in T3.4c
 
             if trig_mode == 0b00:
                 trig_cond = (not wrap_en) or pat_match or marker or trigger_now or ext_freeze_la
@@ -2357,7 +2453,7 @@ class CleanEmulatorModel:
                         self.trace_triggered = True
                         self.trace_armed = False
 
-            return (None, None)
+            return (None, None, False)
 
         # --------------------------------------------------------------
         # 4. Active Mode 01: REPLAY (2-word skid FIFO + active register)
@@ -2367,6 +2463,7 @@ class CleanEmulatorModel:
             cur_ren = next_tr_s1
             cur_s1 = prev_tr_s1
             will_consume = False
+            replay_fuzz_step = False
 
             if not self.replay_drv_en_q:
                 if cur_skid > 0:
@@ -2374,10 +2471,14 @@ class CleanEmulatorModel:
                     if cur_s1:
                         self.trace_skid_fifo.append(prev_tr_dout)
                     will_consume = True
-                    self._load_replay_word(w32, eff_words, replay_loop, replay_fuzz_en)
+                    replay_fuzz_step = self._load_replay_word(
+                        w32, eff_words, replay_loop, replay_fuzz_en, pre_prng
+                    )
                 elif cur_s1:
                     will_consume = True
-                    self._load_replay_word(prev_tr_dout, eff_words, replay_loop, replay_fuzz_en)
+                    replay_fuzz_step = self._load_replay_word(
+                        prev_tr_dout, eff_words, replay_loop, replay_fuzz_en, pre_prng
+                    )
             else:
                 if self.rpl_hold_cnt_q > 0:
                     self.rpl_hold_cnt_q -= 1
@@ -2387,16 +2488,20 @@ class CleanEmulatorModel:
                     if (not replay_loop) and (self.rpl_consumed >= eff_words):
                         self.replay_drv_en_q = False
                         self.trace_full = True
-                        return (None, None)
+                        return (None, None, False)
                     if cur_skid > 0:
                         w32 = self.trace_skid_fifo.popleft()
                         if cur_s1:
                             self.trace_skid_fifo.append(prev_tr_dout)
                         will_consume = True
-                        self._load_replay_word(w32, eff_words, replay_loop, replay_fuzz_en)
+                        replay_fuzz_step = self._load_replay_word(
+                            w32, eff_words, replay_loop, replay_fuzz_en, pre_prng
+                        )
                     elif cur_s1:
                         will_consume = True
-                        self._load_replay_word(prev_tr_dout, eff_words, replay_loop, replay_fuzz_en)
+                        replay_fuzz_step = self._load_replay_word(
+                            prev_tr_dout, eff_words, replay_loop, replay_fuzz_en, pre_prng
+                        )
                     else:
                         self.replay_drv_en_q = False
 
@@ -2410,7 +2515,7 @@ class CleanEmulatorModel:
                     self.rpl_fetch_idx = 0 if replay_loop else eff_words
                 else:
                     self.rpl_fetch_idx += 1
-            return (None, None)
+            return (None, None, replay_fuzz_step)
 
         # --------------------------------------------------------------
         # 5. Active Mode 10: STREAM_TX (2-word skid FIFO + active word)
@@ -2453,7 +2558,7 @@ class CleanEmulatorModel:
                         if is_last_word:
                             self.stx_word_valid_q = False
                             self.trace_full = True
-                            return (stream_tx_push, None)
+                            return (stream_tx_push, None, False)
                         if cur_skid > 0:
                             self.stx_word_q = self.trace_skid_fifo.popleft()
                             if cur_s1:
@@ -2478,7 +2583,7 @@ class CleanEmulatorModel:
                 self.trace_sram_ren_q = 1
                 self.trace_sram_men_q = 1
                 self.stx_fetch_idx += 1
-            return (stream_tx_push, None)
+            return (stream_tx_push, None, False)
 
         # --------------------------------------------------------------
         # 6. Active Mode 11: STREAM_RX (immediate Cycle C0+ RX_FIFO pop)
@@ -2516,9 +2621,232 @@ class CleanEmulatorModel:
                     self.srx_words_done += 1
                     if is_last_word:
                         self.trace_full = True
-            return (None, stream_rx_pop_cid)
+            return (None, stream_rx_pop_cid, False)
 
-        return (None, None)
+        return (None, None, False)
+
+    # ------------------------------------------------------------------
+    # 32-Bit Galois LFSR PRNG (Section 6.3)
+    # ------------------------------------------------------------------
+    def _step_prng(self) -> None:
+        lfsr = self.prng_seed & 0xFFFF_FFFF
+        self.prng_seed = ((lfsr >> 1) & 0x7FFF_FFFF) ^ (0xE000_0200 if (lfsr & 1) else 0)
+
+    # ------------------------------------------------------------------
+    # 4-Rule x 5-Type Temporal Assertion & EQUIV Monitor (Section 6.2)
+    # ------------------------------------------------------------------
+    def _compute_assert_active_armed(self) -> int:
+        armed_bits = 0
+        for i, r in enumerate(self.assert_rules):
+            rule_en = bool((self.assert_ctrl >> i) & 1)
+            rtype = r.sel_cfg & 0x7
+            if rtype in (0, 1, 2):
+                active = r.armed_q
+            elif rtype == 3:
+                active = rule_en
+            elif rtype == 4:
+                align = (r.sel_cfg >> 12) & 0x3
+                active = rule_en and (r.cnt_q >= align)
+            else:
+                active = False
+            if active:
+                armed_bits |= 1 << i
+        return armed_bits
+
+    def _read_assert_status(self) -> int:
+        return (
+            (self.assert_sticky_q & 0xF)
+            | ((self._compute_assert_active_armed() & 0xF) << 4)
+            | ((self.assert_viol_cnt_q & 0xFF) << 8)
+        )
+
+    @staticmethod
+    def _decode_assert_evt(mode: int, prev_valid: bool, prev_val: bool, cur_val: bool) -> bool:
+        if mode == 0b00:
+            return prev_valid and prev_val and (not cur_val)
+        if mode == 0b01:
+            return prev_valid and (not prev_val) and cur_val
+        if mode == 0b10:
+            return not cur_val
+        return cur_val
+
+    def _step_pe_assert(
+        self,
+        assert_bus: int,
+        c0_eff_reg_val: int,
+        c1_eff_reg_val: int,
+        c0_err_byte: int,
+        c1_err_byte: int,
+        pre_assert_ctrl: int,
+        pre_assert_idx: int,
+        sw_rst_both: bool,
+        assert_status_wr: int | None,
+    ) -> tuple[bool, int]:
+        rule_fire = 0
+        rule_deltas = [0, 0, 0, 0]
+
+        for i in range(4):
+            r = self.assert_rules[i]
+            rule_en = bool((pre_assert_ctrl >> i) & 1)
+            if not rule_en:
+                r.reset_runtime()
+                continue
+
+            cfg = r.sel_cfg
+            rtype = cfg & 0x7
+            pin_a = (cfg >> 4) & 0xF
+            pin_b = (cfg >> 8) & 0xF
+            opt = (cfg >> 12) & 0xF
+            mask = (cfg >> 16) & 0xFF
+            val = (cfg >> 24) & 0xFF
+            thresh_lo = r.thresh & 0xFFFF
+            thresh_hi = (r.thresh >> 16) & 0xFFFF
+
+            fire = False
+            delta = 0
+
+            if rtype == 0:  # FORBID_STATE
+                sl = ((assert_bus >> 8) & 0xFF) if ((opt >> 3) & 1) else (assert_bus & 0xFF)
+                match = (mask != 0) and ((sl & mask) == (val & mask))
+                eff_t = 1 if thresh_lo == 0 else thresh_lo
+                if match:
+                    next_cnt = 0xFFFF if r.cnt_q == 0xFFFF else (r.cnt_q + 1)
+                    if (r.cnt_q < eff_t) and (next_cnt == eff_t):
+                        fire = True
+                        delta = min(eff_t, 0x3FFF)
+                    r.cnt_q = next_cnt
+                    r.armed_q = True
+                else:
+                    r.cnt_q = 0
+                    r.armed_q = False
+
+            elif rtype == 1:  # PULSE_WINDOW
+                bit_a = bool((assert_bus >> pin_a) & 1)
+                act = bit_a if (opt & 1) else (not bit_a)
+                if not r.armed_q:
+                    if r.prev_valid_q and act and (not r.prev_a_q):
+                        r.armed_q = True
+                        r.cnt_q = 1
+                        r.prev_b_q = False
+                elif act:
+                    next_cnt = 0xFFFF if r.cnt_q == 0xFFFF else (r.cnt_q + 1)
+                    if (thresh_hi != 0) and (not r.prev_b_q) and (next_cnt > thresh_hi):
+                        fire = True
+                        delta = min(next_cnt, 0x3FFF)
+                        r.prev_b_q = True
+                    r.cnt_q = next_cnt
+                else:
+                    if (not r.prev_b_q) and (r.cnt_q < thresh_lo):
+                        fire = True
+                        delta = min(r.cnt_q, 0x3FFF)
+                    r.armed_q = False
+                    r.cnt_q = 0
+                    r.prev_b_q = False
+                r.prev_a_q = act
+                r.prev_valid_q = True
+
+            elif rtype == 2:  # DEADLINE_REQ_ACK
+                sig_a = bool((assert_bus >> pin_a) & 1)
+                sig_b = bool((assert_bus >> pin_b) & 1)
+                evt_a = self._decode_assert_evt(opt & 0x3, r.prev_valid_q, r.prev_a_q, sig_a)
+                evt_b = self._decode_assert_evt((opt >> 2) & 0x3, r.prev_valid_q, r.prev_b_q, sig_b)
+                eff_dl = 1 if thresh_lo == 0 else thresh_lo
+                if not r.armed_q:
+                    if evt_a and (not evt_b):
+                        r.armed_q = True
+                        r.cnt_q = 0
+                elif evt_b:
+                    r.armed_q = False
+                    r.cnt_q = 0
+                else:
+                    next_cnt = (r.cnt_q + 1) & 0xFFFF
+                    if next_cnt >= eff_dl:
+                        fire = True
+                        delta = min(next_cnt, 0x3FFF)
+                        r.armed_q = False
+                        r.cnt_q = 0
+                    else:
+                        r.cnt_q = next_cnt
+                r.prev_a_q = sig_a
+                r.prev_b_q = sig_b
+                r.prev_valid_q = True
+
+            elif rtype == 3:  # PHY_ERR_TRAP
+                src_sel = opt & 0x3
+                if src_sel == 0:
+                    err_byte = c0_err_byte
+                elif src_sel == 1:
+                    err_byte = c1_err_byte
+                elif src_sel == 2:
+                    err_byte = c0_err_byte | c1_err_byte
+                else:
+                    err_byte = 0
+                if (opt >> 2) & 1:
+                    err_match = (mask != 0) and ((err_byte & mask) == (val & mask))
+                else:
+                    err_match = (err_byte & mask) != 0
+                if err_match and (not r.prev_a_q):
+                    fire = True
+                    delta = 0
+                r.prev_a_q = err_match
+
+            elif rtype == 4:  # EQUIV_MITER
+                dut_bit = (assert_bus >> pin_a) & 1
+                ref_val = c1_eff_reg_val if ((opt >> 2) & 1) else c0_eff_reg_val
+                ref_bit = (ref_val >> pin_b) & 1
+                align = opt & 0x3
+                aligned_ref = ref_bit if align == 0 else ((r.miter_pipe_q >> (align - 1)) & 1)
+                primed = r.cnt_q >= align
+                qual_lvl = True if mask == 0 else (((assert_bus & 0xFF) & mask) == (val & mask))
+                qual = (r.prev_valid_q and qual_lvl and (not r.prev_b_q)) if ((opt >> 3) & 1) else qual_lvl
+                miter_hit = primed and qual and (dut_bit != aligned_ref)
+                if miter_hit and (not r.prev_a_q):
+                    fire = True
+                    delta = min(r.cnt_q, 0x3FFF)
+                r.miter_pipe_q = ((r.miter_pipe_q << 1) | ref_bit) & 0x7
+                r.prev_a_q = miter_hit
+                r.prev_b_q = qual_lvl
+                r.prev_valid_q = True
+                r.cnt_q = 0xFFFF if r.cnt_q == 0xFFFF else (r.cnt_q + 1)
+
+            if fire:
+                rule_fire |= 1 << i
+                rule_deltas[i] = delta & 0x3FFF
+
+        pre_sticky = self.assert_sticky_q & 0xF
+        w1c_mask = (assert_status_wr & 0xF) if assert_status_wr is not None else 0
+        self.assert_sticky_q = ((pre_sticky & ~w1c_mask) | rule_fire) & 0xF
+
+        clr_cnt = sw_rst_both or (
+            assert_status_wr is not None and (((assert_status_wr >> 8) & 0xFF) == 0xFF)
+        )
+        if clr_cnt:
+            self.assert_viol_cnt_q = 0
+        elif rule_fire:
+            inc = bin(rule_fire).count("1")
+            self.assert_viol_cnt_q = min(255, self.assert_viol_cnt_q + inc)
+
+        if rule_fire != 0:
+            if not self.assert_log_locked_q:
+                win_id = 0
+                for rid in range(4):
+                    if (rule_fire >> rid) & 1:
+                        win_id = rid
+                        break
+                self.assert_log = (
+                    ((assert_bus & 0xFFFF) << 16)
+                    | ((rule_deltas[win_id] & 0x3FFF) << 2)
+                    | (win_id & 0x3)
+                )
+                self.assert_log_locked_q = True
+        elif w1c_mask != 0 and ((pre_sticky & ~w1c_mask) == 0):
+            self.assert_log_locked_q = False
+
+        freeze_la = (rule_fire & ((pre_assert_ctrl >> 4) & 0xF)) != 0
+        ext_trig_hit = (rule_fire & ((pre_assert_ctrl >> 12) & 0xF)) != 0
+        trig_pin_sel = (pre_assert_idx >> 2) & 0xF
+        ext_trig_mask = (1 << trig_pin_sel) if (ext_trig_hit and trig_pin_sel <= 5) else 0
+        return (freeze_la, ext_trig_mask)
 
     # ------------------------------------------------------------------
     # Crossbar Input Muxing & Registered Output Staging (Section 7.4.4)
@@ -2560,6 +2888,8 @@ class CleanEmulatorModel:
         replay_drv_en: bool = False,
         replay_oe: int = 0,
         replay_val: int = 0,
+        assert_irq_out: bool = False,
+        assert_ext_trig_mask: int = 0,
     ) -> None:
         # Section 7.4.4 (SPEC-14): Core 1 overrides Core 0 cleanly per pin
         comb_val = ((c0_out & c0_omask & ~c1_omask) | (c1_out & c1_omask)) & 0xFF_FFFF
@@ -2589,9 +2919,13 @@ class CleanEmulatorModel:
                 else:
                     next_uio_out |= val_b << i
                     next_uio_oe |= oe_b << i
-            proto_out = (comb_val >> 10) & 0x3F
+            proto_out = ((comb_val >> 10) & 0x3F) | (assert_ext_trig_mask & 0x3F)
 
-        status_irq = 1 if ((next_core_irq_flags != 0) or c0_brkpt or c1_brkpt or trace_full) else 0
+        status_irq = (
+            1
+            if ((next_core_irq_flags != 0) or c0_brkpt or c1_brkpt or trace_full or assert_irq_out)
+            else 0
+        )
 
         # uo_out[0] driven directly by pe_host_spi.miso_out_q (post-edge)
         self.uo_out = (self.miso_out_q & 1) | (status_irq << 1) | (proto_out << 2)
