@@ -20,7 +20,9 @@ module tb_top_v31_sram (
     input  wire [8:0]  trace_seed_addr,
     input  wire [31:0] trace_seed_data,
     output wire [15:0] dbg_timestamp,
+    /* verilator lint_off SYNCASYNCNET */
     output wire        dbg_rst_sync_n
+    /* verilator lint_on SYNCASYNCNET */
 );
 
     tt_um_sandeep271958_uplse u_dut (

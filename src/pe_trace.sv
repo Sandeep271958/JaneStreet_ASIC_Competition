@@ -17,7 +17,13 @@
  */
 module pe_trace (
     input  wire        clk,
+`ifdef FORMAL
+    /* verilator lint_off SYNCASYNCNET */
+`endif
     input  wire        rst_n,
+`ifdef FORMAL
+    /* verilator lint_on SYNCASYNCNET */
+`endif
     input  wire        ena,
 
     // Host SPI control & status registers (0x05..0x0B, 0x23)
@@ -240,7 +246,7 @@ module pe_trace (
     // Advance external PRNG on each fuzzed REPLAY record consumption (T3.4d)
     assign replay_fuzz_step   = rpl_active && replay_fuzz_en && will_consume_stream;
 
-    // PRNG perturbation function for REPLAY fuzzing (prng_val wired to pe_prng in T3.4d)
+    // PRNG perturbation function for REPLAY fuzzing (shared single 14-bit add/sub unit)
     wire [13:0] rpl_raw_delta = consumed_word[29:16];
     wire [7:0]  rpl_raw_oe    = consumed_word[15:8];
     wire [7:0]  rpl_raw_val   = consumed_word[7:0];
@@ -248,10 +254,14 @@ module pe_trace (
     wire [7:0]  rpl_fuzz_val  = (replay_fuzz_en && (prng_val[7:4] == 4'hF))
                                 ? (rpl_raw_val ^ (8'h01 << prng_val[2:0]))
                                 : rpl_raw_val;
-    wire [13:0] rpl_fuzz_delta = !replay_fuzz_en ? rpl_raw_delta :
-                                 ((prng_val[11:9] == 3'b100) && (rpl_raw_delta > 14'd0))    ? (rpl_raw_delta - 14'd1) :
-                                 ((prng_val[11:9] == 3'b101) && (rpl_raw_delta < 14'h3FFF)) ? (rpl_raw_delta + 14'd1) :
-                                 rpl_raw_delta;
+    wire        rpl_fuzz_do_step = replay_fuzz_en &&
+                                   (((prng_val[11:9] == 3'b100) && (rpl_raw_delta != 14'd0)) ||
+                                    ((prng_val[11:9] == 3'b101) && (rpl_raw_delta != 14'h3FFF)));
+    wire [13:0] rpl_delta_step   = rpl_raw_delta + (prng_val[9] ? 14'd1 : 14'h3FFF);
+    wire [13:0] rpl_fuzz_delta   = rpl_fuzz_do_step ? rpl_delta_step : rpl_raw_delta;
+
+    // Shared 14-bit step adder for CAPTURE (+1) and REPLAY (-1)
+    wire [13:0] cnt14_step       = cnt14_q + (cap_active ? 14'd1 : 14'h3FFF);
 
     // STREAM_RX handshake
     assign stream_rx_req      = srx_active;
@@ -267,7 +277,7 @@ module pe_trace (
         consumed_word[31:30]
     };
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wr_ptr_q                <= 9'd0;
             la_full_q               <= 1'b0;
@@ -502,7 +512,7 @@ module pe_trace (
                                     la_armed_q <= 1'b0;
                                 end
                             end else begin
-                                cnt14_q <= cnt14_q + 14'd1;
+                                cnt14_q <= cnt14_step;
                             end
                         end else begin
                             aux16_q <= trace_bus;
@@ -582,7 +592,7 @@ module pe_trace (
                             eng_idx_q <= eng_idx_p1;
                         end
                     end else if (rpl_active_q && (cnt14_q != 14'd0)) begin
-                        cnt14_q <= cnt14_q - 14'd1;
+                        cnt14_q <= cnt14_step;
                     end
                 end
 

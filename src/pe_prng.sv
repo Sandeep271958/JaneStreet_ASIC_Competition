@@ -11,7 +11,13 @@
  */
 module pe_prng (
     input  wire        clk,
+`ifdef FORMAL
+    /* verilator lint_off SYNCASYNCNET */
+`endif
     input  wire        rst_n,
+`ifdef FORMAL
+    /* verilator lint_on SYNCASYNCNET */
+`endif
     input  wire        ena,
     input  wire        seed_wr_en,
     input  wire [31:0] seed_wdata,
@@ -22,19 +28,21 @@ module pe_prng (
     localparam logic [31:0] PRNG_DEFAULT_SEED = 32'hACE1_1337;
     localparam logic [31:0] PRNG_GALOIS_MASK  = 32'hE000_0200;
 
-    logic [31:0] lfsr_q;
+    // Store raw zero-reset FFs so native IHP sg13cmos5l_dfrbpq_1.RESET_B maps cleanly
+    logic [31:0] lfsr_raw_q;
+    wire  [31:0] lfsr_q    = lfsr_raw_q ^ PRNG_DEFAULT_SEED;
     wire  [31:0] lfsr_next = {1'b0, lfsr_q[31:1]} ^ (lfsr_q[0] ? PRNG_GALOIS_MASK : 32'd0);
 
     assign prng_val = lfsr_q;
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            lfsr_q <= PRNG_DEFAULT_SEED;
+            lfsr_raw_q <= 32'd0;
         end else if (ena) begin
             if (seed_wr_en) begin
-                lfsr_q <= (seed_wdata == 32'd0) ? PRNG_DEFAULT_SEED : seed_wdata;
+                lfsr_raw_q <= (seed_wdata == 32'd0) ? 32'd0 : (seed_wdata ^ PRNG_DEFAULT_SEED);
             end else if (step_en) begin
-                lfsr_q <= lfsr_next;
+                lfsr_raw_q <= lfsr_next ^ PRNG_DEFAULT_SEED;
             end
         end
     end
@@ -49,10 +57,12 @@ module pe_prng (
         end
         past_valid_prng <= 1'b1;
 
-        if (past_valid_prng) begin
-            // 1-inductive non-zero lockup immunity
-            assert (lfsr_q != 32'd0);
+        // 1-inductive non-zero lockup immunity
+        assert (lfsr_q != 32'd0);
 
+        if (!rst_n) begin
+            assert (lfsr_q == PRNG_DEFAULT_SEED);
+        end else if (past_valid_prng) begin
             if ($past(!rst_n)) begin
                 assert (lfsr_q == PRNG_DEFAULT_SEED);
             end else if ($past(!ena)) begin

@@ -84,44 +84,58 @@ top_bmc: async2sync
 
 prng_prove: read -formal -DFORMAL pe_prng.sv
 prng_prove: prep -top pe_prng
+prng_prove: async2sync
 prng_cover: read -formal -DFORMAL pe_prng.sv
 prng_cover: prep -top pe_prng
+prng_cover: async2sync
 
 assert_bmc: read -formal -DFORMAL pe_assert.sv
 assert_bmc: prep -top pe_assert
+assert_bmc: async2sync
 assert_cover: read -formal -DFORMAL pe_assert.sv
 assert_cover: prep -top pe_assert
+assert_cover: async2sync
 
 trace_bmc: read -formal -DFORMAL pe_trace.sv
 trace_bmc: prep -top pe_trace
+trace_bmc: async2sync
 trace_cover: read -formal -DFORMAL pe_trace.sv
 trace_cover: prep -top pe_trace
+trace_cover: async2sync
 
 fifo_bmc: read -formal -DFORMAL pe_fifo.sv
 fifo_bmc: prep -top pe_fifo
+fifo_bmc: async2sync
 fifo_cover: read -formal -DFORMAL pe_fifo.sv
 fifo_cover: prep -top pe_fifo
+fifo_cover: async2sync
 
 core_bmc: read -formal -DFORMAL pe_fifo.sv
 core_bmc: read -formal -DFORMAL pe_shifter.sv
 core_bmc: read -formal -DFORMAL pe_fetch.sv
 core_bmc: read -formal -DFORMAL pe_core.sv
 core_bmc: prep -top pe_core
+core_bmc: async2sync
 core_cover: read -formal -DFORMAL pe_fifo.sv
 core_cover: read -formal -DFORMAL pe_shifter.sv
 core_cover: read -formal -DFORMAL pe_fetch.sv
 core_cover: read -formal -DFORMAL pe_core.sv
 core_cover: prep -top pe_core
+core_cover: async2sync
 
 plse_bmc: read -formal -DFORMAL pe_plse.sv
 plse_bmc: prep -top pe_plse
+plse_bmc: async2sync
 plse_cover: read -formal -DFORMAL pe_plse.sv
 plse_cover: prep -top pe_plse
+plse_cover: async2sync
 
 crossbar_bmc: read -formal -DFORMAL pe_crossbar.sv
 crossbar_bmc: prep -top pe_crossbar
+crossbar_bmc: async2sync
 crossbar_cover: read -formal -DFORMAL pe_crossbar.sv
 crossbar_cover: prep -top pe_crossbar
+crossbar_cover: async2sync
 
 [files]
 src/tt_um_sandeep271958_uplse.v

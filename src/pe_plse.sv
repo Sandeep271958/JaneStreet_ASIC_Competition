@@ -18,7 +18,9 @@
  */
 module pe_plse (
     input  wire        clk,
+    /* verilator lint_off SYNCASYNCNET */
     input  wire        rst_n,
+    /* verilator lint_on SYNCASYNCNET */
     input  wire        ena,
     input  wire        core_en,
     input  wire        sw_rst,
@@ -264,29 +266,53 @@ module pe_plse (
     // 3. Loadable 4-State TX (8 x 6b) & RX (16 x 5b) Mealy FSM LUTs
     // -----------------------------------------------------------------------
     // Reset ONLY on hardware !rst_n (persists cleanly across sw_rst!).
-    logic [5:0] tx_fsm_lut [0:7];   // [5:4]=sym_h2, [3:2]=sym_h1, [1:0]=next_state
-    logic [4:0] rx_fsm_lut [0:15];  // [4]=line_err, [3]=bit_valid, [2]=decoded_bit, [1:0]=next_state
+    // Store raw zero-reset FFs XORed with constant defaults so every LUT FF
+    // maps to native IHP sg13cmos5l_dfrbpq_1.RESET_B (no $_DFF_PN1_ / tiehi).
+    function automatic logic [5:0] tx_lut_def(input logic idx0);
+        tx_lut_def = idx0 ? {SYM_1, SYM_1, 2'd0} : {SYM_0, SYM_0, 2'd0};
+    endfunction
+
+    function automatic logic [4:0] rx_lut_def(input logic [1:0] idx_lo);
+        case (idx_lo)
+            2'd0:    rx_lut_def = 5'b0_1_0_00; // (h2=0, h1=0) -> valid 0
+            2'd3:    rx_lut_def = 5'b0_1_1_00; // (h2=1, h1=1) -> valid 1
+            default: rx_lut_def = 5'b1_0_0_00; // (h2=0, h1=1) or (1,0) -> line_err
+        endcase
+    endfunction
+
+    logic [5:0] tx_fsm_lut_raw [0:7];
+    logic [4:0] rx_fsm_lut_raw [0:15];
+    wire  [5:0] tx_fsm_lut     [0:7];   // [5:4]=sym_h2, [3:2]=sym_h1, [1:0]=next_state
+    wire  [4:0] rx_fsm_lut     [0:15];  // [4]=line_err, [3]=bit_valid, [2]=decoded_bit, [1:0]=next_state
+
+    genvar gi;
+    generate
+        for (gi = 0; gi < 8; gi = gi + 1) begin : gen_tx_lut_def
+            localparam logic TIDX0 = gi[0];
+            assign tx_fsm_lut[gi] = tx_fsm_lut_raw[gi] ^ tx_lut_def(TIDX0);
+        end
+        for (gi = 0; gi < 16; gi = gi + 1) begin : gen_rx_lut_def
+            localparam logic [1:0] RIDX_LO = gi[1:0];
+            assign rx_fsm_lut[gi] = rx_fsm_lut_raw[gi] ^ rx_lut_def(RIDX_LO);
+        end
+    endgenerate
 
     wire [3:0] rx_lut_rw_idx = {fsm_addr[4], fsm_addr[2:0]};
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         integer li;
         if (!rst_n) begin
-            for (li = 0; li < 4; li = li + 1) begin
-                tx_fsm_lut[li * 2 + 0] <= {SYM_0, SYM_0, 2'd0};
-                tx_fsm_lut[li * 2 + 1] <= {SYM_1, SYM_1, 2'd0};
+            for (li = 0; li < 8; li = li + 1) begin
+                tx_fsm_lut_raw[li] <= 6'd0;
             end
-            for (li = 0; li < 4; li = li + 1) begin
-                rx_fsm_lut[li * 4 + 0] <= 5'b0_1_0_00; // (h2=0, h1=0) -> valid 0
-                rx_fsm_lut[li * 4 + 1] <= 5'b1_0_0_00; // (h2=0, h1=1) -> line_err
-                rx_fsm_lut[li * 4 + 2] <= 5'b1_0_0_00; // (h2=1, h1=0) -> line_err
-                rx_fsm_lut[li * 4 + 3] <= 5'b0_1_1_00; // (h2=1, h1=1) -> valid 1
+            for (li = 0; li < 16; li = li + 1) begin
+                rx_fsm_lut_raw[li] <= 5'd0;
             end
         end else if (ena && fsm_wr_en) begin
             if (fsm_addr < 5'd8) begin
-                tx_fsm_lut[fsm_addr[2:0]] <= fsm_wr_data;
+                tx_fsm_lut_raw[fsm_addr[2:0]] <= fsm_wr_data ^ tx_lut_def(fsm_addr[0]);
             end else if (fsm_addr < 5'd24) begin
-                rx_fsm_lut[rx_lut_rw_idx] <= fsm_wr_data[4:0];
+                rx_fsm_lut_raw[rx_lut_rw_idx] <= fsm_wr_data[4:0] ^ rx_lut_def(rx_lut_rw_idx[1:0]);
             end
         end
     end
@@ -310,7 +336,8 @@ module pe_plse (
     logic [2:0]  stuff_cnt;
     logic        last_bit;
     logic        active_tx, force_raw;
-    logic        tx_p, tx_n, tx_oe;
+    logic        tx_p, tx_n, tx_oe_raw_q;
+    wire         tx_oe = ~tx_oe_raw_q;
     logic [15:0] bit_phase_cnt;
     logic        stuffed_pending, stuffed_bit_val;
     logic        stuff_hold_active;
@@ -897,25 +924,21 @@ module pe_plse (
     wire sw_rst_eff = ena && sw_rst;
 
     integer fi;
-    always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst_eff) begin
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             crc_en_reg           <= 1'b0;
             rx_crc_inv_q         <= 1'b0;
-            crc_val_out          <= cfg_crc_init & crc_mask_w;
-            tx_fsm_state         <= init_state;
             cur_sym_h2_q         <= SYM_0;
             stuff_cnt            <= 3'd0;
             last_bit             <= 1'b0;
             active_tx            <= 1'b0;
             force_raw            <= 1'b0;
             tx_p                 <= 1'b0;
-            tx_n                 <= diff_out ? 1'b1 : 1'b0;
-            tx_oe                <= 1'b1;
+            tx_oe_raw_q          <= 1'b0;
             bit_phase_cnt        <= 16'd0;
             stuffed_pending      <= 1'b0;
             stuffed_bit_val      <= 1'b0;
             stuff_hold_active    <= 1'b0;
-            rx_fsm_state         <= rx_init_st;
             rx_phase_cnt         <= 16'd0;
             rx_h1_q              <= 1'b0;
             rx_mid_q             <= 1'b0;
@@ -929,7 +952,42 @@ module pe_plse (
             rx_expect_val        <= 1'b0;
             rx_stuff_err_q       <= 1'b0;
             tx_bit_idx_q         <= 8'd0;
-            fault_armed_q        <= (!rst_n) ? 1'b0 : cfg_fault_cfg[7];
+            fault_armed_q        <= 1'b0;
+            fault_flip_pending_q <= 1'b0;
+            skip_stuff_pending_q <= 1'b0;
+            raw_invert_q         <= 1'b0;
+            filt_reg_low         <= 8'd0;
+            filt_reg_high        <= 5'd0;
+            for (fi = 0; fi < 8; fi = fi + 1) filt_hist_low[fi]  <= 4'd0;
+            for (fi = 0; fi < 5; fi = fi + 1) filt_hist_high[fi] <= 4'd0;
+        end else if (sw_rst_eff) begin
+            crc_en_reg           <= 1'b0;
+            rx_crc_inv_q         <= 1'b0;
+            cur_sym_h2_q         <= SYM_0;
+            stuff_cnt            <= 3'd0;
+            last_bit             <= 1'b0;
+            active_tx            <= 1'b0;
+            force_raw            <= 1'b0;
+            tx_p                 <= 1'b0;
+            tx_oe_raw_q          <= 1'b0;
+            bit_phase_cnt        <= 16'd0;
+            stuffed_pending      <= 1'b0;
+            stuffed_bit_val      <= 1'b0;
+            stuff_hold_active    <= 1'b0;
+            rx_phase_cnt         <= 16'd0;
+            rx_h1_q              <= 1'b0;
+            rx_mid_q             <= 1'b0;
+            rx_h2_q              <= 1'b0;
+            rx_line_err_q        <= 1'b0;
+            prev_rx_wire_q       <= 1'b0;
+            rx_cdr_armed_q       <= 1'b0;
+            rx_stuff_cnt         <= 3'd0;
+            rx_last_bit          <= 1'b0;
+            rx_expect_stuff      <= 1'b0;
+            rx_expect_val        <= 1'b0;
+            rx_stuff_err_q       <= 1'b0;
+            tx_bit_idx_q         <= 8'd0;
+            fault_armed_q        <= cfg_fault_cfg[7];
             fault_flip_pending_q <= 1'b0;
             skip_stuff_pending_q <= 1'b0;
             raw_invert_q         <= 1'b0;
@@ -940,21 +998,17 @@ module pe_plse (
         end else if (ena) begin
             crc_en_reg           <= next_crc_en;
             rx_crc_inv_q         <= next_rx_crc_inv;
-            crc_val_out          <= next_crc_val;
-            tx_fsm_state         <= next_tx_fsm_state;
             cur_sym_h2_q         <= next_cur_sym_h2;
             stuff_cnt            <= next_stuff_cnt;
             last_bit             <= next_last_bit;
             active_tx            <= next_active_tx;
             force_raw            <= next_force_raw;
             tx_p                 <= next_tx_p;
-            tx_n                 <= next_tx_n;
-            tx_oe                <= next_tx_oe;
+            tx_oe_raw_q          <= ~next_tx_oe;
             bit_phase_cnt        <= next_bit_phase_cnt;
             stuffed_pending      <= next_stuffed_pending;
             stuffed_bit_val      <= next_stuffed_bit_val;
             stuff_hold_active    <= next_stuff_hold_active;
-            rx_fsm_state         <= next_rx_fsm_state;
             rx_phase_cnt         <= next_rx_phase_cnt;
             rx_h1_q              <= next_rx_h1;
             rx_mid_q             <= next_rx_mid;
@@ -985,6 +1039,21 @@ module pe_plse (
             end else begin
                 rx_cdr_armed_q <= 1'b0;
             end
+        end
+    end
+
+    // Dynamic reset values (37 FFs) stay synchronous to avoid unmapped $_DFF_PN1_
+    always_ff @(posedge clk) begin
+        if (!rst_n || sw_rst_eff) begin
+            crc_val_out  <= cfg_crc_init & crc_mask_w;
+            tx_fsm_state <= init_state;
+            tx_n         <= diff_out ? 1'b1 : 1'b0;
+            rx_fsm_state <= rx_init_st;
+        end else if (ena) begin
+            crc_val_out  <= next_crc_val;
+            tx_fsm_state <= next_tx_fsm_state;
+            tx_n         <= next_tx_n;
+            rx_fsm_state <= next_rx_fsm_state;
         end
     end
 

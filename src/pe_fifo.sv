@@ -10,7 +10,13 @@ module pe_fifo #(
     parameter int DEPTH = 4
 ) (
     input  wire              clk,
+`ifdef FORMAL
+    /* verilator lint_off SYNCASYNCNET */
+`endif
     input  wire              rst_n,
+`ifdef FORMAL
+    /* verilator lint_on SYNCASYNCNET */
+`endif
     input  wire              sw_rst,
     input  wire              wr_en,
     input  wire [WIDTH-1:0]  wr_data,
@@ -37,8 +43,15 @@ module pe_fifo #(
     wire do_rd = rd_en && !empty;
 
     integer i;
-    always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst) begin
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wr_ptr <= {ADDR_W{1'b0}};
+            rd_ptr <= {ADDR_W{1'b0}};
+            count  <= 3'd0;
+            for (i = 0; i < DEPTH; i = i + 1) begin
+                mem[i] <= {WIDTH{1'b0}};
+            end
+        end else if (sw_rst) begin
             wr_ptr <= {ADDR_W{1'b0}};
             rd_ptr <= {ADDR_W{1'b0}};
             count  <= 3'd0;

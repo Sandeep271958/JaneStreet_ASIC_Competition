@@ -109,8 +109,28 @@ module pe_fetch (
         ({1'b0, skid_occ_q} + {2'b00, sram_ren_q} + {2'b00, sram_rd_s1_q}) - {2'b00, retire_seq};
     wire launch_next = (credits_after_retire < 3'd2);
 
-    always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst_eff) begin
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            fetch_state_q   <= FETCH_IDLE;
+            ir_q            <= 32'd0;
+            ir_pc_q         <= 9'd0;
+            ir_valid_q      <= 1'b0;
+            skid0_q         <= 32'd0;
+            skid1_q         <= 32'd0;
+            skid_pc0_q      <= 9'd0;
+            skid_pc1_q      <= 9'd0;
+            skid_occ_q      <= 2'd0;
+            sram_addr_q     <= 9'd0;
+            sram_men_q      <= 1'b0;
+            sram_ren_q      <= 1'b0;
+            sram_wen_q      <= 1'b0;
+            sram_wdata_q    <= 32'd0;
+            sram_rd_s1_q    <= 1'b0;
+            sram_rd_s1_pc_q <= 9'd0;
+            prefetch_pc_q   <= 9'd0;
+            refill_target_q <= 9'd0;
+            resume_pc_q     <= 9'd0;
+        end else if (sw_rst_eff) begin
             fetch_state_q   <= FETCH_IDLE;
             ir_q            <= 32'd0;
             ir_pc_q         <= 9'd0;

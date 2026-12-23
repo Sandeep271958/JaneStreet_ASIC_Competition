@@ -15,6 +15,7 @@ smtbmc bitwuzla
 read -formal -DFORMAL pe_fetch.sv
 read -formal -DFORMAL pe_fetch_tb.sv
 prep -top pe_fetch_tb
+async2sync
 
 [files]
 src/pe_fetch.sv

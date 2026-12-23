@@ -18,7 +18,13 @@
  */
 module pe_assert (
     input  wire        clk,
+`ifdef FORMAL
+    /* verilator lint_off SYNCASYNCNET */
+`endif
     input  wire        rst_n,
+`ifdef FORMAL
+    /* verilator lint_on SYNCASYNCNET */
+`endif
     input  wire        ena,
     input  wire        sw_rst_both,
 
@@ -104,13 +110,15 @@ module pe_assert (
             wire [15:0] r_thi     = thresh_q[i][31:16];
 
             wire [15:0] r_cnt_p1  = (cnt_q[i] == 16'hFFFF) ? 16'hFFFF : (cnt_q[i] + 16'd1);
-            wire [15:0] r_eff_tlo = (r_tlo == 16'd0) ? 16'd1 : r_tlo;
+            wire [15:0] r_eff_tlo = {r_tlo[15:1], r_tlo[0] | (r_tlo[15:1] == 15'd0)};
             wire        r_sig_a   = assert_bus[r_pin_a];
-            wire        r_sig_b   = assert_bus[r_pin_b];
+            wire [15:0] r_bus_b_src = (r_type == TYPE_EQUIV_MITER)
+                                      ? (r_opt[2] ? c1_eff_reg_val : c0_eff_reg_val)
+                                      : assert_bus;
+            wire        r_sig_b     = r_bus_b_src[r_pin_b];
 
             // FORBID_STATE signals
             wire [7:0]  fs_slice  = r_opt[3] ? assert_bus[15:8] : assert_bus[7:0];
-            wire        fs_match  = (r_mask != 8'h00) && ((fs_slice & r_mask) == (r_val & r_mask));
 
             // PULSE_WINDOW signals
             wire        pw_act    = r_opt[0] ? r_sig_a : ~r_sig_a;
@@ -143,12 +151,25 @@ module pe_assert (
                     default: pe_err_sel = 8'h00;
                 endcase
             end
-            wire pe_match = r_opt[2]
-                            ? ((r_mask != 8'h00) && ((pe_err_sel & r_mask) == (r_val & r_mask)))
-                            : ((pe_err_sel & r_mask) != 8'h00);
 
-            // EQUIV_MITER signals
-            wire em_ref_bit = r_opt[2] ? c1_eff_reg_val[r_pin_b] : c0_eff_reg_val[r_pin_b];
+            // Shared 8-bit masked equality comparator (FORBID_STATE / PHY_ERR_TRAP / EQUIV_MITER)
+            logic [7:0] cmp8_src;
+            always_comb begin
+                case (r_type)
+                    TYPE_FORBID_STATE: cmp8_src = fs_slice;
+                    TYPE_PHY_ERR_TRAP: cmp8_src = pe_err_sel;
+                    default:           cmp8_src = assert_bus[7:0];
+                endcase
+            end
+            wire cmp8_mask_nz = (r_mask != 8'h00);
+            wire cmp8_eq      = ((cmp8_src & r_mask) == (r_val & r_mask));
+            wire fs_match     = cmp8_mask_nz && cmp8_eq;
+            wire pe_match     = r_opt[2]
+                                ? (cmp8_mask_nz && cmp8_eq)
+                                : ((pe_err_sel & r_mask) != 8'h00);
+
+            // EQUIV_MITER signals (shares r_sig_b & cmp8_*)
+            wire em_ref_bit = r_sig_b;
             logic em_aligned_ref;
             always_comb begin
                 case (r_opt[1:0])
@@ -158,13 +179,32 @@ module pe_assert (
                     default: em_aligned_ref = miter_pipe_q[i][2];
                 endcase
             end
-            wire em_primed   = (cnt_q[i] >= {14'd0, r_opt[1:0]});
-            wire em_qual_lvl = (r_mask == 8'h00) ? 1'b1 : ((assert_bus[7:0] & r_mask) == (r_val & r_mask));
+            wire em_primed   = (|cnt_q[i][15:2]) || (cnt_q[i][1:0] >= r_opt[1:0]);
+            wire em_qual_lvl = !cmp8_mask_nz || cmp8_eq;
             wire em_qual     = r_opt[3] ? (prev_valid_q[i] && em_qual_lvl && !prev_b_q[i]) : em_qual_lvl;
             wire em_hit      = em_primed && em_qual && (r_sig_a != em_aligned_ref);
 
+            // Shared single 16-bit '<' comparator across PULSE_WINDOW & DEADLINE_REQ_ACK
+            logic [15:0] lt_a;
+            logic [15:0] lt_b;
+            always_comb begin
+                if (r_type == TYPE_PULSE_WINDOW) begin
+                    if (pw_act) begin
+                        lt_a = r_thi;
+                        lt_b = r_cnt_p1;
+                    end else begin
+                        lt_a = cnt_q[i];
+                        lt_b = r_tlo;
+                    end
+                end else begin
+                    lt_a = r_cnt_p1;
+                    lt_b = r_eff_tlo;
+                end
+            end
+            wire lt_res = (lt_a < lt_b);
+
             logic        r_fire;
-            logic [13:0] r_delta;
+            logic [15:0] r_delta_raw;
             logic        r_active;
             logic        n_armed;
             logic [15:0] n_cnt;
@@ -175,7 +215,7 @@ module pe_assert (
 
             always_comb begin
                 r_fire       = 1'b0;
-                r_delta      = 14'd0;
+                r_delta_raw  = 16'd0;
                 r_active     = 1'b0;
                 n_armed      = 1'b0;
                 n_cnt        = 16'd0;
@@ -191,9 +231,9 @@ module pe_assert (
                             if (fs_match) begin
                                 n_armed = 1'b1;
                                 n_cnt   = r_cnt_p1;
-                                if ((cnt_q[i] < r_eff_tlo) && (r_cnt_p1 == r_eff_tlo)) begin
-                                    r_fire  = 1'b1;
-                                    r_delta = (r_eff_tlo > 16'h3FFF) ? 14'h3FFF : r_eff_tlo[13:0];
+                                if ((r_cnt_p1 == r_eff_tlo) && (cnt_q[i] != 16'hFFFF)) begin
+                                    r_fire      = 1'b1;
+                                    r_delta_raw = r_eff_tlo;
                                 end
                             end else begin
                                 n_armed = 1'b0;
@@ -217,15 +257,15 @@ module pe_assert (
                                 end
                             end else if (pw_act) begin
                                 n_cnt = r_cnt_p1;
-                                if ((r_thi != 16'd0) && !prev_b_q[i] && (r_cnt_p1 > r_thi)) begin
-                                    r_fire   = 1'b1;
-                                    r_delta  = (r_cnt_p1 > 16'h3FFF) ? 14'h3FFF : r_cnt_p1[13:0];
-                                    n_prev_b = 1'b1;
+                                if ((r_thi != 16'd0) && !prev_b_q[i] && lt_res) begin
+                                    r_fire      = 1'b1;
+                                    r_delta_raw = r_cnt_p1;
+                                    n_prev_b    = 1'b1;
                                 end
                             end else begin
-                                if (!prev_b_q[i] && (cnt_q[i] < r_tlo)) begin
-                                    r_fire  = 1'b1;
-                                    r_delta = (cnt_q[i] > 16'h3FFF) ? 14'h3FFF : cnt_q[i][13:0];
+                                if (!prev_b_q[i] && lt_res) begin
+                                    r_fire      = 1'b1;
+                                    r_delta_raw = cnt_q[i];
                                 end
                                 n_armed  = 1'b0;
                                 n_cnt    = 16'd0;
@@ -249,27 +289,27 @@ module pe_assert (
                             end else if (dl_evt_b) begin
                                 n_armed = 1'b0;
                                 n_cnt   = 16'd0;
-                            end else if (r_cnt_p1 >= r_eff_tlo) begin
-                                r_fire  = 1'b1;
-                                r_delta = (r_cnt_p1 > 16'h3FFF) ? 14'h3FFF : r_cnt_p1[13:0];
-                                n_armed = 1'b0;
-                                n_cnt   = 16'd0;
+                            end else if (!lt_res) begin
+                                r_fire      = 1'b1;
+                                r_delta_raw = r_cnt_p1;
+                                n_armed     = 1'b0;
+                                n_cnt       = 16'd0;
                             end else begin
                                 n_cnt = r_cnt_p1;
                             end
                         end
 
                         TYPE_PHY_ERR_TRAP: begin
-                            r_active = 1'b1;
-                            r_fire   = pe_match && !prev_a_q[i];
-                            r_delta  = 14'd0;
-                            n_prev_a = pe_match;
+                            r_active    = 1'b1;
+                            r_fire      = pe_match && !prev_a_q[i];
+                            r_delta_raw = 16'd0;
+                            n_prev_a    = pe_match;
                         end
 
                         TYPE_EQUIV_MITER: begin
                             r_active     = em_primed;
                             r_fire       = em_hit && !prev_a_q[i];
-                            r_delta      = (cnt_q[i] > 16'h3FFF) ? 14'h3FFF : cnt_q[i][13:0];
+                            r_delta_raw  = cnt_q[i];
                             n_miter_pipe = {miter_pipe_q[i][1:0], em_ref_bit};
                             n_prev_a     = em_hit;
                             n_prev_b     = em_qual_lvl;
@@ -287,9 +327,9 @@ module pe_assert (
 
             assign rule_fire[i]         = r_fire;
             assign rule_active_armed[i] = r_active;
-            assign rule_delta[i]        = r_delta;
+            assign rule_delta[i]        = (|r_delta_raw[15:14]) ? 14'h3FFF : r_delta_raw[13:0];
 
-            always_ff @(posedge clk) begin
+            always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     sel_cfg_q[i]    <= 32'd0;
                     thresh_q[i]     <= 32'd0;
@@ -356,7 +396,7 @@ module pe_assert (
 
     wire _unused_assert = &{status_wdata[7:4]};
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rule_fired_sticky_q     <= 4'd0;
             total_violation_count_q <= 8'd0;
@@ -409,7 +449,12 @@ module pe_assert (
         // Disabled rules can never fire
         assert ((rule_fire & ~assert_ctrl[3:0]) == 4'd0);
 
-        if (past_valid_assert) begin
+        if (!rst_n) begin
+            assert (rule_fired_sticky_q == 4'd0);
+            assert (total_violation_count_q == 8'd0);
+            assert (!log_locked_q);
+            assert (assert_log_q == 32'd0);
+        end else if (past_valid_assert) begin
             if ($past(!rst_n)) begin
                 assert (rule_fired_sticky_q == 4'd0);
                 assert (total_violation_count_q == 8'd0);

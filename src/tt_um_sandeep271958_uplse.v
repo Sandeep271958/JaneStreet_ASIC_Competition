@@ -21,7 +21,9 @@ module tt_um_sandeep271958_uplse (
     // -----------------------------------------------------------------------
     // 1. 2-FF Async-Assert / Sync-Release Reset Synchronizer & Global Timestamp
     // -----------------------------------------------------------------------
+    /* verilator lint_off SYNCASYNCNET */
     (* keep *) logic [1:0] rst_sync_pipe;
+    /* verilator lint_on SYNCASYNCNET */
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rst_sync_pipe <= 2'b00;
@@ -29,10 +31,12 @@ module tt_um_sandeep271958_uplse (
             rst_sync_pipe <= {rst_sync_pipe[0], 1'b1};
         end
     end
+    /* verilator lint_off SYNCASYNCNET */
     wire rst_sync_n = rst_sync_pipe[1];
+    /* verilator lint_on SYNCASYNCNET */
 
     logic [15:0] timestamp_q;
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_sync_n) begin
         if (!rst_sync_n) begin
             timestamp_q <= 16'd0;
         end else if (ena) begin
@@ -52,7 +56,7 @@ module tt_um_sandeep271958_uplse (
                                      ~(c0_irq_clr | c1_irq_clr);
     wire [7:0] next_irq_flags = next_core_irq_flags & ~irq_host_clr_mask;
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_sync_n) begin
         if (!rst_sync_n) begin
             irq_flags <= 8'h00;
         end else if (ena) begin

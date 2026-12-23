@@ -16,7 +16,9 @@
  */
 module pe_fetch_tb (
     input wire        clk,
+    /* verilator lint_off SYNCASYNCNET */
     input wire        rst_n,
+    /* verilator lint_on SYNCASYNCNET */
     input wire        ena,
     input wire        core_en,
     input wire        sw_rst,
@@ -193,7 +195,17 @@ module pe_fetch_tb (
     end
 
     always @(posedge clk) begin
-        if (past_valid) begin
+        if (!rst_n) begin
+            assert (fetch_state_o == FETCH_IDLE);
+            assert (!ir_valid);
+            assert (!ir_valid_q_o);
+            assert (skid_occ_o == 2'd0);
+            assert (!sram_rd_s1_o);
+            assert (!sram_men_q);
+            assert (!sram_ren_q);
+            assert (!sram_wen_q);
+            assert (resume_pc_o == 9'd0);
+        end else if (past_valid) begin
             // 1. Synchronous reset & sw_rst invariants
             if ($past(!rst_n || (ena && sw_rst))) begin
                 assert (fetch_state_o == FETCH_IDLE);

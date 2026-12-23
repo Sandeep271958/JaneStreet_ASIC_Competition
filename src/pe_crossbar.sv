@@ -10,7 +10,13 @@
  */
 module pe_crossbar (
     input  wire        clk,
+`ifdef FORMAL
+    /* verilator lint_off SYNCASYNCNET */
+`endif
     input  wire        rst_n,
+`ifdef FORMAL
+    /* verilator lint_on SYNCASYNCNET */
+`endif
     input  wire        ena,
 
     // Control registers
@@ -66,7 +72,7 @@ module pe_crossbar (
     (* keep *) logic [7:0] ui_in_sync0_q,  ui_in_sync1_q;
     (* keep *) logic [7:0] uio_in_sync0_q, uio_in_sync1_q;
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             ui_in_sync0_q  <= 8'h00;
             ui_in_sync1_q  <= 8'h00;
@@ -129,7 +135,7 @@ module pe_crossbar (
 
     assign uo_out = {uo_out_r, spi_miso_out};
 
-    always_ff @(posedge clk) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             uo_out_r <= 7'h00;
             uio_out  <= 8'h00;

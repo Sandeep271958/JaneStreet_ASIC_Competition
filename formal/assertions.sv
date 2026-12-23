@@ -38,7 +38,11 @@ module pe_fifo_formal #(
         end
         past_valid <= 1'b1;
 
-        if (past_valid) begin
+        if (!rst_n) begin
+            assert (count == 3'd0);
+            assert (wr_ptr == {ADDR_W{1'b0}});
+            assert (rd_ptr == {ADDR_W{1'b0}});
+        end else if (past_valid) begin
             // Invariant 1a: Occupancy count strictly within [0, DEPTH]
             assert (count <= DEPTH[2:0]);
             assert (empty == (count == 3'd0));
@@ -138,7 +142,18 @@ module pe_plse_formal (
                     ((pin_in_filt_low & cfg_pat_match[7:0]) == (cfg_pat_match[15:8] & cfg_pat_match[7:0])));
         end
 
-        if (past_valid) begin
+        if (!rst_n) begin
+            assert (stuff_cnt == 3'd0);
+            assert (!stuffed_pending);
+            assert (!stuff_hold_active);
+            assert (!rx_line_err_q);
+            assert (rx_stuff_cnt == 3'd0);
+            assert (!rx_expect_stuff);
+            assert (!rx_stuff_err_q);
+            assert (!fault_armed_q);
+            assert (!fault_flip_pending_q);
+            assert (!skip_stuff_pending_q);
+        end else if (past_valid) begin
             // Invariant 2a: Synchronous reset clears bit-stuff/destuff state, RX errs, faults, and hold
             if ($past(!rst_n)) begin
                 assert (!fault_armed_q);
@@ -216,7 +231,15 @@ module pe_core_formal (
         end
         past_valid <= 1'b1;
 
-        if (past_valid) begin
+        if (!rst_n) begin
+            assert (pc_out == 9'd0);
+            assert (delay_cnt == 5'd0);
+            assert (!exec_pending);
+            assert (!stalled_out);
+            assert (!brkpt_hit_out);
+            assert (!sram_parity_err_out);
+            assert (!rx_ovf_out);
+        end else if (past_valid) begin
             // Invariant 3a: Synchronous reset clears PC, delay, exec, stall, and error flags
             if ($past(!rst_n || sw_rst)) begin
                 assert (pc_out == 9'd0);
@@ -269,7 +292,11 @@ module pe_crossbar_formal (
         end
         past_valid <= 1'b1;
 
-        if (past_valid) begin
+        if (!rst_n) begin
+            assert (uo_out[7:1] == 7'd0);
+            assert (uio_out == 8'h00);
+            assert (uio_oe == 8'h00);
+        end else if (past_valid) begin
             if ($past(!rst_n)) begin
                 assert (uo_out[7:1] == 7'd0);
                 assert (uio_out == 8'h00);
@@ -320,7 +347,9 @@ module pe_top_formal (
             assert (!rst_sync_n);
         end
 
-        if (past_valid) begin
+        if (!rst_sync_n) begin
+            assert (irq_flags == 8'h00);
+        end else if (past_valid) begin
             // Synchronized hardware reset clears all shared inter-core IRQ flags
             if ($past(!rst_sync_n)) begin
                 assert (irq_flags == 8'h00);

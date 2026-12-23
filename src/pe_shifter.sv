@@ -6,7 +6,9 @@
  */
 module pe_shifter (
     input  wire        clk,
+    /* verilator lint_off SYNCASYNCNET */
     input  wire        rst_n,
+    /* verilator lint_on SYNCASYNCNET */
     input  wire        sw_rst,
 
     // Configuration
@@ -119,20 +121,21 @@ module pe_shifter (
 
     assign isr_full_thresh = (isr_next_cnt >= eff_push_th);
 
-    always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst) begin
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
             osr       <= 16'h0000;
-            osr_count <= eff_pull_th;
+            isr       <= 16'h0000;
+            isr_count <= 5'd0;
+        end else if (sw_rst) begin
+            osr       <= 16'h0000;
             isr       <= 16'h0000;
             isr_count <= 5'd0;
         end else begin
             // OSR register update
             if (osr_load_en) begin
-                osr       <= osr_load_data;
-                osr_count <= 5'd0;
+                osr <= osr_load_data;
             end else if (osr_commit_shift) begin
-                osr       <= osr_after_shift;
-                osr_count <= osr_after_cnt;
+                osr <= osr_after_shift;
             end
 
             // ISR register update
@@ -146,6 +149,17 @@ module pe_shifter (
                 isr       <= isr_next_val;
                 isr_count <= isr_next_cnt;
             end
+        end
+    end
+
+    // Dynamic reset value (eff_pull_th) stays synchronous to map cleanly without $_DFF_PN1_
+    always_ff @(posedge clk) begin
+        if (!rst_n || sw_rst) begin
+            osr_count <= eff_pull_th;
+        end else if (osr_load_en) begin
+            osr_count <= 5'd0;
+        end else if (osr_commit_shift) begin
+            osr_count <= osr_after_cnt;
         end
     end
 

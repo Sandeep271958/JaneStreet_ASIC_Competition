@@ -22,7 +22,9 @@ module pe_core #(
     parameter logic [4:0] DEFAULT_IN_BASE  = 5'd0
 ) (
     input  wire        clk,
+    /* verilator lint_off SYNCASYNCNET */
     input  wire        rst_n,
+    /* verilator lint_on SYNCASYNCNET */
     input  wire        ena,
     input  wire        core_en,
     input  wire        sw_rst,
@@ -256,7 +258,8 @@ module pe_core #(
     // -----------------------------------------------------------------------
     logic [15:0] div_cnt;
     logic [7:0]  frac_accum;
-    logic [15:0] last_eff_div;
+    logic [15:0] last_eff_div_raw_q;
+    wire  [15:0] last_eff_div = last_eff_div_raw_q ^ 16'd1;
 
     logic [4:0]  delay_cnt;
     logic        exec_pending;
@@ -275,22 +278,26 @@ module pe_core #(
 
     logic cdr_sync_reload_now;
 
-    always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst_eff) begin
-            div_cnt      <= 16'd0;
-            frac_accum   <= 8'd0;
-            last_eff_div <= 16'd1;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            div_cnt            <= 16'd0;
+            frac_accum         <= 8'd0;
+            last_eff_div_raw_q <= 16'd0;
+        end else if (sw_rst_eff) begin
+            div_cnt            <= 16'd0;
+            frac_accum         <= 8'd0;
+            last_eff_div_raw_q <= 16'd0;
         end else if (ena && core_en) begin
             if ((cdr_en && cdr_resync_pulse) || (raw_core_clk_en && cdr_sync_reload_now)) begin
-                div_cnt      <= cdr_reload_m1;
-                last_eff_div <= cur_eff_div;
+                div_cnt            <= cdr_reload_m1;
+                last_eff_div_raw_q <= cur_eff_div ^ 16'd1;
             end else if (fetch_stall) begin
                 // Hold divider at zero while waiting for SRAM refill (REFILL1/2)
                 div_cnt <= 16'd0;
             end else if (div_cnt == 16'd0) begin
-                frac_accum   <= div_accum_sum[7:0];
-                last_eff_div <= cur_eff_div;
-                div_cnt      <= cur_eff_div - 16'd1;
+                frac_accum         <= div_accum_sum[7:0];
+                last_eff_div_raw_q <= cur_eff_div ^ 16'd1;
+                div_cnt            <= cur_eff_div - 16'd1;
             end else begin
                 div_cnt <= div_cnt - 16'd1;
             end
@@ -527,7 +534,12 @@ module pe_core #(
     logic [15:0] pin_wr_raw16, oe_wr_raw16;
     logic [23:0] pin_wr_mask_24, pin_wr_val_24, oe_wr_val_24;
     logic [4:0]  pin_wr_base;
+    // Shared 16-bit timestamp elapsed subtractor for TIME opcode
+    wire [15:0] ts_elapsed = cfg_timestamp - ts_anchor_q;
+
     logic [15:0] alu_a, alu_b, alu_res;
+    logic        alu_is_sub;
+    logic [15:0] alu_add_sub;
 
     always_comb begin : comb_execute
         next_delay            = delay_cnt;
@@ -612,6 +624,8 @@ module pe_core #(
         alu_a          = 16'd0;
         alu_b          = 16'd0;
         alu_res        = 16'd0;
+        alu_is_sub     = 1'b0;
+        alu_add_sub    = 16'd0;
 
         if (!sw_rst_eff && raw_core_clk_en) begin
             if (plse_hold) begin
@@ -944,9 +958,11 @@ module pe_core #(
                             3'd6: alu_b = 16'd4;
                             3'd7: alu_b = 16'd8;
                         endcase
-                        case (inst_opnd[11:9]) // 8 ops
-                            3'b000: alu_res = alu_a + alu_b;
-                            3'b001: alu_res = alu_a - alu_b;
+                        alu_is_sub  = (inst_opnd[11:9] == 3'b001);
+                        alu_add_sub = alu_a + (alu_is_sub ? ~alu_b : alu_b) + {15'd0, alu_is_sub};
+                        case (inst_opnd[11:9]) // 8 ops (ADD/SUB share alu_add_sub)
+                            3'b000: alu_res = alu_add_sub;
+                            3'b001: alu_res = alu_add_sub;
                             3'b010: alu_res = alu_a & alu_b;
                             3'b011: alu_res = alu_a | alu_b;
                             3'b100: alu_res = alu_a ^ alu_b;
@@ -973,13 +989,9 @@ module pe_core #(
                     4'b1001: begin : op_time
                         case (inst_opnd[11:10])
                             2'b00: next_ts_anchor = cfg_timestamp;
-                            2'b01: begin
-                                if ((cfg_timestamp - ts_anchor_q) < reg_x) begin
-                                    next_stalled = 1'b1;
-                                end
-                            end
+                            2'b01,
                             2'b10: begin
-                                if ((cfg_timestamp - ts_anchor_q) < {6'd0, inst_opnd[9:0]}) begin
+                                if (ts_elapsed < (inst_opnd[11] ? {6'd0, inst_opnd[9:0]} : reg_x)) begin
                                     next_stalled = 1'b1;
                                 end
                             end
@@ -1059,8 +1071,27 @@ module pe_core #(
 
     assign chain_tx_push = ena && raw_chain_tx_push;
 
-    always_ff @(posedge clk) begin
-        if (!rst_n || sw_rst_eff) begin
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            delay_cnt           <= 5'd0;
+            reg_x               <= 16'd0;
+            reg_y               <= 16'd0;
+            ts_anchor_q         <= 16'd0;
+            exec_pending        <= 1'b0;
+            exec_instr          <= 16'd0;
+            irq_wait_armed      <= 1'b0;
+            wait_edge_armed_q   <= 1'b0;
+            prev_wait_val_q     <= 1'b0;
+            brkpt_hit_out       <= 1'b0;
+            brkpt_step_armed_q  <= 1'b0;
+            sram_parity_err_out <= 1'b0;
+            rx_ovf_out          <= 1'b0;
+            stalled_out         <= 1'b0;
+            pin_out_mask        <= 24'd0;
+            pin_out_val         <= 24'd0;
+            pin_oe_mask         <= 24'd0;
+            pin_oe_val          <= 24'd0;
+        end else if (sw_rst_eff) begin
             delay_cnt           <= 5'd0;
             reg_x               <= 16'd0;
             reg_y               <= 16'd0;
