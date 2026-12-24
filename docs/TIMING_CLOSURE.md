@@ -219,4 +219,25 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   2. **Bit-Exact Combinational Sharing (`pe_assert.sv`, `pe_core.sv`, `pe_trace.sv`):** Unified `3 -> 1` `16:1` `r_pin_b` muxes, `3 -> 1` 8-bit masked comparators, `6 -> 1` 16-bit `<` comparator + 2-bit `em_primed`, and `3 -> 1` 14-bit saturation clamps per rule in `pe_assert.sv`; unified `ADD`/`SUB` and `TIME` subtract/compare in `pe_core.sv`; unified `cnt14 ± 1` and `rpl_raw_delta ± 1` in `pe_trace.sv`.
   3. **GPL Density & Formal `async2sync` Sync:** Gently bumped `PL_TARGET_DENSITY_PCT` `43 -> 45` (keeping `HOLD_SLACK_MARGIN: 0.09`, `SETUP_SLACK_MARGIN: 0.15`, `MAX_FANOUT: 8`, `MAX_TRANSITION: 1.0`, `constraint_pnr.sdc` `13.5 ns`) and added `async2sync` + `!rst_n` guards across all formal tasks (`pe_formal.sby`, `pe_fetch.sby`, `assertions.sv`, `pe_fetch_tb.sv`, `pe_prng.sv`, `pe_assert.sv`).
 
+### 6.10 `T3.5` Attempt #2 Forensics (`51423084448`) & `BUG-20` Area Compaction + `4 -> 2` Rule Fallback (`8366178` → `T3.5` Attempt #3)
+
+- **CI Result on `8366178` (`BUG-19`):** `docs` ([`51423084497`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51423084497), `38s`) and `test` ([`51423084453`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51423084453): `golden-and-verilator`, `formal-symbiyosys` **`17/17` SBY + `9/9` Z3 + `5/5` tests**, `cocotb-rtl` **`45/45`**) **PASSED**. `gds` ([`51423084448`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51423084448)) was **cancelled at `4h0m16s`** inside `OpenROAD.DetailedRouting` Iter 4 (`131,097 -> 39,813` viols @ Iter 3; `precheck`/`gl_test`/`viewer` skipped).
+- **Exact Congestion Cliff (`50148582413` Green vs. Failed `T3.4b`/`T3.5` Runs):**
+  | Metric | **Green `T3.4a-GDS` (`50148582413`)** | Failed `T3.4b` (`50226479177`) | Failed `T3.5` #1 (`51367305736`) | Failed `T3.5` #2 (`51423084448`) |
+  | :--- | :---: | :---: | :---: | :---: |
+  | **Yosys Cells / FFs / `tiehi`** | `26,906` / `2,528` / `2,626` | `29,508` / `2,849` / `~2,849` | `34,342` / `3,215` / `3,313` | **`30,538` / `3,197` / `184`** |
+  | **Yosys Movable Area** | **`352,259 µm²`** | `389,064 µm²` | `448,665 µm²` | **`418,018 µm²`** (`+65.8k` vs green) |
+  | **PostCTS Hold Buffers** | `+1,784` (`+30.5k µm²`) | `+2,085` | `+225` | **`+250` (`+5.0k µm²`)** |
+  | **Pre-GRT Movable Area** | **`431,922 µm²`** | `~465k µm²` | `~505k µm²` | **`479,047 µm²`** (`+47.1k` vs green) |
+  | **GRT `Metal3` % / Overflows** | **`72.59%` / `0` ovf** | `82.13%` / `5,838` ovf | `93.50%` / `21,429` ovf | **`91.21%` / `16,800` (`18,360` tot)** |
+  | **GRT WL / DRT Iter 0** | `2,819k µm` / `28,612` (`->0`) | `3,934k µm` / `63,956` | `4,772k µm` / `137,526` | `4,529k µm` / `131,097` |
+- **Empirical Target & `BUG-20` Fixes Applied (`418k -> ~356k–363k µm²` Yosys / Pre-GRT `< 431.9k µm²`):**
+  1. **Pre-Approved `pe_assert` `4 -> 2` Rule Fallback (`src/pe_assert.sv`, `src/pe_host_spi.sv`, `docs/ARCHITECTURE.md`):** Scaled rule slots `4 -> 2` (`ASSERT_CTRL` mask `16'h3333`, `ASSERT_IDX` mask `8'h3D`, `ASSERT_STATUS` `[1:0]`/`[5:4]`, `ASSERT_LOG` `[0]`/`[1]=0`, `Rule 0 > Rule 1`) while retaining **all 5 rule types**, `ASSERT_LOG`, LA freeze, `STATUS_IRQ`, `PROTO_OUT` scope trigger, and `total_violation_count`. Updated isolated `test/clean_golden.py` solely from `docs/ARCHITECTURE.md`.
+  2. **Bit-Exact Zero-Feature-Loss Datapath Sharing:**
+     - `src/pe_shifter.sv`: Unified `12 -> 4` 16-bit barrel shifters via pure-wire `bitrev16` around 2 shared right shifters + shared `mask_lut` (`0` `UNOPTFLAT` warnings).
+     - `src/pe_core.sv`: Unified `8 -> 2` 24:1 `pin_in_filt` muxes (`JMP`/`WAIT`/`CDR_SYNC`), `4 -> 2` 24-bit mask shifters, narrowed `oe` shifter & storage to physical 8 bits (`uio_oe[7:0]`), unified `6 -> 2` 11:1 × 16-bit RF source muxes (`MOV`/`IN`/`ALU srcA`), and shared `JMP`/`TIME (+imm10)`/`ALU (ADD/SUB)` 16-bit add/sub.
+     - `src/pe_trace.sv`: Eliminated `stx_word_q` + `stx_valid_q` (`-33` FFs), serving `STREAM_TX` directly from FF-buffered `skid_buf_q[0]` with identical `Cycle C3` latency and `0`-bubble back-to-back streaming.
+     - `src/pe_plse.sv` & `src/pe_host_spi.sv`: Pruned 6 redundant 16-bit CDR/phase comparators in `pe_plse.sv` and factored shared 9-bit pointer incrementers + non-zero 16-bit clamp in `pe_host_spi.sv`.
+  3. **PnR Density:** Returned `PL_TARGET_DENSITY_PCT` `45 -> 43` in `src/config.json` (retaining `SYNTH_STRATEGY: "AREA 2"`, `MAX_FANOUT: 8`, `MAX_TRANSITION: 1.0`, `HOLD_SLACK_MARGIN: 0.09`, `SETUP_SLACK_MARGIN: 0.15`, `GRT_ADJUSTMENT: 0.22`, `constraint_pnr.sdc` `13.5 ns`).
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).

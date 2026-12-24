@@ -118,12 +118,12 @@ module pe_core #(
     // Pin drive outputs (registered state for loopback and combinational next-state for pad FFs)
     output logic [23:0] pin_out_mask,
     output logic [23:0] pin_out_val,
-    output logic [23:0] pin_oe_mask,
-    output logic [23:0] pin_oe_val,
+    output wire  [23:0] pin_oe_mask,
+    output wire  [23:0] pin_oe_val,
     output logic [23:0] next_pin_out_mask,
     output logic [23:0] next_pin_out_val,
-    output logic [23:0] next_pin_oe_mask,
-    output logic [23:0] next_pin_oe_val,
+    output wire  [23:0] next_pin_oe_mask,
+    output wire  [23:0] next_pin_oe_val,
 
     // Debug & Status outputs
     output logic        stalled_out,
@@ -171,14 +171,14 @@ module pe_core #(
     wire [3:0] set_count    = (cfg_pin_width[7:4] == 4'd0) ? 4'd1 : cfg_pin_width[7:4];
 
     // Signed-trim CDR reload: clamp((DIV_INT >> 1) + trim, 1, DIV_INT)
-    wire [15:0] div_int_eff = (cfg_div_int == 16'd0) ? 16'd1 : cfg_div_int;
+    wire [15:0] div_int_eff = {cfg_div_int[15:1], cfg_div_int[0] | (cfg_div_int[15:1] == 15'd0)};
     wire signed [16:0] cdr_sum_signed =
         $signed({2'b00, div_int_eff[15:1]}) + $signed({{10{cdr_trim[6]}}, cdr_trim});
     wire [15:0] cdr_reload_clamped =
         (cdr_sum_signed < 17'sd1) ? 16'd1 :
         (cdr_sum_signed > $signed({1'b0, div_int_eff})) ? div_int_eff :
         cdr_sum_signed[15:0];
-    wire [15:0] cdr_reload_m1 = (cdr_reload_clamped > 16'd0) ? (cdr_reload_clamped - 16'd1) : 16'd0;
+    wire [15:0] cdr_reload_m1 = cdr_reload_clamped - 16'd1;
 
     // -----------------------------------------------------------------------
     // 2. 2-Cycle Registered-Boundary SRAM Fetch & 2-Word Skid FIFO (`pe_fetch`)
@@ -384,11 +384,19 @@ module pe_core #(
 
     wire [23:0] pins_in_shifted_24 = (in_base < 5'd24) ? (pin_in_filt >> in_base) : 24'd0;
     wire [15:0] pins_in_base16     = pins_in_shifted_24[15:0];
-    wire [23:0] out_pin_mask_24    = (out_base < 5'd24) ? ({8'd0, width_to_mask16(out_count)} << out_base) : 24'd0;
-    wire [23:0] set_pin_mask_24    = (set_base < 5'd24) ? ({8'd0, width_to_mask16(set_count) & 16'h001F} << set_base) : 24'd0;
-    wire [23:0] ss_mask_a_24       = (ss_pin_a  < 5'd24) ? (24'd1 << ss_pin_a)  : 24'd0;
-    wire [23:0] ss_mask_b_24       = (ss_pin_b  < 5'd24) ? (24'd1 << ss_pin_b)  : 24'd0;
-    wire [23:0] ss_mask_oe_24      = (ss_oe_pin < 5'd24) ? (24'd1 << ss_oe_pin) : 24'd0;
+    wire [23:0] ss_mask_a_24       = (ss_pin_a  < 5'd24) ? (24'd1 << ss_pin_a) : 24'd0;
+    wire [23:0] ss_mask_b_24       = (ss_pin_b  < 5'd24) ? (24'd1 << ss_pin_b) : 24'd0;
+    wire [7:0]  ss_mask_oe_8       = (ss_oe_pin < 5'd8)  ? (8'd1 << ss_oe_pin[2:0]) : 8'd0;
+
+    // Internal 8-bit OE storage (only uio_oe[7:0] exists physically on pad boundary)
+    logic [7:0] pin_oe_mask_8;
+    logic [7:0] pin_oe_val_8;
+    logic [7:0] next_pin_oe_mask_8;
+    logic [7:0] next_pin_oe_val_8;
+    assign pin_oe_mask      = {16'd0, pin_oe_mask_8};
+    assign pin_oe_val       = {16'd0, pin_oe_val_8};
+    assign next_pin_oe_mask = {16'd0, next_pin_oe_mask_8};
+    assign next_pin_oe_val  = {16'd0, next_pin_oe_val_8};
 
     // -----------------------------------------------------------------------
     // 5. Execution & Status Registers + Instruction Decode (ISA v3.1)
@@ -457,26 +465,75 @@ module pe_core #(
     wire  [4:0]  isr_next_cnt;
     wire         isr_full_thresh;
 
+    // Shared single 24:1 pin input mux across JMP PIN, WAIT GPIO/IN_PIN, and CDR_SYNC
+    wire [5:0] wait_in_idx = {1'b0, in_base} + {1'b0, inst_opnd[4:0]};
+    wire [5:0] pin_bit_idx = (inst_op == 4'b0000) ? {1'b0, jmp_pin} :
+                             ((inst_op == 4'b0001) && (inst_opnd[10:8] == 3'b001)) ? wait_in_idx :
+                             {1'b0, inst_opnd[4:0]};
+    wire       pin_bit_sel = (pin_bit_idx < 6'd24) ? pin_in_filt[pin_bit_idx[4:0]] : 1'b0;
+
+    // Shared single 11:1 x 16-bit register-file source mux across MOV, IN, and ALU srcA
+    logic [3:0]  rf_src_sel;
+    logic [15:0] rf_src_val;
+    always_comb begin : comb_rf_src_mux
+        case (inst_op)
+            4'b0101: rf_src_sel = inst_opnd[3:0]; // MOV src
+            4'b0010: begin                        // IN src
+                case (inst_opnd[11:9])
+                    3'b000: rf_src_sel = 4'd0;    // PINS
+                    3'b001: rf_src_sel = 4'd1;    // X
+                    3'b010: rf_src_sel = 4'd2;    // Y
+                    3'b011: rf_src_sel = 4'd3;    // NULL
+                    3'b100: rf_src_sel = 4'd5;    // ISR
+                    3'b101: rf_src_sel = 4'd6;    // OSR
+                    3'b110: rf_src_sel = 4'd4;    // STATUS
+                    3'b111: rf_src_sel = 4'd7;    // CRC_LO
+                endcase
+            end
+            4'b1000: begin                        // ALU srcA
+                case (inst_opnd[5:3])
+                    3'd0: rf_src_sel = 4'd1;      // X
+                    3'd1: rf_src_sel = 4'd2;      // Y
+                    3'd2: rf_src_sel = 4'd6;      // OSR
+                    3'd3: rf_src_sel = 4'd5;      // ISR
+                    3'd4: rf_src_sel = 4'd3;      // NULL
+                    3'd5: rf_src_sel = 4'd7;      // CRC_LO
+                    3'd6: rf_src_sel = 4'd4;      // STATUS
+                    3'd7: rf_src_sel = 4'd9;      // TIMESTAMP
+                endcase
+            end
+            default: rf_src_sel = 4'd3;
+        endcase
+        case (rf_src_sel)
+            4'd0:    rf_src_val = pins_in_base16;
+            4'd1:    rf_src_val = reg_x;
+            4'd2:    rf_src_val = reg_y;
+            4'd3:    rf_src_val = 16'd0;
+            4'd4:    rf_src_val = status_word;
+            4'd5:    rf_src_val = isr;
+            4'd6:    rf_src_val = osr;
+            4'd7:    rf_src_val = plse_crc_val[15:0];
+            4'd8:    rf_src_val = plse_crc_val[31:16];
+            4'd9:    rf_src_val = cfg_timestamp;
+            4'd10:   rf_src_val = prng_lo_in;
+            default: rf_src_val = 16'd0;
+        endcase
+    end
+
     always_comb begin : comb_shifter_inputs
         osr_pre_refill_en = autopull && osr_empty_thresh && !tx_fifo_empty;
         osr_shift_cnt     = inst_opnd[4:0];
         isr_shift_cnt     = inst_opnd[4:0];
-        case (inst_opnd[11:9])
-            3'b000: isr_in_data = (plse_rx_en && (eff_in_c == 5'd1)) ? {15'd0, plse_rx_bit} : pins_in_base16;
-            3'b001: isr_in_data = reg_x;
-            3'b010: isr_in_data = reg_y;
-            3'b011: isr_in_data = 16'd0;
-            3'b100: isr_in_data = isr;
-            3'b101: isr_in_data = osr;
-            3'b110: isr_in_data = status_word;
-            3'b111: isr_in_data = plse_crc_val[15:0];
-        endcase
+        isr_in_data       = (plse_rx_en && (eff_in_c == 5'd1) && (inst_opnd[11:9] == 3'b000))
+                            ? {15'd0, plse_rx_bit}
+                            : rf_src_val;
     end
 
     pe_shifter u_shifter (
         .clk                   (clk),
         .rst_n                 (rst_n),
         .sw_rst                (sw_rst_eff),
+        .is_in_op              (inst_op == 4'b0010),
         .pull_thresh           (pull_thresh),
         .push_thresh           (push_thresh),
         .out_shiftdir          (out_shiftdir),
@@ -531,15 +588,51 @@ module pe_core #(
     logic        taken;
     logic [2:0]  fidx;
     logic        pin_wr_to_out, pin_wr_to_oe, pin_wr_use_set;
-    logic [15:0] pin_wr_raw16, oe_wr_raw16;
-    logic [23:0] pin_wr_mask_24, pin_wr_val_24, oe_wr_val_24;
+    logic [15:0] pin_wr_raw16, pin_wr_raw_mask16;
+    logic [7:0]  oe_wr_raw8, oe_wr_val_8;
+    logic [23:0] pin_wr_mask_24, pin_wr_val_24;
     logic [4:0]  pin_wr_base;
-    // Shared 16-bit timestamp elapsed subtractor for TIME opcode
+    // Shared 16-bit timestamp elapsed subtractor for TIME WAIT
     wire [15:0] ts_elapsed = cfg_timestamp - ts_anchor_q;
 
-    logic [15:0] alu_a, alu_b, alu_res;
-    logic        alu_is_sub;
-    logic [15:0] alu_add_sub;
+    // Shared 16-bit add/sub across JMP (X-1/Y-1), TIME (+imm10), and ALU (ADD/SUB)
+    logic [15:0] alu_b;
+    always_comb begin : comb_alu_b
+        case (inst_opnd[2:0])
+            3'd0: alu_b = reg_x;
+            3'd1: alu_b = reg_y;
+            3'd2: alu_b = osr;
+            3'd3: alu_b = isr;
+            3'd4: alu_b = 16'd1;
+            3'd5: alu_b = 16'd2;
+            3'd6: alu_b = 16'd4;
+            3'd7: alu_b = 16'd8;
+        endcase
+    end
+
+    logic [15:0] add_a, add_b;
+    logic        add_is_sub;
+    always_comb begin : comb_shared_addsub
+        case (inst_op)
+            4'b0000: begin // JMP X-- / Y--
+                add_a      = (inst_opnd[11:9] == 3'b010) ? reg_x : reg_y;
+                add_b      = 16'd1;
+                add_is_sub = 1'b1;
+            end
+            4'b1001: begin // TIME mode 2'b11: ts_anchor + imm10
+                add_a      = ts_anchor_q;
+                add_b      = {6'd0, inst_opnd[9:0]};
+                add_is_sub = 1'b0;
+            end
+            default: begin // ALU ADD / SUB
+                add_a      = rf_src_val;
+                add_b      = alu_b;
+                add_is_sub = (inst_opnd[11:9] == 3'b001);
+            end
+        endcase
+    end
+    wire [15:0] core_add_sub = add_a + (add_is_sub ? ~add_b : add_b) + {15'd0, add_is_sub};
+    logic [15:0] alu_res;
 
     always_comb begin : comb_execute
         next_delay            = delay_cnt;
@@ -557,10 +650,10 @@ module pe_core #(
         next_parity_err       = sram_parity_err_out;
         next_rx_ovf           = rx_ovf_out;
 
-        next_pin_out_mask = pin_out_mask;
-        next_pin_out_val  = pin_out_val;
-        next_pin_oe_mask  = pin_oe_mask;
-        next_pin_oe_val   = pin_oe_val;
+        next_pin_out_mask  = pin_out_mask;
+        next_pin_out_val   = pin_out_val;
+        next_pin_oe_mask_8 = pin_oe_mask_8;
+        next_pin_oe_val_8  = pin_oe_val_8;
 
         retire_seq            = 1'b0;
         branch_taken          = 1'b0;
@@ -612,20 +705,17 @@ module pe_core #(
         edge_hit       = 1'b0;
         taken          = 1'b0;
         fidx           = 3'd0;
-        pin_wr_to_out  = 1'b0;
-        pin_wr_to_oe   = 1'b0;
-        pin_wr_use_set = 1'b0;
-        pin_wr_raw16   = 16'd0;
-        oe_wr_raw16    = 16'd0;
-        pin_wr_mask_24 = 24'd0;
-        pin_wr_base    = 5'd0;
-        pin_wr_val_24  = 24'd0;
-        oe_wr_val_24   = 24'd0;
-        alu_a          = 16'd0;
-        alu_b          = 16'd0;
-        alu_res        = 16'd0;
-        alu_is_sub     = 1'b0;
-        alu_add_sub    = 16'd0;
+        pin_wr_to_out     = 1'b0;
+        pin_wr_to_oe      = 1'b0;
+        pin_wr_use_set    = 1'b0;
+        pin_wr_raw16      = 16'd0;
+        pin_wr_raw_mask16 = 16'd0;
+        oe_wr_raw8        = 8'd0;
+        pin_wr_mask_24    = 24'd0;
+        pin_wr_base       = 5'd0;
+        pin_wr_val_24     = 24'd0;
+        oe_wr_val_8       = 8'd0;
+        alu_res           = 16'd0;
 
         if (!sw_rst_eff && raw_core_clk_en) begin
             if (plse_hold) begin
@@ -647,19 +737,19 @@ module pe_core #(
 
                 // 1. Concurrent 3-bit Dynamic OE Side-Set [23:21]
                 if (sideset_en) begin
-                    next_pin_out_mask = next_pin_out_mask | ss_mask_a_24;
-                    next_pin_out_val  = (next_pin_out_val & ~ss_mask_a_24) | (inst_side[2] ? ss_mask_a_24 : 24'd0);
-                    next_pin_oe_mask  = next_pin_oe_mask  | ss_mask_a_24;
-                    next_pin_oe_val   = next_pin_oe_val   | ss_mask_a_24;
+                    next_pin_out_mask  = next_pin_out_mask | ss_mask_a_24;
+                    next_pin_out_val   = (next_pin_out_val & ~ss_mask_a_24) | (inst_side[2] ? ss_mask_a_24 : 24'd0);
+                    next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_a_24[7:0];
+                    next_pin_oe_val_8  = next_pin_oe_val_8  | ss_mask_a_24[7:0];
 
-                    next_pin_out_mask = next_pin_out_mask | ss_mask_b_24;
-                    next_pin_out_val  = (next_pin_out_val & ~ss_mask_b_24) | (inst_side[1] ? ss_mask_b_24 : 24'd0);
-                    next_pin_oe_mask  = next_pin_oe_mask  | ss_mask_b_24;
-                    next_pin_oe_val   = next_pin_oe_val   | ss_mask_b_24;
+                    next_pin_out_mask  = next_pin_out_mask | ss_mask_b_24;
+                    next_pin_out_val   = (next_pin_out_val & ~ss_mask_b_24) | (inst_side[1] ? ss_mask_b_24 : 24'd0);
+                    next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_b_24[7:0];
+                    next_pin_oe_val_8  = next_pin_oe_val_8  | ss_mask_b_24[7:0];
                 end
                 if (sideset_oe_en) begin
-                    next_pin_oe_mask = next_pin_oe_mask | ss_mask_oe_24;
-                    next_pin_oe_val  = (next_pin_oe_val & ~ss_mask_oe_24) | (inst_side[0] ? ss_mask_oe_24 : 24'd0);
+                    next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_oe_8;
+                    next_pin_oe_val_8  = (next_pin_oe_val_8 & ~ss_mask_oe_8) | (inst_side[0] ? ss_mask_oe_8 : 8'd0);
                 end
 
                 // Clear pending inline EXEC override by default once executed
@@ -674,15 +764,15 @@ module pe_core #(
                             3'b001: taken = (reg_x == 16'd0);
                             3'b010: begin
                                 taken  = (reg_x != 16'd0);
-                                next_x = reg_x - 16'd1;
+                                next_x = core_add_sub;
                             end
                             3'b011: taken = (reg_y == 16'd0);
                             3'b100: begin
                                 taken  = (reg_y != 16'd0);
-                                next_y = reg_y - 16'd1;
+                                next_y = core_add_sub;
                             end
                             3'b101: taken = (reg_x != reg_y);
-                            3'b110: taken = (jmp_pin < 5'd24) ? pin_in_filt[jmp_pin] : 1'b0;
+                            3'b110: taken = pin_bit_sel;
                             3'b111: taken = !osr_empty_thresh;
                         endcase
                         if (taken) begin
@@ -693,8 +783,8 @@ module pe_core #(
 
                     4'b0001: begin : op_wait
                         case (inst_opnd[10:8])
-                            3'b000:  wait_bit_val = (inst_opnd[4:0] < 5'd24) ? pin_in_filt[inst_opnd[4:0]] : 1'b0;
-                            3'b001:  wait_bit_val = (inst_opnd[4:0] < 5'd24) ? pins_in_shifted_24[inst_opnd[4:0]] : 1'b0;
+                            3'b000,
+                            3'b001:  wait_bit_val = pin_bit_sel;
                             3'b010:  wait_bit_val = irq_flags_in[inst_opnd[2:0]];
                             3'b011:  wait_bit_val = ext_trig_in;
                             3'b100:  wait_bit_val = plse_pat_status;
@@ -833,23 +923,10 @@ module pe_core #(
                     end
 
                     4'b0101: begin : op_mov
-                        case (inst_opnd[3:0])
-                            4'd0:    mov_val = pins_in_base16;
-                            4'd1:    mov_val = reg_x;
-                            4'd2:    mov_val = reg_y;
-                            4'd3:    mov_val = 16'd0;
-                            4'd4:    mov_val = status_word;
-                            4'd5:    mov_val = isr;
-                            4'd6:    mov_val = osr;
-                            4'd7:    mov_val = plse_crc_val[15:0];
-                            4'd8:    mov_val = plse_crc_val[31:16];
-                            4'd9:    mov_val = cfg_timestamp;
-                            4'd10: begin
-                                mov_val         = prng_lo_in;
-                                prng_step_pulse = ena;
-                            end
-                            default: mov_val = 16'd0;
-                        endcase
+                        mov_val = rf_src_val;
+                        if (inst_opnd[3:0] == 4'd10) begin
+                            prng_step_pulse = ena;
+                        end
                         case (inst_opnd[8:7])
                             2'b01:   mov_val = ~mov_val;
                             2'b10:   mov_val = bitrev16(mov_val);
@@ -938,37 +1015,15 @@ module pe_core #(
                     end
 
                     4'b1000: begin : op_alu
-                        case (inst_opnd[5:3]) // srcA
-                            3'd0: alu_a = reg_x;
-                            3'd1: alu_a = reg_y;
-                            3'd2: alu_a = osr;
-                            3'd3: alu_a = isr;
-                            3'd4: alu_a = 16'd0;
-                            3'd5: alu_a = plse_crc_val[15:0];
-                            3'd6: alu_a = status_word;
-                            3'd7: alu_a = cfg_timestamp;
-                        endcase
-                        case (inst_opnd[2:0]) // srcB
-                            3'd0: alu_b = reg_x;
-                            3'd1: alu_b = reg_y;
-                            3'd2: alu_b = osr;
-                            3'd3: alu_b = isr;
-                            3'd4: alu_b = 16'd1;
-                            3'd5: alu_b = 16'd2;
-                            3'd6: alu_b = 16'd4;
-                            3'd7: alu_b = 16'd8;
-                        endcase
-                        alu_is_sub  = (inst_opnd[11:9] == 3'b001);
-                        alu_add_sub = alu_a + (alu_is_sub ? ~alu_b : alu_b) + {15'd0, alu_is_sub};
-                        case (inst_opnd[11:9]) // 8 ops (ADD/SUB share alu_add_sub)
-                            3'b000: alu_res = alu_add_sub;
-                            3'b001: alu_res = alu_add_sub;
-                            3'b010: alu_res = alu_a & alu_b;
-                            3'b011: alu_res = alu_a | alu_b;
-                            3'b100: alu_res = alu_a ^ alu_b;
-                            3'b101: alu_res = {alu_a[14:0], 1'b0}; // SHL1
-                            3'b110: alu_res = {1'b0, alu_a[15:1]}; // SHR1
-                            3'b111: alu_res = (alu_a == alu_b) ? 16'h0001 : 16'h0000; // CMP_EQ
+                        case (inst_opnd[11:9]) // 8 ops (ADD/SUB share core_add_sub)
+                            3'b000,
+                            3'b001: alu_res = core_add_sub;
+                            3'b010: alu_res = rf_src_val & alu_b;
+                            3'b011: alu_res = rf_src_val | alu_b;
+                            3'b100: alu_res = rf_src_val ^ alu_b;
+                            3'b101: alu_res = {rf_src_val[14:0], 1'b0}; // SHL1
+                            3'b110: alu_res = {1'b0, rf_src_val[15:1]}; // SHR1
+                            3'b111: alu_res = (rf_src_val == alu_b) ? 16'h0001 : 16'h0000; // CMP_EQ
                         endcase
                         case (inst_opnd[8:6]) // dst
                             3'b000: next_x = alu_res;
@@ -995,12 +1050,12 @@ module pe_core #(
                                     next_stalled = 1'b1;
                                 end
                             end
-                            2'b11: next_ts_anchor = ts_anchor_q + {6'd0, inst_opnd[9:0]};
+                            2'b11: next_ts_anchor = core_add_sub;
                         endcase
                     end
 
                     4'b1010: begin : op_cdr_sync
-                        cdr_pin_val = (inst_opnd[4:0] < 5'd24) ? pin_in_filt[inst_opnd[4:0]] : 1'b0;
+                        cdr_pin_val = pin_bit_sel;
                         if (!wait_edge_armed_q) begin
                             next_wait_edge_armed = 1'b1;
                             next_prev_wait_val   = cdr_pin_val;
@@ -1033,19 +1088,20 @@ module pe_core #(
                     default: ; // 1101..1111 NOP
                 endcase
 
-                // Shared 24-pin dynamic write shifter (OE decoupled from MOV/pins_in)
-                pin_wr_mask_24 = pin_wr_use_set ? set_pin_mask_24 : out_pin_mask_24;
-                pin_wr_base    = pin_wr_use_set ? set_base        : out_base;
-                pin_wr_val_24  = (pin_wr_base < 5'd24) ? (({8'd0, pin_wr_raw16} << pin_wr_base) & pin_wr_mask_24) : 24'd0;
-                oe_wr_raw16    = pin_wr_use_set ? {11'd0, inst_opnd[4:0]} : osr_shifted_val;
-                oe_wr_val_24   = (pin_wr_base < 5'd24) ? (({8'd0, oe_wr_raw16} << pin_wr_base) & pin_wr_mask_24) : 24'd0;
+                // Shared single 24-bit mask shifter + 8-bit OE shifter
+                pin_wr_raw_mask16 = pin_wr_use_set ? (width_to_mask16(set_count) & 16'h001F) : width_to_mask16(out_count);
+                pin_wr_base       = pin_wr_use_set ? set_base : out_base;
+                pin_wr_mask_24    = (pin_wr_base < 5'd24) ? ({8'd0, pin_wr_raw_mask16} << pin_wr_base) : 24'd0;
+                pin_wr_val_24     = (pin_wr_base < 5'd24) ? (({8'd0, pin_wr_raw16} << pin_wr_base) & pin_wr_mask_24) : 24'd0;
+                oe_wr_raw8        = pin_wr_use_set ? {3'd0, inst_opnd[4:0]} : osr_shifted_val[7:0];
+                oe_wr_val_8       = (pin_wr_base < 5'd8) ? ((oe_wr_raw8 << pin_wr_base[2:0]) & pin_wr_mask_24[7:0]) : 8'd0;
                 if (pin_wr_to_out) begin
                     next_pin_out_mask = next_pin_out_mask | pin_wr_mask_24;
                     next_pin_out_val  = (next_pin_out_val & ~pin_wr_mask_24) | pin_wr_val_24;
                 end
                 if (pin_wr_to_oe) begin
-                    next_pin_oe_mask = next_pin_oe_mask | pin_wr_mask_24;
-                    next_pin_oe_val  = (next_pin_oe_val & ~pin_wr_mask_24) | oe_wr_val_24;
+                    next_pin_oe_mask_8 = next_pin_oe_mask_8 | pin_wr_mask_24[7:0];
+                    next_pin_oe_val_8  = (next_pin_oe_val_8 & ~pin_wr_mask_24[7:0]) | oe_wr_val_8;
                 end
 
                 // Retirement, Trace Marker & Delay Update
@@ -1089,8 +1145,8 @@ module pe_core #(
             stalled_out         <= 1'b0;
             pin_out_mask        <= 24'd0;
             pin_out_val         <= 24'd0;
-            pin_oe_mask         <= 24'd0;
-            pin_oe_val          <= 24'd0;
+            pin_oe_mask_8       <= 8'd0;
+            pin_oe_val_8        <= 8'd0;
         end else if (sw_rst_eff) begin
             delay_cnt           <= 5'd0;
             reg_x               <= 16'd0;
@@ -1108,8 +1164,8 @@ module pe_core #(
             stalled_out         <= 1'b0;
             pin_out_mask        <= 24'd0;
             pin_out_val         <= 24'd0;
-            pin_oe_mask         <= 24'd0;
-            pin_oe_val          <= 24'd0;
+            pin_oe_mask_8       <= 8'd0;
+            pin_oe_val_8        <= 8'd0;
         end else if (ena) begin
             // Latch host single-step pulse across divider ticks so dbg_step is never missed
             if (dbg_step) begin
@@ -1136,8 +1192,8 @@ module pe_core #(
                 stalled_out         <= next_stalled;
                 pin_out_mask        <= next_pin_out_mask;
                 pin_out_val         <= next_pin_out_val;
-                pin_oe_mask         <= next_pin_oe_mask;
-                pin_oe_val          <= next_pin_oe_val;
+                pin_oe_mask_8       <= next_pin_oe_mask_8;
+                pin_oe_val_8        <= next_pin_oe_val_8;
             end
         end
     end
@@ -1146,6 +1202,7 @@ module pe_core #(
         DEFAULT_OUT_BASE, DEFAULT_IN_BASE,
         cfg_shift_ctrl[15], cfg_pin_base[15], cfg_pin_side[15],
         ir_word[31:24],
+        pins_in_shifted_24[23:16],
         osr_count, isr_next_cnt,
         fetch_stall_raw,
         tx_almost_full_unused, tx_count_unused,

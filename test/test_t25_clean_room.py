@@ -853,40 +853,53 @@ async def run_test_6_clean_room_t34c_t34d_assert_prng(dut: VerilatorDut) -> None
     assert (await spi_read(dut, clean, REG_C1_RX_FIFO, 2, cyc))[0] == 0xBAB1
     cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x0C, 1, cyc)
 
-    # 2. All 5 pe_assert rule types + ASSERT_LOG + freeze_la + IRQ + ext_trig
+    # 2. All 5 pe_assert rule types across 2 hardware slots (Phases A/B/C) + ASSERT_LOG + freeze_la + IRQ + ext_trig
     assert (await spi_read(dut, clean, REG_ASSERT_IDX, 1, cyc))[0] == 0x3C
-    # Rule 0: FORBID_STATE uio[3:0]==0x0C >=2 clks
+    cyc = await spi_write(dut, clean, REG_ASSERT_IDX, 0xFF, 1, cyc)
+    assert (await spi_read(dut, clean, REG_ASSERT_IDX, 1, cyc))[0] == 0x3D
+    cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0xFFFF, 2, cyc)
+    assert (await spi_read(dut, clean, REG_ASSERT_CTRL, 2, cyc))[0] == 0x3333
+    cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x0000, 2, cyc)
+
+    # Phase A — Rule 0: FORBID_STATE uio[3:0]==0x0C >=2 clks; Rule 1: PULSE_WINDOW active-high uio_in[0], min=3, max=5
     cyc = await spi_write(dut, clean, REG_ASSERT_IDX, (2 << 2) | 0, 1, cyc)  # ext_trig uo_out[4]
     cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(0, opt=0, m=0x0F, v=0x0C), 4, cyc)
     cyc = await spi_write(dut, clean, REG_ASSERT_THRESH, 2, 4, cyc)
-    # Rule 1: PULSE_WINDOW active-high uio_in[0], min=3, max=5
     cyc = await spi_write(dut, clean, REG_ASSERT_IDX, (2 << 2) | 1, 1, cyc)
     cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(1, pa=0, opt=1), 4, cyc)
     cyc = await spi_write(dut, clean, REG_ASSERT_THRESH, (5 << 16) | 3, 4, cyc)
-    # Rule 2: DEADLINE_REQ_ACK req=rising uio_in[1], ack=rising uio_in[2], dl=3
-    cyc = await spi_write(dut, clean, REG_ASSERT_IDX, (2 << 2) | 2, 1, cyc)
-    cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(2, pa=1, pb=2, opt=5), 4, cyc)
-    cyc = await spi_write(dut, clean, REG_ASSERT_THRESH, 3, 4, cyc)
-    # Rule 3: EQUIV_MITER align=1 Core 0 uio[0] vs uio_in[3]
-    cyc = await spi_write(dut, clean, REG_ASSERT_IDX, (2 << 2) | 3, 1, cyc)
-    cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(4, pa=3, pb=0, opt=1), 4, cyc)
 
     # Enable circular CAPTURE frozen by Rule 0 hit
     cyc = await spi_write(dut, clean, REG_TRACE_TRIG_MASK, 0x0000, 2, cyc)
     cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, (1 << 8) | 0x00, 2, cyc)
     cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x19, 1, cyc)
-    cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x111F, 2, cyc)  # en all, hit actions on Rule 0
-    for uio in (0x00, 0x01, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x0C, 0x08, 0x00):
+    cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x1113, 2, cyc)  # en rules 0,1; hit actions on Rule 0
+    for uio in (0x00, 0x01, 0x01, 0x00, 0x0C, 0x0C, 0x0C, 0x08, 0x00):
         _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=uio)
     ast, cyc = await spi_read(dut, clean, REG_ASSERT_STATUS, 2, cyc)
     alog, cyc = await spi_read(dut, clean, REG_ASSERT_LOG, 4, cyc)
     tst, cyc = await spi_read(dut, clean, REG_TRACE_STATUS, 2, cyc)
-    assert (ast & 0x000F) != 0 and ((ast >> 8) & 0xFF) >= 1 and alog != 0
+    assert (ast & 0x0003) == 0x0003 and ((ast >> 8) & 0xFF) >= 2 and alog != 0
     assert ((tst >> 9) & 1) == 1, f"Expected freeze_la_on_hit, TRACE_STATUS=0x{tst:04X}"
-    cyc = await spi_write(dut, clean, REG_ASSERT_STATUS, 0xFF0F, 2, cyc)
-
-    # PHY_ERR_TRAP on Rule 0 catching Core 0 parity error
     cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x0000, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_STATUS, 0xFF03, 2, cyc)
+
+    # Phase B — Rule 0: DEADLINE_REQ_ACK req=rising uio_in[1], ack=rising uio_in[2], dl=3; Rule 1: EQUIV_MITER align=1 Core 0 uio[0] vs uio_in[3]
+    cyc = await spi_write(dut, clean, REG_ASSERT_IDX, (2 << 2) | 0, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(2, pa=1, pb=2, opt=5), 4, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_THRESH, 3, 4, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_IDX, (2 << 2) | 1, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(4, pa=3, pb=0, opt=1), 4, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x0003, 2, cyc)
+    for uio in (0x00, 0x02, 0x00, 0x00, 0x00, 0x08, 0x00):
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=uio)
+    ast_b, cyc = await spi_read(dut, clean, REG_ASSERT_STATUS, 2, cyc)
+    alog_b, cyc = await spi_read(dut, clean, REG_ASSERT_LOG, 4, cyc)
+    assert (ast_b & 0x0003) == 0x0003 and ((ast_b >> 8) & 0xFF) >= 2 and alog_b != 0
+    cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x0000, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_STATUS, 0xFF03, 2, cyc)
+
+    # Phase C — PHY_ERR_TRAP on Rule 0 catching Core 0 parity error
     cyc = await spi_write(dut, clean, REG_ASSERT_IDX, 0x3C, 1, cyc)
     cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(3, opt=0, m=0x08), 4, cyc)
     cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x0001, 2, cyc)

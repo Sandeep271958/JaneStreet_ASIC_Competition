@@ -398,7 +398,7 @@ class CleanEmulatorModel:
         self.imem: list[list[int]] = [[0] * IMEM_DEPTH, [0] * IMEM_DEPTH]
         self.trace_sram: list[int] = [0] * TRACE_DEPTH
         self.cores: list[CoreState] = [CoreState(0), CoreState(1)]
-        self.assert_rules: list[AssertRuleState] = [AssertRuleState() for _ in range(4)]
+        self.assert_rules: list[AssertRuleState] = [AssertRuleState() for _ in range(2)]
         self.reset()
 
     def reset(self) -> None:
@@ -662,7 +662,7 @@ class CleanEmulatorModel:
         pre_prng = self.prng_seed & 0xFFFF_FFFF
         pre_assert_ctrl = self.assert_ctrl
         pre_assert_idx = self.assert_idx
-        pre_assert_irq = ((self.assert_sticky_q & ((pre_assert_ctrl >> 8) & 0xF)) != 0)
+        pre_assert_irq = ((self.assert_sticky_q & ((pre_assert_ctrl >> 8) & 0x3)) != 0)
 
         # Pre-edge u_sram_trace registered boundary
         prev_tr_ren = self.trace_sram_ren_q
@@ -1183,17 +1183,17 @@ class CleanEmulatorModel:
         if addr == 0x23:
             return self.stream_len & 0x07FF
         if addr == 0x24:
-            return self.assert_ctrl & 0xFFFF
+            return self.assert_ctrl & 0x3333
         if addr == 0x25:
             return self._read_assert_status()
         if addr == 0x26:
-            return self.assert_rules[self.assert_idx & 0x3].sel_cfg & 0xFFFF_FFF7
+            return self.assert_rules[self.assert_idx & 0x1].sel_cfg & 0xFFFF_FFF7
         if addr == 0x27:
-            return self.assert_rules[self.assert_idx & 0x3].thresh & 0xFFFF_FFFF
+            return self.assert_rules[self.assert_idx & 0x1].thresh & 0xFFFF_FFFF
         if addr == 0x3B:
             return self.assert_log & 0xFFFF_FFFF
         if addr == 0x3C:
-            return self.assert_idx & 0x3F
+            return self.assert_idx & 0x3D
         if addr == 0x3D:
             return self.prng_seed & 0xFFFF_FFFF
         if addr == 0x3E:
@@ -1333,13 +1333,13 @@ class CleanEmulatorModel:
         elif addr == 0x23:
             self.stream_len = val & 0x07FF
         elif addr == 0x24:
-            self.assert_ctrl = val & 0xFFFF
+            self.assert_ctrl = val & 0x3333
         elif addr == 0x26:
-            self.assert_rules[self.assert_idx & 0x3].sel_cfg = val & 0xFFFF_FFF7
+            self.assert_rules[self.assert_idx & 0x1].sel_cfg = val & 0xFFFF_FFF7
         elif addr == 0x27:
-            self.assert_rules[self.assert_idx & 0x3].thresh = val & 0xFFFF_FFFF
+            self.assert_rules[self.assert_idx & 0x1].thresh = val & 0xFFFF_FFFF
         elif addr == 0x3C:
-            self.assert_idx = val & 0x3F
+            self.assert_idx = val & 0x3D
         elif addr == 0x3D:
             v32 = val & 0xFFFF_FFFF
             self.prng_seed = 0xACE1_1337 if v32 == 0 else v32
@@ -2633,7 +2633,7 @@ class CleanEmulatorModel:
         self.prng_seed = ((lfsr >> 1) & 0x7FFF_FFFF) ^ (0xE000_0200 if (lfsr & 1) else 0)
 
     # ------------------------------------------------------------------
-    # 4-Rule x 5-Type Temporal Assertion & EQUIV Monitor (Section 6.2)
+    # 2-Rule x 5-Type Temporal Assertion & EQUIV Monitor (Section 6.2)
     # ------------------------------------------------------------------
     def _compute_assert_active_armed(self) -> int:
         armed_bits = 0
@@ -2655,8 +2655,8 @@ class CleanEmulatorModel:
 
     def _read_assert_status(self) -> int:
         return (
-            (self.assert_sticky_q & 0xF)
-            | ((self._compute_assert_active_armed() & 0xF) << 4)
+            (self.assert_sticky_q & 0x3)
+            | ((self._compute_assert_active_armed() & 0x3) << 4)
             | ((self.assert_viol_cnt_q & 0xFF) << 8)
         )
 
@@ -2683,9 +2683,9 @@ class CleanEmulatorModel:
         assert_status_wr: int | None,
     ) -> tuple[bool, int]:
         rule_fire = 0
-        rule_deltas = [0, 0, 0, 0]
+        rule_deltas = [0, 0]
 
-        for i in range(4):
+        for i in range(2):
             r = self.assert_rules[i]
             rule_en = bool((pre_assert_ctrl >> i) & 1)
             if not rule_en:
@@ -2813,9 +2813,9 @@ class CleanEmulatorModel:
                 rule_fire |= 1 << i
                 rule_deltas[i] = delta & 0x3FFF
 
-        pre_sticky = self.assert_sticky_q & 0xF
-        w1c_mask = (assert_status_wr & 0xF) if assert_status_wr is not None else 0
-        self.assert_sticky_q = ((pre_sticky & ~w1c_mask) | rule_fire) & 0xF
+        pre_sticky = self.assert_sticky_q & 0x3
+        w1c_mask = (assert_status_wr & 0x3) if assert_status_wr is not None else 0
+        self.assert_sticky_q = ((pre_sticky & ~w1c_mask) | rule_fire) & 0x3
 
         clr_cnt = sw_rst_both or (
             assert_status_wr is not None and (((assert_status_wr >> 8) & 0xFF) == 0xFF)
@@ -2828,22 +2828,18 @@ class CleanEmulatorModel:
 
         if rule_fire != 0:
             if not self.assert_log_locked_q:
-                win_id = 0
-                for rid in range(4):
-                    if (rule_fire >> rid) & 1:
-                        win_id = rid
-                        break
+                win_id = 0 if (rule_fire & 0x1) else 1
                 self.assert_log = (
                     ((assert_bus & 0xFFFF) << 16)
                     | ((rule_deltas[win_id] & 0x3FFF) << 2)
-                    | (win_id & 0x3)
+                    | (win_id & 0x1)
                 )
                 self.assert_log_locked_q = True
         elif w1c_mask != 0 and ((pre_sticky & ~w1c_mask) == 0):
             self.assert_log_locked_q = False
 
-        freeze_la = (rule_fire & ((pre_assert_ctrl >> 4) & 0xF)) != 0
-        ext_trig_hit = (rule_fire & ((pre_assert_ctrl >> 12) & 0xF)) != 0
+        freeze_la = (rule_fire & ((pre_assert_ctrl >> 4) & 0x3)) != 0
+        ext_trig_hit = (rule_fire & ((pre_assert_ctrl >> 12) & 0x3)) != 0
         trig_pin_sel = (pre_assert_idx >> 2) & 0xF
         ext_trig_mask = (1 << trig_pin_sel) if (ext_trig_hit and trig_pin_sel <= 5) else 0
         return (freeze_la, ext_trig_mask)

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-T3.4c Differential Verification Suite: 4-Rule x 5-Type Temporal Assertion & EQUIV Miter (`pe_assert.sv`).
+T3.4c Differential Verification Suite: 2-Rule x 5-Type Temporal Assertion & EQUIV Miter (`pe_assert.sv`).
 
 Verifies bit-exact equivalence between `tt_um_sandeep271958_uplse` and `sim_golden.py`:
-  1. Register map (`0x24..0x27`, `0x3B..0x3C`, reset `ASSERT_IDX == 0x3C`, bit[3] mask `0xFFFF_FFF7`),
+  1. Register map (`0x24..0x27`, `0x3B..0x3C`, reset `ASSERT_IDX == 0x3C`, masks `0x3D`/`0x3333`, bit[3] mask `0xFFFF_FFF7`),
      `FORBID_STATE` (lower `uio` & upper `uo` slices, single-fire per episode, re-arm), and
      `PULSE_WINDOW` (active-high & active-low, valid pass, short runt, over-long timeout).
-  2. `DEADLINE_REQ_ACK` (edge & level A/B modes, in-time ACK pass, timeout fire, ignore re-trig while armed)
-     and `PHY_ERR_TRAP` (Core 0/1/OR modes catching live `stuff_err` / `crc_mismatch` rising edge).
+  2. `DEADLINE_REQ_ACK` (Rule 0: edge & level A/B modes, in-time ACK pass, timeout fire, ignore re-trig while armed)
+     and `PHY_ERR_TRAP` (Rule 1: Core 0/1/OR modes catching live `stuff_err` / `crc_mismatch` rising edge).
   3. `EQUIV_MITER` (Core 0 golden pin vs external DUT pin on `uio_in` w/ `align=2` & `align=3` + clock strobe
-     `opt[3]=1`) AND all hit actions simultaneously: `ASSERT_LOG` lock + Rule `0 > 1 > 2 > 3` priority + W1C unlock,
+     `opt[3]=1`) AND all hit actions simultaneously: `ASSERT_LOG` lock + Rule `0 > 1` priority + W1C unlock,
      `total_violation_count` increment + `0xFF` & dual-`sw_rst` clear, `freeze_la_on_hit` freezing circular
      `CAPTURE`, `irq_on_hit` driving `STATUS_IRQ` (`uo_out[1]`), and `ext_trig_on_hit` pulsing `PROTO_OUT`
      (`uo_out[2..7]`) + suppression under `BYPASS_PADS`.
@@ -75,7 +75,10 @@ async def run_test_t34c_regs_forbid_and_pulse_window(adapter: DutAdapter) -> Non
     assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_LOG, 4, cyc))[0] == 0x0000_0000
 
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0xFF, 1, cyc)
-    assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_IDX, 1, cyc))[0] == 0x3F
+    assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_IDX, 1, cyc))[0] == 0x3D
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0xFFFF, 2, cyc)
+    assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_CTRL, 2, cyc))[0] == 0x3333
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, 0xABCD_123F, 4, cyc)
     assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, 4, cyc))[0] == 0xABCD_1237
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_THRESH, 0x1122_3344, 4, cyc)
@@ -165,8 +168,8 @@ async def run_test_t34c_deadline_and_phy_err_trap(adapter: DutAdapter) -> None:
     golden = ProtocolEmulatorGolden()
     cyc = await _reset_both(adapter, golden)
 
-    # 1. Rule 2 DEADLINE_REQ_ACK: req=rising uio_in[0], ack=rising uio_in[1], deadline=4 clks
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3E, 1, cyc)  # rule 2
+    # 1. Rule 0 DEADLINE_REQ_ACK: req=rising uio_in[0], ack=rising uio_in[1], deadline=4 clks
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3C, 1, cyc)  # rule 0
     cyc = await _spi_write_reg(
         adapter,
         golden,
@@ -176,13 +179,13 @@ async def run_test_t34c_deadline_and_phy_err_trap(adapter: DutAdapter) -> None:
         cyc,
     )
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_THRESH, _thresh(4, 0), 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0004, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0001, 2, cyc)
 
     # In-time ACK after 3 cycles -> PASS
     for uio in (0, 0, 1, 1, 1, 3, 0, 0):
         await _step_both(adapter, golden, cyc, ui_in=0x01, uio_in=uio)
         cyc += 1
-    assert ((await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc))[0] & 0xFF0F) == 0
+    assert ((await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc))[0] & 0xFF03) == 0
 
     # Missed ACK (with re-trigger ignored while armed) -> fires at delta=4
     for uio in (0, 1, 0, 1, 0, 0, 0, 0):
@@ -190,14 +193,15 @@ async def run_test_t34c_deadline_and_phy_err_trap(adapter: DutAdapter) -> None:
         cyc += 1
     st_dl, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
     log_dl, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_LOG, 4, cyc)
-    assert (st_dl & 0x0004) == 4 and ((st_dl >> 8) & 0xFF) == 1
-    assert (log_dl & 0x3) == 2 and ((log_dl >> 2) & 0x3FFF) == 4, f"Expected deadline timeout delta=4, got 0x{log_dl:08X}"
+    assert (st_dl & 0x0001) == 1 and ((st_dl >> 8) & 0xFF) == 1
+    assert (log_dl & 0x3) == 0 and ((log_dl >> 2) & 0x3FFF) == 4, f"Expected deadline timeout delta=4 id=0, got 0x{log_dl:08X}"
 
-    # 2. Rule 3 PHY_ERR_TRAP: Core 0 parity_err (bit 3 in c0_err_byte, opt=0b000)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF04, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3F, 1, cyc)  # rule 3
+    # 2. Rule 1 PHY_ERR_TRAP: Core 0 parity_err (bit 3 in c0_err_byte, opt=0b000)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF01, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3D, 1, cyc)  # rule 1
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(3, opt=0, mask=0x08), 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0008, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0002, 2, cyc)
     bad_word = pasm.assemble("NOP").to_contiguous_words()[0] ^ 0x8000_0000
     cyc = await _spi_load_program(adapter, golden, [bad_word], 0, 0, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, 0, 2, cyc)
@@ -206,8 +210,8 @@ async def run_test_t34c_deadline_and_phy_err_trap(adapter: DutAdapter) -> None:
     cyc = await _step_n(adapter, golden, cyc, 20)
     st_pe, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
     log_pe, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_LOG, 4, cyc)
-    assert (st_pe & 0x0008) == 8 and ((st_pe >> 8) & 0xFF) == 1, f"Expected single rising-edge PHY_ERR_TRAP hit, got 0x{st_pe:04X}"
-    assert (log_pe & 0x3) == 3 and ((log_pe >> 2) & 0x3FFF) == 0
+    assert (st_pe & 0x0002) == 2 and ((st_pe >> 8) & 0xFF) == 1, f"Expected single rising-edge PHY_ERR_TRAP hit, got 0x{st_pe:04X}"
+    assert (log_pe & 0x3) == 1 and ((log_pe >> 2) & 0x3FFF) == 0
 
 
 async def run_test_t34c_equiv_miter_and_hit_actions(adapter: DutAdapter) -> None:

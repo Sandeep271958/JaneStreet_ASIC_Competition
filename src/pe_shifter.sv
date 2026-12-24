@@ -12,6 +12,7 @@ module pe_shifter (
     input  wire        sw_rst,
 
     // Configuration
+    input  wire        is_in_op,        // 1 when executing IN (shares barrel shifters across IN/OUT)
     input  wire [4:0]  pull_thresh,
     input  wire [4:0]  push_thresh,
     input  wire        out_shiftdir,    // 1 = right (LSB-first), 0 = left (MSB-first)
@@ -69,6 +70,13 @@ module pe_shifter (
         endcase
     endfunction
 
+    function automatic logic [15:0] bitrev16(input logic [15:0] v);
+        integer b;
+        for (b = 0; b < 16; b = b + 1) begin
+            bitrev16[b] = v[15 - b];
+        end
+    endfunction
+
     wire [4:0] eff_pull_th = (pull_thresh == 5'd0 || pull_thresh > 5'd16) ? 5'd16 : pull_thresh;
     wire [4:0] eff_push_th = (push_thresh == 5'd0 || push_thresh > 5'd16) ? 5'd16 : push_thresh;
 
@@ -76,46 +84,40 @@ module pe_shifter (
 
     wire [4:0] eff_osr_c  = (osr_shift_cnt == 5'd0 || osr_shift_cnt > 5'd16) ? 5'd16 : osr_shift_cnt;
     wire [4:0] eff_isr_c  = (isr_shift_cnt == 5'd0 || isr_shift_cnt > 5'd16) ? 5'd16 : isr_shift_cnt;
-    wire [3:0] comp_osr_c = eff_osr_c[4] ? 4'd0 : (4'd0 - eff_osr_c[3:0]);
-    wire [3:0] comp_isr_c = eff_isr_c[4] ? 4'd0 : (4'd0 - eff_isr_c[3:0]);
+    wire [4:0] eff_c      = is_in_op ? eff_isr_c : eff_osr_c;
+    wire [3:0] comp_c     = eff_c[4] ? 4'd0 : (4'd0 - eff_c[3:0]);
 
     wire [15:0] active_osr     = osr_pre_refill_en ? osr_pre_refill_data : osr;
     wire [4:0]  active_osr_cnt = osr_pre_refill_en ? 5'd0                : osr_count;
+
+    // Shared mask LUT + 2 unified right barrel shifters (12 -> 4 16b shifters across 2 cores)
+    wire [15:0] shared_mask    = mask_lut(eff_c);
+    wire        main_dir       = is_in_op ? in_shiftdir : out_shiftdir;
+    wire [15:0] main_raw       = is_in_op ? isr : active_osr;
+    wire [15:0] main_rev_in    = main_dir ? main_raw : bitrev16(main_raw);
+    wire [15:0] main_shr       = eff_c[4] ? 16'h0000 : (main_rev_in >> eff_c[3:0]);
+    wire [15:0] main_shifted   = main_dir ? main_shr : bitrev16(main_shr);
+
+    wire [15:0] comp_in        = is_in_op ? bitrev16(isr_in_data) : active_osr;
+    wire [15:0] comp_shr       = comp_in >> comp_c;
 
     logic [15:0] osr_after_shift;
     logic [4:0]  osr_after_cnt;
 
     always_comb begin : comb_osr_shift
-        logic [15:0] omask;
-        logic [5:0]  osr_sum;
-        omask = mask_lut(eff_osr_c);
-        if (out_shiftdir) begin
-            osr_shifted_val = active_osr & omask;
-            osr_after_shift = eff_osr_c[4] ? 16'h0000 : (active_osr >> eff_osr_c[3:0]);
-        end else begin
-            // Shifting 16b right by (16 - C) naturally zero-extends above bit C-1
-            osr_shifted_val = active_osr >> comp_osr_c;
-            osr_after_shift = eff_osr_c[4] ? 16'h0000 : (active_osr << eff_osr_c[3:0]);
-        end
-        osr_sum = {1'b0, active_osr_cnt} + {1'b0, eff_osr_c};
-        osr_after_cnt = (osr_sum >= 6'd16) ? 5'd16 : osr_sum[4:0];
+        logic [5:0] osr_sum;
+        osr_shifted_val = out_shiftdir ? (active_osr & shared_mask) : comp_shr;
+        osr_after_shift = main_shifted;
+        osr_sum         = {1'b0, active_osr_cnt} + {1'b0, eff_osr_c};
+        osr_after_cnt   = (osr_sum >= 6'd16) ? 5'd16 : osr_sum[4:0];
     end
 
     assign osr_post_empty_thresh = (osr_after_cnt >= eff_pull_th);
 
     always_comb begin : comb_isr_shift
-        logic [15:0] imask;
-        logic [5:0]  isr_sum;
-        imask = mask_lut(eff_isr_c);
-        if (in_shiftdir) begin
-            // Left shift by (16 - C) naturally discards bits >= C
-            isr_next_val = (eff_isr_c[4] ? 16'h0000 : (isr >> eff_isr_c[3:0])) |
-                           (isr_in_data << comp_isr_c);
-        end else begin
-            isr_next_val = (eff_isr_c[4] ? 16'h0000 : (isr << eff_isr_c[3:0])) |
-                           (isr_in_data & imask);
-        end
-        isr_sum = {1'b0, isr_count} + {1'b0, eff_isr_c};
+        logic [5:0] isr_sum;
+        isr_next_val = main_shifted | (in_shiftdir ? bitrev16(comp_shr) : (isr_in_data & shared_mask));
+        isr_sum      = {1'b0, isr_count} + {1'b0, eff_isr_c};
         isr_next_cnt = (isr_sum >= 6'd16) ? 5'd16 : isr_sum[4:0];
     end
 

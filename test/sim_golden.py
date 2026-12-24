@@ -2162,14 +2162,14 @@ class ProtocolEmulatorGolden:
         self.prng_val = 0xACE1_1337
         self.assert_ctrl = 0
         self.assert_idx = 0x3C
-        self._assert_sel_cfg = [0, 0, 0, 0]
-        self._assert_thresh = [0, 0, 0, 0]
-        self._assert_armed = [False, False, False, False]
-        self._assert_cnt = [0, 0, 0, 0]
-        self._assert_prev_valid = [False, False, False, False]
-        self._assert_prev_a = [0, 0, 0, 0]
-        self._assert_prev_b = [0, 0, 0, 0]
-        self._assert_miter_pipe = [0, 0, 0, 0]
+        self._assert_sel_cfg = [0, 0]
+        self._assert_thresh = [0, 0]
+        self._assert_armed = [False, False]
+        self._assert_cnt = [0, 0]
+        self._assert_prev_valid = [False, False]
+        self._assert_prev_a = [0, 0]
+        self._assert_prev_b = [0, 0]
+        self._assert_miter_pipe = [0, 0]
         self._assert_sticky = 0
         self._assert_viol_cnt = 0
         self._assert_log_locked = False
@@ -2231,14 +2231,14 @@ class ProtocolEmulatorGolden:
         self.prng_val = 0xACE1_1337
         self.assert_ctrl = 0
         self.assert_idx = 0x3C
-        self._assert_sel_cfg = [0, 0, 0, 0]
-        self._assert_thresh = [0, 0, 0, 0]
-        self._assert_armed = [False, False, False, False]
-        self._assert_cnt = [0, 0, 0, 0]
-        self._assert_prev_valid = [False, False, False, False]
-        self._assert_prev_a = [0, 0, 0, 0]
-        self._assert_prev_b = [0, 0, 0, 0]
-        self._assert_miter_pipe = [0, 0, 0, 0]
+        self._assert_sel_cfg = [0, 0]
+        self._assert_thresh = [0, 0]
+        self._assert_armed = [False, False]
+        self._assert_cnt = [0, 0]
+        self._assert_prev_valid = [False, False]
+        self._assert_prev_a = [0, 0]
+        self._assert_prev_b = [0, 0]
+        self._assert_miter_pipe = [0, 0]
         self._assert_sticky = 0
         self._assert_viol_cnt = 0
         self._assert_log_locked = False
@@ -2898,7 +2898,7 @@ class ProtocolEmulatorGolden:
 
     def _assert_active_armed(self) -> int:
         mask = 0
-        for i in range(4):
+        for i in range(2):
             if not ((self.assert_ctrl >> i) & 1):
                 continue
             rtype = self._assert_sel_cfg[i] & 0x7
@@ -2914,7 +2914,7 @@ class ProtocolEmulatorGolden:
         return mask
 
     def _assert_status_16(self) -> int:
-        return ((self._assert_viol_cnt & 0xFF) << 8) | ((self._assert_active_armed() & 0xF) << 4) | (self._assert_sticky & 0xF)
+        return ((self._assert_viol_cnt & 0xFF) << 8) | ((self._assert_active_armed() & 0x3) << 4) | (self._assert_sticky & 0x3)
 
     def _eval_and_step_assert(
         self,
@@ -2931,7 +2931,7 @@ class ProtocolEmulatorGolden:
         status_wr_en: bool,
         status_wdata: int,
     ) -> Tuple[bool, int]:
-        """Evaluate & advance 4-rule x 5-type `pe_assert` (1:1 with `src/pe_assert.sv`)."""
+        """Evaluate & advance 2-rule x 5-type `pe_assert` (1:1 with `src/pe_assert.sv`)."""
         def _sat_inc16(v: int) -> int:
             return 0xFFFF if v == 0xFFFF else (v + 1)
 
@@ -2944,19 +2944,19 @@ class ProtocolEmulatorGolden:
                 return cur_v == 0
             return cur_v == 1
 
-        idx_sel = self.assert_idx & 0x3
+        idx_sel = self.assert_idx & 0x1
         trig_pin_sel = (self.assert_idx >> 2) & 0xF
         rule_fire = 0
-        rule_delta = [0, 0, 0, 0]
+        rule_delta = [0, 0]
 
-        n_armed = [False] * 4
-        n_cnt = [0] * 4
-        n_pv = [False] * 4
-        n_pa = [0] * 4
-        n_pb = [0] * 4
-        n_mp = [0] * 4
+        n_armed = [False] * 2
+        n_cnt = [0] * 2
+        n_pv = [False] * 2
+        n_pa = [0] * 2
+        n_pb = [0] * 2
+        n_mp = [0] * 2
 
-        for i in range(4):
+        for i in range(2):
             r_en = bool((self.assert_ctrl >> i) & 1)
             cfg = self._assert_sel_cfg[i]
             thr = self._assert_thresh[i]
@@ -3075,15 +3075,15 @@ class ProtocolEmulatorGolden:
                 n_pv[i] = True
                 n_cnt[i] = cnt_p1
 
-        freeze_la = bool(rule_fire & ((self.assert_ctrl >> 4) & 0xF))
+        freeze_la = bool(rule_fire & ((self.assert_ctrl >> 4) & 0x3))
         ext_trig_mask = (
             (1 << trig_pin_sel)
-            if (bool(rule_fire & ((self.assert_ctrl >> 12) & 0xF)) and trig_pin_sel <= 5)
+            if (bool(rule_fire & ((self.assert_ctrl >> 12) & 0x3)) and trig_pin_sel <= 5)
             else 0
         )
 
         # Sequential updates
-        for i in range(4):
+        for i in range(2):
             if sel_cfg_wr_en and idx_sel == i:
                 self._assert_sel_cfg[i] = cfg_wdata & 0xFFFF_FFF7
             if thresh_wr_en and idx_sel == i:
@@ -3095,22 +3095,22 @@ class ProtocolEmulatorGolden:
             self._assert_prev_b[i] = n_pb[i]
             self._assert_miter_pipe[i] = n_mp[i]
 
-        sticky_after = (self._assert_sticky & ~(status_wdata & 0xF)) if status_wr_en else self._assert_sticky
+        sticky_after = (self._assert_sticky & ~(status_wdata & 0x3)) if status_wr_en else self._assert_sticky
         w1c_clears_all = (
             status_wr_en
-            and ((status_wdata & 0xF) != 0)
-            and ((self._assert_sticky & ~(status_wdata & 0xF)) == 0)
+            and ((status_wdata & 0x3) != 0)
+            and ((self._assert_sticky & ~(status_wdata & 0x3)) == 0)
         )
-        self._assert_sticky = (sticky_after | rule_fire) & 0xF
+        self._assert_sticky = (sticky_after | rule_fire) & 0x3
 
         if sw_rst_both or (status_wr_en and (((status_wdata >> 8) & 0xFF) == 0xFF)):
             self._assert_viol_cnt = 0
         else:
-            self._assert_viol_cnt = min(255, self._assert_viol_cnt + (rule_fire & 0xF).bit_count())
+            self._assert_viol_cnt = min(255, self._assert_viol_cnt + (rule_fire & 0x3).bit_count())
 
         if rule_fire != 0:
             if not self._assert_log_locked:
-                for rid in range(4):
+                for rid in range(2):
                     if (rule_fire >> rid) & 1:
                         self._assert_log = ((assert_bus & 0xFFFF) << 16) | ((rule_delta[rid] & 0x3FFF) << 2) | rid
                         self._assert_log_locked = True
@@ -3159,13 +3159,13 @@ class ProtocolEmulatorGolden:
         elif addr == RegAddr.STREAM_LEN:
             self.stream_len = v16 & 0x07FF
         elif addr == RegAddr.ASSERT_CTRL:
-            self.assert_ctrl = v16
+            self.assert_ctrl = v16 & 0x3333
         elif addr == RegAddr.ASSERT_IDX:
-            self.assert_idx = v8 & 0x3F
+            self.assert_idx = v8 & 0x3D
         elif addr == RegAddr.ASSERT_SEL_CFG:
-            self._assert_sel_cfg[self.assert_idx & 0x3] = v32 & 0xFFFF_FFF7
+            self._assert_sel_cfg[self.assert_idx & 0x1] = v32 & 0xFFFF_FFF7
         elif addr == RegAddr.ASSERT_THRESH:
-            self._assert_thresh[self.assert_idx & 0x3] = v32
+            self._assert_thresh[self.assert_idx & 0x1] = v32
         elif addr == RegAddr.PRNG_SEED:
             self.prng_val = 0xACE1_1337 if v32 == 0 else v32
         elif addr == RegAddr.TRACE_TRIG_MASK:
@@ -3252,17 +3252,17 @@ class ProtocolEmulatorGolden:
         if addr == RegAddr.STREAM_LEN:
             return self.stream_len & 0x07FF
         if addr == RegAddr.ASSERT_CTRL:
-            return self.assert_ctrl & 0xFFFF
+            return self.assert_ctrl & 0x3333
         if addr == RegAddr.ASSERT_STATUS:
             return self._assert_status_16()
         if addr == RegAddr.ASSERT_SEL_CFG:
-            return self._assert_sel_cfg[self.assert_idx & 0x3] & 0xFFFF_FFF7
+            return self._assert_sel_cfg[self.assert_idx & 0x1] & 0xFFFF_FFF7
         if addr == RegAddr.ASSERT_THRESH:
-            return self._assert_thresh[self.assert_idx & 0x3] & 0xFFFF_FFFF
+            return self._assert_thresh[self.assert_idx & 0x1] & 0xFFFF_FFFF
         if addr == RegAddr.ASSERT_LOG:
             return self._assert_log & 0xFFFF_FFFF
         if addr == RegAddr.ASSERT_IDX:
-            return self.assert_idx & 0x3F
+            return self.assert_idx & 0x3D
         if addr == RegAddr.PRNG_SEED:
             return self.prng_val & 0xFFFF_FFFF
         if addr == RegAddr.TRACE_TRIG_MASK:
@@ -3583,7 +3583,7 @@ class ProtocolEmulatorGolden:
         pre_c0_err_byte = (self._core_dbg_status_16(0) >> 9) & 0x7F
         pre_c1_err_byte = (self._core_dbg_status_16(1) >> 9) & 0x7F
         pre_prng_val = self.prng_val & 0xFFFF_FFFF
-        pre_assert_irq_out = bool(self._assert_sticky & ((self.assert_ctrl >> 8) & 0xF))
+        pre_assert_irq_out = bool(self._assert_sticky & ((self.assert_ctrl >> 8) & 0x3))
 
         trace_mode_now = self.wire_mem_cfg & 0x3
         trace_core_sel_now = (self.wire_mem_cfg >> 2) & 0x1

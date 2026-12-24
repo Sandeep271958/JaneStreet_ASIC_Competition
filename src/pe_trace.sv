@@ -5,9 +5,8 @@
  *
  * Strictly drives every SRAM macro pin (`A_ADDR`, `A_DIN`, `A_WEN`, `A_REN`, `A_MEN`)
  * from flip-flops and captures `A_DOUT` strictly into near-macro flip-flops
- * (`trace_rd_buf_q`, `skid_buf_q[0:1]`, or the active-word registers `stx_word_q` /
- * `replay_*_q`), honoring all T2.6 physical invariants while sustaining 60 MHz
- * zero-bubble streaming across back-to-back single-cycle transitions.
+ * (`trace_rd_buf_q` or `skid_buf_q[0:1]`), honoring all T2.6 physical invariants
+ * while sustaining 60 MHz zero-bubble streaming across back-to-back single-cycle transitions.
  *
  * Modes (`wire_mem_cfg[1:0]`):
  *   2'b00 CAPTURE   : 16-pin 60 MHz RLE Logic Analyzer + circular pre/post-trig + hw_clear_go
@@ -155,10 +154,6 @@ module pe_trace (
     logic        rpl_active_q;
     logic        rpl_last_done_q;
 
-    // STREAM_TX state (dedicated active word register matching pe_fetch)
-    logic [31:0] stx_word_q;
-    logic        stx_valid_q;
-
     // Shared index increment & end comparator across REPLAY / STREAM_TX / STREAM_RX / hw_clear
     wire [9:0]   eng_idx_p1      = eng_idx_q + 10'd1;
     wire         eng_idx_at_end  = (eng_idx_p1 >= eff_len);
@@ -215,24 +210,24 @@ module pe_trace (
     end
     wire trig_fires = cap_active && !stop_cmd && !la_triggered_q && trig_src_match;
 
-    // STREAM_TX handshake (pure FF-sourced request and data from stx_word_q)
-    assign stream_tx_req      = stx_active && stx_valid_q;
+    // STREAM_TX handshake (pure FF-sourced request and data directly from skid_buf_q[0])
+    assign stream_tx_req      = stx_active && (skid_occ_q != 2'd0);
     assign stream_tx_core_sel = stream_core_sel;
-    assign stream_tx_data     = half_sel_q ? stx_word_q[31:16] : stx_word_q[15:0];
+    assign stream_tx_data     = half_sel_q ? skid_buf_q[0][31:16] : skid_buf_q[0][15:0];
     wire   stream_tx_ack      = stream_core_sel ? c1_stream_tx_ack : c0_stream_tx_ack;
 
-    wire   stx_is_last_word   = stx_valid_q && eng_idx_is_last;
+    wire   stx_is_last_word   = (skid_occ_q != 2'd0) && eng_idx_is_last;
     wire   stx_last_half      = half_sel_q || (stx_is_last_word && odd_last);
-    wire   stx_need_load      = stx_active && (!stx_valid_q || (stream_tx_ack && stx_last_half && !stx_is_last_word));
-    wire   stx_finishing      = stx_active && stx_valid_q && stream_tx_ack && stx_last_half && stx_is_last_word;
+    wire   stx_pop            = stx_active && (skid_occ_q != 2'd0) && stream_tx_ack && stx_last_half;
+    wire   stx_finishing      = stx_pop && stx_is_last_word;
 
     // REPLAY pop and completion
     wire   rpl_need_next      = rpl_active && (!rpl_active_q || ((cnt14_q == 14'd0) && !rpl_last_done_q));
     wire   rpl_finishing      = rpl_active && rpl_active_q && (cnt14_q == 14'd0) && rpl_last_done_q;
 
-    // Unified prefetch/skid stream handshakes (active word + 2-word skid FIFO matching pe_fetch)
+    // Unified prefetch/skid stream handshakes (2-word skid FIFO serves STREAM_TX directly)
     wire   eng_pref_active    = rpl_active || stx_active;
-    wire   eng_want_consume   = (mode == MODE_REPLAY) ? rpl_need_next : stx_need_load;
+    wire   eng_want_consume   = (mode == MODE_REPLAY) ? rpl_need_next : stx_pop;
     wire   stream_has_data    = (skid_occ_q != 2'd0) || (rd_dst_skid_s1_q && eng_pref_active);
     wire   will_consume_stream = eng_want_consume && stream_has_data;
     wire [31:0] consumed_word = (skid_occ_q != 2'd0) ? skid_buf_q[0] : sram_dout;
@@ -312,9 +307,6 @@ module pe_trace (
             rpl_active_q            <= 1'b0;
             rpl_last_done_q         <= 1'b0;
 
-            stx_word_q              <= 32'd0;
-            stx_valid_q             <= 1'b0;
-
             sram_addr_q             <= 9'd0;
             sram_men_q              <= 1'b0;
             sram_ren_q              <= 1'b0;
@@ -360,7 +352,6 @@ module pe_trace (
                 aux16_q          <= 16'd0;
                 rpl_active_q     <= 1'b0;
                 rpl_last_done_q  <= 1'b0;
-                stx_valid_q      <= 1'b0;
             end
 
             // ---------------------------------------------------------------
@@ -399,15 +390,11 @@ module pe_trace (
                 replay_drv_en_q         <= 1'b0;
                 rpl_active_q            <= 1'b0;
                 rpl_last_done_q         <= 1'b0;
-                stx_valid_q             <= 1'b0;
             end else begin
                 if (!rpl_active) begin
                     replay_drv_en_q <= 1'b0;
                     rpl_active_q    <= 1'b0;
                     rpl_last_done_q <= 1'b0;
-                end
-                if (!stx_active) begin
-                    stx_valid_q <= 1'b0;
                 end
                 if (!(rpl_active || stx_active || srx_active)) begin
                     eng_idx_q <= 10'd0;
@@ -597,33 +584,21 @@ module pe_trace (
                 end
 
                 // -----------------------------------------------------------
-                // 6. Mode 10: STREAM_TX Burst Unpacker
+                // 6. Mode 10: STREAM_TX Burst Unpacker (directly from skid_buf_q[0])
                 // -----------------------------------------------------------
-                if (stx_active) begin
-                    if (stx_valid_q && stream_tx_ack) begin
-                        if (!stx_last_half) begin
-                            half_sel_q <= 1'b1;
-                        end else begin
-                            half_sel_q <= 1'b0;
-                            eng_idx_q  <= eng_idx_p1;
-                            wr_ptr_q   <= wr_ptr_q + 9'd1;
-                            if (wr_ptr_q == 9'd511) begin
-                                la_wrapped_q <= 1'b1;
-                            end
-                            if (stx_is_last_word) begin
-                                stx_valid_q <= 1'b0;
-                                la_full_q   <= 1'b1;
-                            end else if (will_consume_stream) begin
-                                stx_word_q  <= consumed_word;
-                                stx_valid_q <= 1'b1;
-                            end else begin
-                                stx_valid_q <= 1'b0;
-                            end
+                if (stx_active && (skid_occ_q != 2'd0) && stream_tx_ack) begin
+                    if (!stx_last_half) begin
+                        half_sel_q <= 1'b1;
+                    end else begin
+                        half_sel_q <= 1'b0;
+                        eng_idx_q  <= eng_idx_p1;
+                        wr_ptr_q   <= wr_ptr_q + 9'd1;
+                        if (wr_ptr_q == 9'd511) begin
+                            la_wrapped_q <= 1'b1;
                         end
-                    end else if (!stx_valid_q && will_consume_stream) begin
-                        stx_word_q  <= consumed_word;
-                        stx_valid_q <= 1'b1;
-                        half_sel_q  <= 1'b0;
+                        if (stx_is_last_word) begin
+                            la_full_q <= 1'b1;
+                        end
                     end
                 end
 

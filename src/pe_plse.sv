@@ -624,14 +624,14 @@ module pe_plse (
 
                 if (cdr_resync_pulse_out) begin
                     if (half_bit_en && (cdr_edge_mode != 2'b11)) begin
-                        next_rx_phase_cnt = ((rx_mid_pt + 16'd1) < rx_idle_thresh) ? (rx_mid_pt + 16'd1) : rx_idle_thresh;
+                        next_rx_phase_cnt = rx_mid_pt + 16'd1;
                     end else begin
-                        next_rx_phase_cnt = (16'd1 < rx_idle_thresh) ? 16'd1 : rx_idle_thresh;
+                        next_rx_phase_cnt = 16'd1;
                     end
                 end else if (rx_sample_en_eff) begin
                     next_rx_phase_cnt = 16'd0;
                 end else begin
-                    next_rx_phase_cnt = (rx_phase_cnt < rx_idle_thresh) ? (rx_phase_cnt + 16'd1) : rx_phase_cnt;
+                    next_rx_phase_cnt = (!rx_is_idle) ? (rx_phase_cnt + 16'd1) : rx_phase_cnt;
                 end
             end
 

@@ -436,12 +436,12 @@ module pe_host_spi (
             REG_C1_FAULT_CFG:    read_reg_mux = {16'd0, c1_fault_cfg};
             REG_C1_RX_FIFO:      read_reg_mux = {16'd0, c1_rx_empty ? 16'd0 : c1_rx_fifo_rdata};
             REG_STREAM_LEN:      read_reg_mux = {16'd0, stream_len & 16'h07FF};
-            REG_ASSERT_CTRL:     read_reg_mux = {16'd0, assert_ctrl};
+            REG_ASSERT_CTRL:     read_reg_mux = {16'd0, assert_ctrl & 16'h3333};
             REG_ASSERT_STATUS:   read_reg_mux = {16'd0, assert_status};
             REG_ASSERT_SEL_CFG:  read_reg_mux = assert_sel_cfg_rdata;
             REG_ASSERT_THRESH:   read_reg_mux = assert_thresh_rdata;
             REG_ASSERT_LOG:      read_reg_mux = assert_log;
-            REG_ASSERT_IDX:      read_reg_mux = {26'd0, assert_idx};
+            REG_ASSERT_IDX:      read_reg_mux = {26'd0, assert_idx & 6'h3D};
             REG_PRNG_SEED:       read_reg_mux = prng_val;
             REG_C0_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c0_plse_bit_clks};
             REG_C1_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c1_plse_bit_clks};
@@ -735,6 +735,12 @@ module pe_host_spi (
     assign spi_miso_out = miso_bit_reg;
     wire _unused_spi = &{mosi_shift[7], c0_mem_addr[8:5], c1_mem_addr[8:5]};
 
+    // Shared 9-bit pointer incrementers & 16-bit non-zero clamp (bit-exact area reduction)
+    wire [8:0]  trace_rd_addr_p1 = trace_rd_addr + 9'd1;
+    wire [8:0]  c0_mem_addr_p1   = c0_mem_addr   + 9'd1;
+    wire [8:0]  c1_mem_addr_p1   = c1_mem_addr   + 9'd1;
+    wire [15:0] wr_data_nz16     = {reg_wr_data[15:1], reg_wr_data[0] | (reg_wr_data[15:1] == 15'd0)};
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             cs_n_sync_raw_q         <= 2'b00;
@@ -865,7 +871,7 @@ module pe_host_spi (
                     if (header_done && bit_cnt == 3'd0 && spi_cmd == 2'b11 && spi_addr[1:0] == 2'b10 && trace_need_pop) begin
                         trace_need_pop <= 1'b0;
                         if (!trace_busy) begin
-                            trace_rd_addr <= trace_rd_addr + 9'd1;
+                            trace_rd_addr <= trace_rd_addr_p1;
                         end
                     end
 
@@ -879,16 +885,16 @@ module pe_host_spi (
                             if (mosi_byte[7:6] == 2'b00) begin
                                 word_buf <= read_reg_mux(mosi_byte[5:0]);
                                 if (mosi_byte[5:0] == REG_TRACE_DATA && !trace_busy) begin
-                                    trace_rd_addr <= trace_rd_addr + 9'd1;
+                                    trace_rd_addr <= trace_rd_addr_p1;
                                 end else if (mosi_byte[5:0] == REG_C0_FSM_PORT) begin
-                                    c0_mem_addr <= c0_mem_addr + 9'd1;
+                                    c0_mem_addr <= c0_mem_addr_p1;
                                 end else if (mosi_byte[5:0] == REG_C1_FSM_PORT) begin
-                                    c1_mem_addr <= c1_mem_addr + 9'd1;
+                                    c1_mem_addr <= c1_mem_addr_p1;
                                 end
                             end else if (mosi_byte[7:6] == 2'b11 && mosi_byte[1:0] == 2'b10) begin
                                 word_buf <= trace_rd_data;
                                 if (!trace_busy) begin
-                                    trace_rd_addr <= trace_rd_addr + 9'd1;
+                                    trace_rd_addr <= trace_rd_addr_p1;
                                 end
                             end
                         end else begin
@@ -910,9 +916,9 @@ module pe_host_spi (
                                 if (byte_idx == 2'd3) begin
                                     byte_idx <= 2'd0;
                                     case (spi_addr[5:4])
-                                        2'b00: c0_mem_addr <= c0_mem_addr + 9'd1;
-                                        2'b10: c1_mem_addr <= c1_mem_addr + 9'd1;
-                                        2'b01: if (!trace_busy) trace_rd_addr <= trace_rd_addr + 9'd1;
+                                        2'b00: c0_mem_addr <= c0_mem_addr_p1;
+                                        2'b10: c1_mem_addr <= c1_mem_addr_p1;
+                                        2'b01: if (!trace_busy) trace_rd_addr <= trace_rd_addr_p1;
                                         default: ;
                                     endcase
                                 end else begin
@@ -977,16 +983,16 @@ module pe_host_spi (
                     end
                     REG_TRACE_DATA: begin
                         if (!trace_busy) begin
-                            trace_rd_addr <= trace_rd_addr + 9'd1;
+                            trace_rd_addr <= trace_rd_addr_p1;
                         end
                     end
                     REG_STREAM_LEN:      stream_len       <= reg_wr_data[15:0] & 16'h07FF;
-                    REG_ASSERT_CTRL:     assert_ctrl      <= reg_wr_data[15:0];
-                    REG_ASSERT_IDX:      assert_idx_raw_q <= reg_wr_data[5:0] ^ DEF_ASSERT_IDX;
+                    REG_ASSERT_CTRL:     assert_ctrl      <= reg_wr_data[15:0] & 16'h3333;
+                    REG_ASSERT_IDX:      assert_idx_raw_q <= (reg_wr_data[5:0] & 6'h3D) ^ DEF_ASSERT_IDX;
                     REG_CORE0_MEM_ADDR:  c0_mem_addr      <= reg_wr_data[8:0];
                     REG_CORE1_MEM_ADDR:  c1_mem_addr      <= reg_wr_data[8:0];
 
-                    REG_C0_DIV_INT:      c0_div_int_raw_q    <= ((reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0]) ^ DEF_DIV_INT;
+                    REG_C0_DIV_INT:      c0_div_int_raw_q    <= wr_data_nz16 ^ DEF_DIV_INT;
                     REG_C0_DIV_FRAC:     c0_div_frac         <= reg_wr_data[7:0];
                     REG_C0_WRAP_TARGET:  c0_wrap_target      <= reg_wr_data[15:0];
                     REG_C0_WRAP_END:     c0_wrap_end_raw_q   <= reg_wr_data[15:0] ^ DEF_WRAP_END;
@@ -1010,13 +1016,13 @@ module pe_host_spi (
                     end
                     REG_C0_PLSE_FILT:    c0_plse_filt      <= reg_wr_data[7:0];
                     REG_C0_PAT_MATCH:    c0_plse_pat_match <= reg_wr_data[15:0];
-                    REG_C0_FSM_PORT:     c0_mem_addr       <= c0_mem_addr + 9'd1;
+                    REG_C0_FSM_PORT:     c0_mem_addr       <= c0_mem_addr_p1;
                     REG_C0_FAULT_CFG: begin
                         c0_fault_cfg          <= reg_wr_data[15:0] & 16'hFFE0;
                         c0_fault_cfg_wr_pulse <= 1'b1;
                     end
 
-                    REG_C1_DIV_INT:      c1_div_int_raw_q    <= ((reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0]) ^ DEF_DIV_INT;
+                    REG_C1_DIV_INT:      c1_div_int_raw_q    <= wr_data_nz16 ^ DEF_DIV_INT;
                     REG_C1_DIV_FRAC:     c1_div_frac         <= reg_wr_data[7:0];
                     REG_C1_WRAP_TARGET:  c1_wrap_target      <= reg_wr_data[15:0];
                     REG_C1_WRAP_END:     c1_wrap_end_raw_q   <= reg_wr_data[15:0] ^ DEF_WRAP_END;
@@ -1040,13 +1046,13 @@ module pe_host_spi (
                     end
                     REG_C1_PLSE_FILT:    c1_plse_filt           <= reg_wr_data[7:0];
                     REG_C1_PAT_MATCH:    c1_plse_pat_match      <= reg_wr_data[15:0];
-                    REG_C1_FSM_PORT:     c1_mem_addr            <= c1_mem_addr + 9'd1;
+                    REG_C1_FSM_PORT:     c1_mem_addr            <= c1_mem_addr_p1;
                     REG_C1_FAULT_CFG: begin
                         c1_fault_cfg          <= reg_wr_data[15:0] & 16'hFFE0;
                         c1_fault_cfg_wr_pulse <= 1'b1;
                     end
-                    REG_C0_PLSE_BIT_CLKS: c0_plse_bit_clks_raw_q <= ((reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0]) ^ DEF_BIT_CLKS;
-                    REG_C1_PLSE_BIT_CLKS: c1_plse_bit_clks_raw_q <= ((reg_wr_data[15:0] == 16'd0) ? 16'd1 : reg_wr_data[15:0]) ^ DEF_BIT_CLKS;
+                    REG_C0_PLSE_BIT_CLKS: c0_plse_bit_clks_raw_q <= wr_data_nz16 ^ DEF_BIT_CLKS;
+                    REG_C1_PLSE_BIT_CLKS: c1_plse_bit_clks_raw_q <= wr_data_nz16 ^ DEF_BIT_CLKS;
                     default: ;
                 endcase
             end

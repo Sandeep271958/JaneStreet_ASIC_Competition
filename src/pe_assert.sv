@@ -1,7 +1,7 @@
 `default_nettype none
 
 /**
- * 4-Rule x 5-Type On-Chip Hardware Temporal Assertion & EQUIV Miter Monitor (`T3.4c`).
+ * 2-Rule x 5-Type On-Chip Hardware Temporal Assertion & EQUIV Miter Monitor (`T3.4c` / `T3.5`).
  *
  * Strictly observes already-registered crossbar bus `assert_bus[15:0]`
  * ({uo_out[7:0], uio_in_sync1[7:0]}), registered peer-core outputs
@@ -29,8 +29,8 @@ module pe_assert (
     input  wire        sw_rst_both,
 
     // Host SPI control & config registers (0x24..0x27, 0x3B..0x3C)
-    input  wire [15:0] assert_ctrl,   // [3:0]=en,[7:4]=freeze_la,[11:8]=irq,[15:12]=ext_trig
-    input  wire [5:0]  assert_idx,    // [1:0]=rule_sel,[5:2]=ext_trig_pin_sel
+    input  wire [15:0] assert_ctrl,   // [1:0]=en,[5:4]=freeze_la,[9:8]=irq,[13:12]=ext_trig
+    input  wire [5:0]  assert_idx,    // [0]=rule_sel,[1]=rsv,[5:2]=ext_trig_pin_sel
     input  wire        sel_cfg_wr_en,
     input  wire        thresh_wr_en,
     input  wire [31:0] cfg_wdata,
@@ -62,20 +62,20 @@ module pe_assert (
         TYPE_PHY_ERR_TRAP     = 3'b011,
         TYPE_EQUIV_MITER      = 3'b100;
 
-    wire [1:0] idx_sel      = assert_idx[1:0];
-    wire [3:0] trig_pin_sel = assert_idx[5:2];
+    wire        idx_sel      = assert_idx[0];
+    wire [3:0]  trig_pin_sel = assert_idx[5:2];
 
-    logic [31:0] sel_cfg_q [0:3];
-    logic [31:0] thresh_q  [0:3];
+    logic [31:0] sel_cfg_q [0:1];
+    logic [31:0] thresh_q  [0:1];
 
-    logic [3:0]  armed_q;
-    logic [15:0] cnt_q     [0:3];
-    logic [3:0]  prev_valid_q;
-    logic [3:0]  prev_a_q;
-    logic [3:0]  prev_b_q;
-    logic [2:0]  miter_pipe_q [0:3];
+    logic [1:0]  armed_q;
+    logic [15:0] cnt_q     [0:1];
+    logic [1:0]  prev_valid_q;
+    logic [1:0]  prev_a_q;
+    logic [1:0]  prev_b_q;
+    logic [2:0]  miter_pipe_q [0:1];
 
-    logic [3:0]  rule_fired_sticky_q;
+    logic [1:0]  rule_fired_sticky_q;
     logic [7:0]  total_violation_count_q;
     logic        log_locked_q;
     logic [31:0] assert_log_q;
@@ -84,18 +84,18 @@ module pe_assert (
     assign sel_cfg_rdata = sel_cfg_q[idx_sel] & 32'hFFFF_FFF7;
     assign thresh_rdata  = thresh_q[idx_sel];
 
-    wire [3:0]  rule_fire;
-    wire [3:0]  rule_active_armed;
-    wire [13:0] rule_delta [0:3];
+    wire [1:0]  rule_fire;
+    wire [1:0]  rule_active_armed;
+    wire [13:0] rule_delta [0:1];
 
-    assign assert_status = {total_violation_count_q, rule_active_armed, rule_fired_sticky_q};
+    assign assert_status = {total_violation_count_q, 2'b00, rule_active_armed, 2'b00, rule_fired_sticky_q};
     assign assert_log    = assert_log_q;
 
     // Per-rule evaluation & runtime state machines
     genvar i;
     generate
-        for (i = 0; i < 4; i = i + 1) begin : gen_rule
-            localparam logic [1:0] RULE_ID = i[1:0];
+        for (i = 0; i < 2; i = i + 1) begin : gen_rule
+            localparam logic RULE_ID = i[0];
             wire        r_en      = assert_ctrl[i];
             /* verilator lint_off UNUSEDSIGNAL */
             wire [31:0] r_cfg     = sel_cfg_q[i];
@@ -357,48 +357,36 @@ module pe_assert (
         end
     endgenerate
 
-    // Hit actions & first-violation log snapshot (Rule 0 > 1 > 2 > 3)
-    wire [3:0] fire_eff         = ena ? rule_fire : 4'b0000;
-    assign assert_freeze_la     = |(fire_eff & assert_ctrl[7:4]);
-    assign assert_irq_out       = |(rule_fired_sticky_q & assert_ctrl[11:8]);
-    assign assert_ext_trig_mask = ((|(fire_eff & assert_ctrl[15:12])) && (trig_pin_sel <= 4'd5))
+    // Hit actions & first-violation log snapshot (Rule 0 > Rule 1)
+    wire [1:0] fire_eff         = ena ? rule_fire : 2'b00;
+    assign assert_freeze_la     = |(fire_eff & assert_ctrl[5:4]);
+    assign assert_irq_out       = |(rule_fired_sticky_q & assert_ctrl[9:8]);
+    assign assert_ext_trig_mask = ((|(fire_eff & assert_ctrl[13:12])) && (trig_pin_sel <= 4'd5))
                                   ? (6'd1 << trig_pin_sel[2:0])
                                   : 6'd0;
 
-    logic [1:0]  first_fire_id;
-    logic [13:0] first_fire_delta;
-    always_comb begin
-        if (rule_fire[0]) begin
-            first_fire_id    = 2'd0;
-            first_fire_delta = rule_delta[0];
-        end else if (rule_fire[1]) begin
-            first_fire_id    = 2'd1;
-            first_fire_delta = rule_delta[1];
-        end else if (rule_fire[2]) begin
-            first_fire_id    = 2'd2;
-            first_fire_delta = rule_delta[2];
-        end else begin
-            first_fire_id    = 2'd3;
-            first_fire_delta = rule_delta[3];
-        end
-    end
+    wire [1:0]  first_fire_id    = rule_fire[0] ? 2'd0 : 2'd1;
+    wire [13:0] first_fire_delta = rule_fire[0] ? rule_delta[0] : rule_delta[1];
 
-    wire [2:0] fire_cnt = {2'b00, rule_fire[0]} + {2'b00, rule_fire[1]} +
-                          {2'b00, rule_fire[2]} + {2'b00, rule_fire[3]};
-    wire [8:0] viol_sum = {1'b0, total_violation_count_q} + {6'd0, fire_cnt};
+    wire [1:0] fire_cnt = {1'b0, rule_fire[0]} + {1'b0, rule_fire[1]};
+    wire [8:0] viol_sum = {1'b0, total_violation_count_q} + {7'd0, fire_cnt};
     wire [7:0] viol_sat = viol_sum[8] ? 8'hFF : viol_sum[7:0];
 
-    wire [3:0] sticky_after_w1c = status_wr_en
-                                  ? (rule_fired_sticky_q & ~status_wdata[3:0])
+    wire [1:0] sticky_after_w1c = status_wr_en
+                                  ? (rule_fired_sticky_q & ~status_wdata[1:0])
                                   : rule_fired_sticky_q;
-    wire       w1c_clears_all   = status_wr_en && (status_wdata[3:0] != 4'd0) &&
-                                  ((rule_fired_sticky_q & ~status_wdata[3:0]) == 4'd0);
+    wire       w1c_clears_all   = status_wr_en && (status_wdata[1:0] != 2'd0) &&
+                                  ((rule_fired_sticky_q & ~status_wdata[1:0]) == 2'd0);
 
-    wire _unused_assert = &{status_wdata[7:4]};
+    wire _unused_assert = &{
+        assert_ctrl[15:14], assert_ctrl[11:10], assert_ctrl[7:6], assert_ctrl[3:2],
+        assert_idx[1],
+        status_wdata[7:2]
+    };
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            rule_fired_sticky_q     <= 4'd0;
+            rule_fired_sticky_q     <= 2'd0;
             total_violation_count_q <= 8'd0;
             log_locked_q            <= 1'b0;
             assert_log_q            <= 32'd0;
@@ -412,7 +400,7 @@ module pe_assert (
                 total_violation_count_q <= viol_sat;
             end
 
-            if (rule_fire != 4'd0) begin
+            if (rule_fire != 2'd0) begin
                 if (!log_locked_q) begin
                     assert_log_q <= {assert_bus, first_fire_delta, first_fire_id};
                     log_locked_q <= 1'b1;
@@ -429,8 +417,6 @@ module pe_assert (
 
     wire [2:0] f_type0 = sel_cfg_q[0][2:0];
     wire [2:0] f_type1 = sel_cfg_q[1][2:0];
-    wire [2:0] f_type2 = sel_cfg_q[2][2:0];
-    wire [2:0] f_type3 = sel_cfg_q[3][2:0];
 
     always @(posedge clk) begin
         if (!past_valid_assert) begin
@@ -439,7 +425,7 @@ module pe_assert (
         past_valid_assert <= 1'b1;
 
         // Output safety invariants
-        if ((trig_pin_sel > 4'd5) || ((fire_eff & assert_ctrl[15:12]) == 4'd0)) begin
+        if ((trig_pin_sel > 4'd5) || ((fire_eff & assert_ctrl[13:12]) == 2'd0)) begin
             assert (assert_ext_trig_mask == 6'd0);
         end
         if (!ena) begin
@@ -447,16 +433,16 @@ module pe_assert (
             assert (assert_ext_trig_mask == 6'd0);
         end
         // Disabled rules can never fire
-        assert ((rule_fire & ~assert_ctrl[3:0]) == 4'd0);
+        assert ((rule_fire & ~assert_ctrl[1:0]) == 2'd0);
 
         if (!rst_n) begin
-            assert (rule_fired_sticky_q == 4'd0);
+            assert (rule_fired_sticky_q == 2'd0);
             assert (total_violation_count_q == 8'd0);
             assert (!log_locked_q);
             assert (assert_log_q == 32'd0);
         end else if (past_valid_assert) begin
             if ($past(!rst_n)) begin
-                assert (rule_fired_sticky_q == 4'd0);
+                assert (rule_fired_sticky_q == 2'd0);
                 assert (total_violation_count_q == 8'd0);
                 assert (!log_locked_q);
                 assert (assert_log_q == 32'd0);
@@ -479,13 +465,13 @@ module pe_assert (
 
         cover (past_valid_assert && ena && rule_fire[0] && (f_type0 == TYPE_FORBID_STATE));
         cover (past_valid_assert && ena && rule_fire[1] && (f_type1 == TYPE_PULSE_WINDOW));
-        cover (past_valid_assert && ena && rule_fire[2] && (f_type2 == TYPE_DEADLINE_REQ_ACK));
-        cover (past_valid_assert && ena && rule_fire[3] && (f_type3 == TYPE_PHY_ERR_TRAP));
+        cover (past_valid_assert && ena && rule_fire[0] && (f_type0 == TYPE_DEADLINE_REQ_ACK));
+        cover (past_valid_assert && ena && rule_fire[1] && (f_type1 == TYPE_PHY_ERR_TRAP));
         cover (past_valid_assert && ena && rule_fire[0] && (f_type0 == TYPE_EQUIV_MITER));
         cover (past_valid_assert && assert_freeze_la);
         cover (past_valid_assert && assert_irq_out);
         cover (past_valid_assert && (assert_ext_trig_mask != 6'd0));
-        cover (past_valid_assert && ena && log_locked_q && w1c_clears_all && (rule_fire == 4'd0));
+        cover (past_valid_assert && ena && log_locked_q && w1c_clears_all && (rule_fire == 2'd0));
     end
 `endif
 
