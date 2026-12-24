@@ -19,7 +19,7 @@
     "RM_IHPSG13_1P_512x32_c2_bm_bist": {
       "instances": {
         "u_sram_imem0": { "location": [228.16, 3.78], "orientation": "FS" },
-        "u_sram_trace": { "location": [722.72, 514.08], "orientation": "N" },
+        "u_sram_trace": { "location": [1217.28, 514.08], "orientation": "N" },
         "u_sram_imem1": { "location": [1217.28, 3.78], "orientation": "FS" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x32_c2_bm_bist.gds"],
@@ -50,9 +50,9 @@
     "Metal2 228.16 3.78 644.80 192.5",
     "Metal3 228.16 3.78 644.80 192.5",
     "Metal4 228.16 3.78 644.80 192.5",
-    "Metal2 722.72 516.80 1139.36 705.42",
-    "Metal3 722.72 516.80 1139.36 705.42",
-    "Metal4 722.72 516.80 1139.36 705.42",
+    "Metal2 1217.28 516.80 1633.92 705.42",
+    "Metal3 1217.28 516.80 1633.92 705.42",
+    "Metal4 1217.28 516.80 1633.92 705.42",
     "Metal2 1217.28 3.78 1633.92 192.5",
     "Metal3 1217.28 3.78 1633.92 192.5",
     "Metal4 1217.28 3.78 1633.92 192.5"
@@ -61,18 +61,18 @@
   "SYNTH_STRATEGY": "AREA 2",
   "SYNTH_ABC_BUFFERING": false,
   "SYNTH_SIZING": false,
+  "SYNTH_CLOCKGATE_POSEDGE_ICG": "sg13cmos5l_lgcp_1/GATE/CLK/GCLK",
+  "SYNTH_CLOCKGATE_MIN_WIDTH": 8,
   "MAX_FANOUT_CONSTRAINT": 8,
   "MAX_TRANSITION_CONSTRAINT": 1.0,
 
-  "GPL_CELL_PADDING": 2,
-  "DPL_CELL_PADDING": 0,
-  "PL_TARGET_DENSITY_PCT": 58,
+  "PL_TARGET_DENSITY_PCT": 43,
   "PL_TIMING_DRIVEN": true,
   "PL_ROUTABILITY_DRIVEN": true,
   "CTS_APPLY_NDR": "none",
-  "GRT_ADJUSTMENT": 0.10,
+  "GRT_ADJUSTMENT": 0.20,
   "GRT_OVERFLOW_ITERS": 100,
-  "GRT_ALLOW_CONGESTION": true,
+  "GRT_ALLOW_CONGESTION": false,
 
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.09,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.09,
@@ -92,7 +92,7 @@
   "DRT_ANTENNA_REPAIR_MARGIN": 10,
   "RUN_POST_GRT_DESIGN_REPAIR": true,
   "RUN_POST_GRT_RESIZER_TIMING": true,
-  "DRT_OPT_ITERS": 25,
+  "DRT_OPT_ITERS": 32,
 
   "RUN_LINTER": true,
   "LINTER_INCLUDE_PDK_MODELS": true,

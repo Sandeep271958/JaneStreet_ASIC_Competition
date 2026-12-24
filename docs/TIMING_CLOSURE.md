@@ -276,4 +276,22 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   3. **Disable Clock NDR:** Set `CTS_APPLY_NDR: "none"` (default `"half"` double-spaced half of the 457-buffer clock tree on `Metal3` and triggered `30` `[GRT-0273]`/`[GRT-0296]` Disabled NDR restarts across 5 GRT passes).
   4. **GRT Recovery & Bounded DRT:** Set `GRT_ADJUSTMENT: 0.15 -> 0.10` (recovering `Metal3` tracks from `17.81%` derating), `GRT_OVERFLOW_ITERS: 100` (from default `50`), and `DRT_OPT_ITERS: 64 -> 25` so any future unroutable run exits cleanly with `GDS_logs`/`.drc` artifacts instead of hitting the 240m watchdog.
 
+### 6.13 `T3.5` Attempt #5 Forensics (`51627123900`) & `BUG-23` IHP `sg13cmos5l_lgcp_1` Clock Gating + Floorplan S2 + Fail-Fast GRT (`2e22ccb` → `T3.5` Attempt #6)
+
+- **CI Result on `2e22ccb` (`BUG-22`):** `docs` ([`51627123756`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51627123756), `32s`) and `test` ([`51627124039`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51627124039), `3m40s`) **PASSED**. `gds` ([`51627123900`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51627123900)) was **cancelled at `240m`** inside `OpenROAD.DetailedRouting` Iter 7 (`25,414` viols remaining; `~25–35 min/iter`).
+- **Head-to-Head Regression Analysis (`BUG-22` S3 vs. `BUG-21` S2 vs. Green `T3.4a-GDS`):**
+  | Metric | **Green `T3.4a-GDS` (`50148582413`)** | `BUG-21` S2 (`51555613181`) | `BUG-22` S3 (`51627123900`) |
+  | :--- | :---: | :---: | :---: |
+  | **GPL Final HPWL** | `1,722,199 µm` | `1,930,452 µm` | **`2,082,768 µm` (`+152k`)** |
+  | **GRT Total WL / `Metal3` ovf** | `2,740,377 µm` / **`0`** | `3,466,180 µm` / `2,489` | **`3,836,952 µm` (`+371k`)** / `1,618` |
+  | **GRT `Metal4` demand / `DRT` M4 WL** | `12,869` / `192,796 µm` | `31,562` / `420,256 µm` | **`44,134` / `554,157 µm`** |
+  | **`DRT` Iter 0 / Iter 4 viols** | `28,612` / `2` (`->0` @ Iter 15) | `61,391` / `4,382` | **`89,056` / `28,813`** |
+  | **`GRT-0273/0296` NDR warnings** | `5` | `32` | **`0`** (`CTS_APPLY_NDR: "none"` worked) |
+  Floorplan S3 placed `u_sram_trace` in the top-center bisecting the upper half of the die, `PL_TARGET_DENSITY_PCT: 58` + `GPL_CELL_PADDING: 2` left `0.000 µm²` filler area (driving target density to `78.7%` and causing `40,042` `Metal2` pin-access shorts after DPL removed padding), and `GRT_ADJUSTMENT: 0.10` over-promised routing capacity to GRT (vs `0.22` in green `50148582413`).
+- **Why Removing the Timeout Bound Alone Will Not Fix It:** GitHub-hosted `ubuntu-26.04` runners enforce a hard 360-minute cap, and any run with `> 0` `GRT` `Metal3` overflows spills horizontal wires onto `Metal4`'s 81 vertical PDN stripes and plateaus in DRT (whereas green `50148582413` achieved strictly `0/0/0` GRT overflows across all 5 passes and closed in `183m`).
+- **Remediation Applied (`BUG-23`, Zero RTL/SDC Edits):**
+  1. **Enable Yosys Clock Gating (`src/config.json`):** Added `"SYNTH_CLOCKGATE_POSEDGE_ICG": "sg13cmos5l_lgcp_1/GATE/CLK/GCLK"` and `"SYNTH_CLOCKGATE_MIN_WIDTH": 8` using IHP's verified latch-based posedge ICG (`27.2 µm²`, `max_capacitance: 0.3 pF`) to replace per-bit 2:1 hold muxes, feedback nets, and enable fanout-8 buffer trees on `>= 8`-bit enabled register banks.
+  2. **Restore Floorplan S2 & Density `43`:** Moved `u_sram_trace` back to `[1217.28, 514.08] N` (`ROUTING_OBSTRUCTIONS` `1217.28 516.80 1633.92 705.42`), removed `GPL_CELL_PADDING` / `DPL_CELL_PADDING`, restored `PL_TARGET_DENSITY_PCT: 43`, and retained `CTS_APPLY_NDR: "none"`.
+  3. **Calibrated GRT + Fail-Fast + Timeout Cushion:** Raised `GRT_ADJUSTMENT: 0.10 -> 0.20`, kept `GRT_OVERFLOW_ITERS: 100`, set `GRT_ALLOW_CONGESTION: false` (so congested GRT fails fast in ~8–10m instead of burning 4–5h), raised `DRT_OPT_ITERS: 25 -> 32`, and bumped `timeout-minutes: 240 -> 300` in `.github/workflows/gds.yaml`.
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).

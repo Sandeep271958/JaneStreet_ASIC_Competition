@@ -568,3 +568,14 @@
   3. **Clock NDR:** Added `CTS_APPLY_NDR: "none"` (eliminates double-spacing clock bloat and `30` `[GRT-0273]`/`[GRT-0296]` Disabled NDR restarts).
   4. **GRT Recovery & Bounded DRT:** Lowered `GRT_ADJUSTMENT: 0.15 -> 0.10`, added `GRT_OVERFLOW_ITERS: 100`, capped `DRT_OPT_ITERS: 64 -> 25` so unroutable runs upload logs cleanly instead of hitting the 240m watchdog.
 - **Next Gate:** Verify `T3.5` CI (`test`, `docs`, and feature-complete v3.5 `gds` + `precheck` + `gl_test`).
+
+
+## 2026-12-25 — `T3.5` CI Run `51627123900` Forensics (`BUG-23`): `sg13cmos5l_lgcp_1` Clock Gating, Floorplan S2 & Fail-Fast GRT
+
+- **Forensics on `2e22ccb` (`BUG-22`):** `docs` (`51627123756`, `32s`) and `test` (`51627124039`, `3m40s`) passed; `gds` (`51627123900`) was cancelled at `240m` in `OpenROAD.DetailedRouting` Iter 7 (`25,414` viols left, `~25–35 min/iter`). Compared to `51555613181` (S2), `BUG-22` regressed: GPL HPWL `1.930M -> 2.083M µm` (`+152k`), GRT WL `3.466M -> 3.837M µm` (`+371k`), DRT Iter 0 `61,391 -> 89,056` viols (`M2=40,042` pin-access shorts), Iter 4 `4,382 -> 28,813` viols (`M4 WL=554,157 µm`). `CTS_APPLY_NDR: "none"` worked cleanly (`32 -> 0` NDR warnings), while top-center S3 bisected the upper die, `density 58` + `GPL_CELL_PADDING: 2` left `0.000 µm²` filler (`78.7%` effective density), and `GRT_ADJUSTMENT: 0.10` over-promised routing capacity.
+- **Timeout Decision:** Removing the timeout bound alone won't save a congested DRT (GitHub hosted runners cap at `360m`, and any `> 0` `GRT` `Metal3` overflow spills onto `Metal4` PDN stripes). Bumped `timeout-minutes: 240 -> 300` as a post-DRT cushion and enabled `GRT_ALLOW_CONGESTION: false` so congested GRT fails fast in ~8–10m.
+- **Remediation Applied (`BUG-23`, zero RTL/SDC edits):**
+  1. **IHP Clock Gating (`src/config.json`):** Added `"SYNTH_CLOCKGATE_POSEDGE_ICG": "sg13cmos5l_lgcp_1/GATE/CLK/GCLK"` and `"SYNTH_CLOCKGATE_MIN_WIDTH": 8` to replace per-bit 2:1 hold muxes and enable fanout trees on `>= 8`-bit enabled register banks.
+  2. **Restore Floorplan S2 & Density `43`:** Restored `u_sram_trace` to `[1217.28, 514.08] N` (`ROUTING_OBSTRUCTIONS` `1217.28 516.80 1633.92 705.42`), removed `GPL/DPL_CELL_PADDING`, restored `PL_TARGET_DENSITY_PCT: 43`, kept `CTS_APPLY_NDR: "none"`.
+  3. **GRT/DRT & CI Timeout:** Set `GRT_ADJUSTMENT: 0.20`, `GRT_ALLOW_CONGESTION: false`, kept `GRT_OVERFLOW_ITERS: 100`, set `DRT_OPT_ITERS: 32`, and bumped `gds.yaml` `timeout-minutes: 300`.
+- **Next Gate:** Verify `T3.5` CI (`test`, `docs`, and feature-complete v3.5 `gds` + `precheck` + `gl_test`).
