@@ -76,14 +76,6 @@ module pe_fetch (
         FETCH_REFILL2 = 2'd2,
         FETCH_RUN     = 2'd3;
 
-    function automatic logic [8:0] seq_next_pc(
-        input logic [8:0] pc,
-        input logic [8:0] wt,
-        input logic [8:0] we
-    );
-        seq_next_pc = (pc == we) ? wt : (pc + 9'd1);
-    endfunction
-
     logic [1:0]  fetch_state_q;
     logic [31:0] ir_q;
     logic [8:0]  ir_pc_q;
@@ -98,10 +90,15 @@ module pe_fetch (
     logic        sram_rd_s1_q;
     logic [8:0]  sram_rd_s1_pc_q;
     logic [8:0]  prefetch_pc_q;
-    logic [8:0]  refill_target_q;
     logic [8:0]  resume_pc_q;
 
     wire sw_rst_eff = ena && sw_rst;
+
+    // Single shared sequential PC + wrap unit (eliminates 4 duplicate 9-bit adders/comparators)
+    wire [8:0] seq_pc_in  = (fetch_state_q == FETCH_IDLE) ? resume_pc_q :
+                            ((fetch_state_q == FETCH_RUN) && branch_taken) ? branch_target :
+                            prefetch_pc_q;
+    wire [8:0] seq_pc_out = (seq_pc_in == cfg_wrap_end) ? cfg_wrap_target : (seq_pc_in + 9'd1);
 
     // 2-stage in-flight credit check in FETCH_RUN:
     // Keep skid_occ_q + sram_ren_q + sram_rd_s1_q == 2 after retirement.
@@ -128,7 +125,6 @@ module pe_fetch (
             sram_rd_s1_q    <= 1'b0;
             sram_rd_s1_pc_q <= 9'd0;
             prefetch_pc_q   <= 9'd0;
-            refill_target_q <= 9'd0;
             resume_pc_q     <= 9'd0;
         end else if (sw_rst_eff) begin
             fetch_state_q   <= FETCH_IDLE;
@@ -148,10 +144,8 @@ module pe_fetch (
             sram_rd_s1_q    <= 1'b0;
             sram_rd_s1_pc_q <= 9'd0;
             prefetch_pc_q   <= 9'd0;
-            refill_target_q <= 9'd0;
             resume_pc_q     <= 9'd0;
         end else if (ena) begin
-            sram_wdata_q <= imem_wr_data;
             case (fetch_state_q)
                 FETCH_IDLE: begin
                     ir_valid_q   <= 1'b0;
@@ -162,14 +156,14 @@ module pe_fetch (
                         sram_men_q      <= 1'b1;
                         sram_ren_q      <= 1'b1;
                         sram_wen_q      <= 1'b0;
-                        refill_target_q <= resume_pc_q;
-                        prefetch_pc_q   <= seq_next_pc(resume_pc_q, cfg_wrap_target, cfg_wrap_end);
+                        prefetch_pc_q   <= seq_pc_out;
                         fetch_state_q   <= FETCH_REFILL1;
                     end else if (imem_wr_en) begin
                         sram_addr_q  <= imem_wr_addr;
                         sram_men_q   <= 1'b1;
                         sram_wen_q   <= 1'b1;
                         sram_ren_q   <= 1'b0;
+                        sram_wdata_q <= imem_wr_data;
                     end else begin
                         sram_men_q <= 1'b0;
                         sram_ren_q <= 1'b0;
@@ -180,7 +174,6 @@ module pe_fetch (
                 FETCH_REFILL1: begin
                     if (!core_en) begin
                         fetch_state_q <= FETCH_IDLE;
-                        resume_pc_q   <= refill_target_q;
                         ir_valid_q    <= 1'b0;
                         skid_occ_q    <= 2'd0;
                         sram_men_q    <= 1'b0;
@@ -194,7 +187,7 @@ module pe_fetch (
                         sram_men_q      <= 1'b1;
                         sram_ren_q      <= 1'b1;
                         sram_wen_q      <= 1'b0;
-                        prefetch_pc_q   <= seq_next_pc(prefetch_pc_q, cfg_wrap_target, cfg_wrap_end);
+                        prefetch_pc_q   <= seq_pc_out;
                         fetch_state_q   <= FETCH_REFILL2;
                     end
                 end
@@ -202,7 +195,6 @@ module pe_fetch (
                 FETCH_REFILL2: begin
                     if (!core_en) begin
                         fetch_state_q <= FETCH_IDLE;
-                        resume_pc_q   <= refill_target_q;
                         ir_valid_q    <= 1'b0;
                         skid_occ_q    <= 2'd0;
                         sram_men_q    <= 1'b0;
@@ -220,7 +212,7 @@ module pe_fetch (
                         sram_men_q      <= 1'b1;
                         sram_ren_q      <= 1'b1;
                         sram_wen_q      <= 1'b0;
-                        prefetch_pc_q   <= seq_next_pc(prefetch_pc_q, cfg_wrap_target, cfg_wrap_end);
+                        prefetch_pc_q   <= seq_pc_out;
                         fetch_state_q   <= FETCH_RUN;
                     end
                 end
@@ -243,8 +235,8 @@ module pe_fetch (
                         sram_men_q      <= 1'b1;
                         sram_ren_q      <= 1'b1;
                         sram_wen_q      <= 1'b0;
-                        refill_target_q <= branch_target;
-                        prefetch_pc_q   <= seq_next_pc(branch_target, cfg_wrap_target, cfg_wrap_end);
+                        resume_pc_q     <= branch_target;
+                        prefetch_pc_q   <= seq_pc_out;
                         fetch_state_q   <= FETCH_REFILL1;
                     end else begin
                         sram_rd_s1_q    <= sram_ren_q;
@@ -255,7 +247,7 @@ module pe_fetch (
                             sram_men_q    <= 1'b1;
                             sram_ren_q    <= 1'b1;
                             sram_wen_q    <= 1'b0;
-                            prefetch_pc_q <= seq_next_pc(prefetch_pc_q, cfg_wrap_target, cfg_wrap_end);
+                            prefetch_pc_q <= seq_pc_out;
                         end else begin
                             sram_men_q <= 1'b0;
                             sram_ren_q <= 1'b0;
@@ -332,7 +324,7 @@ module pe_fetch (
     assign skid_pc1_o      = skid_pc1_q;
     assign sram_rd_s1_pc_o = sram_rd_s1_pc_q;
     assign prefetch_pc_o   = prefetch_pc_q;
-    assign refill_target_o = refill_target_q;
+    assign refill_target_o = resume_pc_q;
     assign resume_pc_o     = resume_pc_q;
 `ifdef FORMAL
     assign skid0_o         = skid0_q;

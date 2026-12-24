@@ -4,12 +4,14 @@
 # in src/config.json.
 #
 # Purpose:
-#   1. Pass 1: Insert and LOCK dedicated fanout-1 sg13cmos5l_buf_4 buffers right
-#      north of every active SRAM signal input (A_MEN, A_WEN, A_REN, A_ADDR[*],
-#      A_DIN[*]) and A_DOUT[*] output pin (y = my1 + 8 um, max_displacement {40 12}).
-#      Eliminates RSZ/slew/0.064 pF cap violations on SRAM pins.
+#   1. Pass 1: Insert and LOCK dedicated fanout-1 sg13cmos5l_buf_4 buffers beside
+#      the active signal pin face of every SRAM macro (north of FS/MX macros at
+#      my1 + 12 um, south of N/R0 macros at my0 - 16 um; max_displacement {40 12})
+#      for every active signal input (A_MEN, A_WEN, A_REN, A_ADDR[*], A_DIN[*])
+#      and A_DOUT[*] output pin. Eliminates RSZ/slew/0.064 pF cap violations.
 #   2. Pass 2: Insert unlocked, repairable sg13cmos5l_buf_2 pre-buffers on SRAM
-#      input paths, staggered across three north rows (my1 + 24/32/40 um) so
+#      input paths, staggered across three rows outside the locked boundary row
+#      (my1 + 28/36/44 um for FS/MX, my0 - 32/40/48 um for N/R0) so
 #      RepairDesignPostGRT can buffer long upstream nets without stacking a
 #      360-buffer congestion wall directly on the SRAM pin face.
 
@@ -45,6 +47,7 @@ if { $mterm_pre_a eq "NULL" || $mterm_pre_x eq "NULL" } {
 }
 
 set core_box [$::block getCoreArea]
+set core_ymin [$core_box yMin]
 set core_ymax [$core_box yMax]
 
 # Collect SRAM macros first so we never mutate block->getInsts while iterating.
@@ -69,12 +72,24 @@ foreach macro_inst $sram_macros {
     set mbox [$macro_inst getBBox]
     set mx0 [$mbox xMin]
     set mx1 [$mbox xMax]
+    set my0 [$mbox yMin]
     set my1 [$mbox yMax]
+    set is_south_face [expr {[$macro_inst getOrient] eq "R0"}]
 
-    set max_y [expr {$core_ymax - int(10.0 * $::dbu)}]
-    set target_y [expr {$my1 + int(8.0 * $::dbu)}]
-    if { $target_y > $max_y } {
-        set target_y $max_y
+    if { $is_south_face } {
+        set face_y $my0
+        set bound_y [expr {$core_ymin + int(10.0 * $::dbu)}]
+        set target_y [expr {$my0 - int(16.0 * $::dbu)}]
+        if { $target_y < $bound_y } {
+            set target_y $bound_y
+        }
+    } else {
+        set face_y $my1
+        set bound_y [expr {$core_ymax - int(10.0 * $::dbu)}]
+        set target_y [expr {$my1 + int(12.0 * $::dbu)}]
+        if { $target_y > $bound_y } {
+            set target_y $bound_y
+        }
     }
 
     set clamp_x0 [expr {$mx0 + int(12.0 * $::dbu)}]
@@ -157,8 +172,8 @@ foreach macro_inst $sram_macros {
             $buf setPlacementStatus "PLACED"
 
             incr n_in_buf
-            lappend created_bufs [list $buf $mname $pname $px $my1]
-            lappend inbuf_entries [list $buf $net $mname $safe_pin $px $my1 $max_y]
+            lappend created_bufs [list $buf $mname $pname $px $is_south_face $face_y]
+            lappend inbuf_entries [list $buf $net $mname $safe_pin $px $is_south_face $face_y $bound_y]
         } elseif { $is_target_out } {
             set n_loads [expr {[llength [$net getITerms]] - 1 + [llength [$net getBTerms]]}]
             if { $n_loads <= 0 } {
@@ -179,7 +194,7 @@ foreach macro_inst $sram_macros {
             $buf setPlacementStatus "PLACED"
 
             incr n_out_buf
-            lappend created_bufs [list $buf $mname $pname $px $my1]
+            lappend created_bufs [list $buf $mname $pname $px $is_south_face $face_y]
         }
     }
 }
@@ -192,32 +207,41 @@ remove_fillers
 log_cmd detailed_placement -max_displacement [list 40 12]
 check_placement -verbose
 
-set south_count 0
+set wrong_side_count 0
 set max_dist_um 0.0
 foreach entry $created_bufs {
-    lassign $entry buf mname pname px my1
+    lassign $entry buf mname pname px is_south_face face_y
     set bb [$buf getBBox]
     set bx [expr {([$bb xMin] + [$bb xMax]) / 2}]
-    set by [$bb yMin]
-    set dist_um [expr {(abs($bx - $px) + abs($by - $my1)) / double($::dbu)}]
+    if { $is_south_face } {
+        set by_edge [$bb yMax]
+        set dist_um [expr {(abs($bx - $px) + abs($by_edge - $face_y)) / double($::dbu)}]
+        if { $by_edge > $face_y } {
+            incr wrong_side_count
+            puts "\[WARNING\] BufferSramBoundary: [$buf getName] placed north of $mname south pin face (yMax=[format %.2f [expr {$by_edge/double($::dbu)}]] > [format %.2f [expr {$face_y/double($::dbu)}]])"
+        }
+    } else {
+        set by_edge [$bb yMin]
+        set dist_um [expr {(abs($bx - $px) + abs($by_edge - $face_y)) / double($::dbu)}]
+        if { $by_edge < $face_y } {
+            incr wrong_side_count
+            puts "\[WARNING\] BufferSramBoundary: [$buf getName] placed south of $mname north pin face (yMin=[format %.2f [expr {$by_edge/double($::dbu)}]] < [format %.2f [expr {$face_y/double($::dbu)}]])"
+        }
+    }
     if { $dist_um > $max_dist_um } {
         set max_dist_um $dist_um
-    }
-    if { $by < $my1 } {
-        incr south_count
-        puts "\[WARNING\] BufferSramBoundary: [$buf getName] placed south of $mname north face (y=[format %.2f [expr {$by/double($::dbu)}]] < [format %.2f [expr {$my1/double($::dbu)}]])"
     }
     $buf setPlacementStatus "LOCKED"
 }
 
-puts "\[INFO\] BufferSramBoundary: Pass 1 locked [llength $created_bufs] buffers (south_of_pinface=$south_count, max_pin_dist=[format %.2f $max_dist_um] um)."
+puts "\[INFO\] BufferSramBoundary: Pass 1 locked [llength $created_bufs] buffers (wrong_side_of_pinface=$wrong_side_count, max_pin_dist=[format %.2f $max_dist_um] um)."
 
 # Pass 2: insert unlocked, repairable sg13cmos5l_buf_2 pre-buffers on SRAM input
-# paths, staggered across three north rows (my1 + 24/32/40 um) above the locked
-# sram_inbuf/outbuf row so upstream nets are buffered cleanly without crowding
-# the macro pin face or disturbing LOCKED boundary buffers.
+# paths, staggered across three rows outside the locked sram_inbuf/outbuf row
+# (my1 + 28/36/44 um for north-face FS/MX, my0 - 32/40/48 um for south-face N/R0)
+# so upstream nets are buffered cleanly without crowding the macro pin face.
 foreach pentry $inbuf_entries {
-    lassign $pentry buf net mname safe_pin px my1 max_y
+    lassign $pentry buf net mname safe_pin px is_south_face face_y bound_y
     set prebuf_name "sram_prebuf_${mname}_${safe_pin}"
     set prenet_name "sram_preinnet_${mname}_${safe_pin}"
     set prebuf [odb::dbInst_create $::block $prebuf_master $prebuf_name]
@@ -229,10 +253,18 @@ foreach pentry $inbuf_entries {
     odb::dbITerm_connect [$prebuf getITerm $mterm_pre_x] $prenet
     odb::dbITerm_connect $buf_a_iterm $prenet
 
-    set row_offset_um [expr {24.0 + 8.0 * ($n_pre_buf % 3)}]
-    set pre_target_y [expr {$my1 + int($row_offset_um * $::dbu)}]
-    if { $pre_target_y > $max_y } {
-        set pre_target_y $max_y
+    if { $is_south_face } {
+        set row_offset_um [expr {32.0 + 8.0 * ($n_pre_buf % 3)}]
+        set pre_target_y [expr {$face_y - int($row_offset_um * $::dbu)}]
+        if { $pre_target_y < $bound_y } {
+            set pre_target_y $bound_y
+        }
+    } else {
+        set row_offset_um [expr {28.0 + 8.0 * ($n_pre_buf % 3)}]
+        set pre_target_y [expr {$face_y + int($row_offset_um * $::dbu)}]
+        if { $pre_target_y > $bound_y } {
+            set pre_target_y $bound_y
+        }
     }
     $prebuf setLocation $px $pre_target_y
     $prebuf setPlacementStatus "PLACED"

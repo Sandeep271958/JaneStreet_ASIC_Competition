@@ -139,7 +139,6 @@ module pe_plse (
     wire [15:0] eff_bit_clks   = {cfg_bit_clks[15:1], cfg_bit_clks[0] | (cfg_bit_clks[15:1] == 15'd0)};
     wire [15:0] bit_end_thresh = eff_bit_clks - 16'd1;
     wire        tx_half_m1_en  = |cfg_bit_clks[15:1];
-    wire [15:0] tx_half_m1     = {1'b0, cfg_bit_clks[15:1]} - 16'd1;
 
     // -----------------------------------------------------------------------
     // 1. 32-Bit CRC/LFSR Helper Functions (`width_sel`: 000=5,001=8,010=15,011=16,100=32)
@@ -398,18 +397,18 @@ module pe_plse (
     wire        crc_fb0_w    = crc_reflect ? crc_base_w[0] : crc_msb_w;
     wire [31:0] crc_shf_w    = crc_reflect ? ((crc_base_w >> 1) & crc_mask_w) : ((crc_base_w << 1) & crc_mask_w);
     wire [31:0] crc_peff_w   = crc_reflect ? crc_rpoly_w : (cfg_crc_poly & crc_mask_w);
-    wire [31:0] crc_step_0_w = crc_shf_w ^ (crc_fb0_w ? crc_peff_w : 32'd0);
-    wire [31:0] crc_step_1_w = crc_shf_w ^ ((!crc_fb0_w) ? crc_peff_w : 32'd0);
 
     // Precompute fault index comparison directly from FF state
     wire fault_idx_hit_pre_w = fault_cfg_wr_pulse
                                ? (cfg_fault_cfg[7] && (fault_bit_idx == 8'd0))
                                : (fault_armed_q && (tx_bit_idx_q == fault_bit_idx));
 
-    // Pure-FF / cfg_bit_clks hold handshake (isolated from ena and core_clk_en combinational loops)
-    wire bit_at_end   = active_tx && (bit_phase_cnt >= bit_end_thresh);
-    wire stuff_launch = core_en && bit_at_end && stuffed_pending;
-    wire stuff_done   = core_en && bit_at_end && stuff_hold_active && !stuffed_pending;
+    // Pure-FF / cfg_bit_clks hold handshake + shared bit_phase increment/compare
+    wire [15:0] bit_phase_p1 = bit_phase_cnt + 16'd1;
+    wire        bit_lt_end   = (bit_phase_cnt < bit_end_thresh);
+    wire        bit_at_end   = active_tx && !bit_lt_end;
+    wire        stuff_launch = core_en && bit_at_end && stuffed_pending;
+    wire        stuff_done   = core_en && bit_at_end && stuff_hold_active && !stuffed_pending;
 
     always_comb begin : comb_plse_hold
         plse_hold = core_en && (stuff_launch || (stuff_hold_active && !stuff_done));
@@ -483,10 +482,11 @@ module pe_plse (
 
     always_comb begin : comb_plse
         logic [31:0] crc_mask;
+        logic        crc_in_bit;
+        logic [31:0] crc_step_w;
         logic        accept_en;
         logic        accept_bit;
         logic        accept_is_stuffed;
-        logic        rx_crc_bit;
         logic [5:0]  tx_entry;
         logic [1:0]  h1_sym;
         logic        sym_p, sym_n, sym_oe;
@@ -548,7 +548,8 @@ module pe_plse (
         accept_en          = 1'b0;
         accept_bit         = 1'b0;
         accept_is_stuffed  = 1'b0;
-        rx_crc_bit         = 1'b0;
+        crc_in_bit         = 1'b0;
+        crc_step_w         = 32'd0;
         tx_entry           = 6'd0;
         h1_sym             = SYM_0;
         sym_p              = 1'b0;
@@ -594,8 +595,8 @@ module pe_plse (
         if (core_en) begin
             // 1. Sub-bit TX line coder tick (second half-bit transition when half_bit_en=1)
             if (active_tx) begin
-                next_bit_phase_cnt = (bit_phase_cnt < bit_end_thresh) ? (bit_phase_cnt + 16'd1) : bit_phase_cnt;
-                if (half_bit_en && tx_half_m1_en && (bit_phase_cnt == tx_half_m1)) begin
+                next_bit_phase_cnt = bit_lt_end ? bit_phase_p1 : bit_phase_cnt;
+                if (half_bit_en && tx_half_m1_en && (bit_phase_p1 == {1'b0, cfg_bit_clks[15:1]})) begin
                     decode_tx_sym(cur_sym_h2_q, diff_out, sym_p, sym_n, sym_oe);
                     next_tx_p  = sym_p;
                     next_tx_n  = sym_n;
@@ -718,11 +719,6 @@ module pe_plse (
                     end
                 end
             end
-            if (rx_crc_sample_en_w && next_crc_en && crc_dir) begin
-                rx_crc_bit   = rx_pre_bit ^ next_rx_crc_inv;
-                next_crc_val = rx_crc_bit ? crc_step_1_w : crc_step_0_w;
-            end
-
             // 4. Process core TX instruction side effects & INJ_CTRL when not held
             if (core_clk_en && !plse_hold) begin
                 if (inj_ctrl_valid) begin
@@ -789,13 +785,22 @@ module pe_plse (
                         next_raw_invert   = 1'b0;
                     end else begin
                         next_raw_invert = fault_do_invert;
-                        if (next_crc_en && !crc_dir) begin
-                            next_crc_val = tx_bit_val ? crc_step_1_w : crc_step_0_w;
-                        end
-                        if (fault_do_corrupt && !crc_dir) begin
-                            next_crc_val = next_crc_val ^ 32'd1;
-                        end
                     end
+                end
+            end
+
+            // Single unified 32-bit CRC step unit (shared across RX, unshaped TX, and shaped TX)
+            crc_in_bit = crc_dir ? (rx_pre_bit ^ next_rx_crc_inv) : (accept_en ? accept_bit : tx_bit_val);
+            crc_step_w = crc_shf_w ^ ((crc_fb0_w ^ crc_in_bit) ? crc_peff_w : 32'd0);
+
+            if (rx_crc_sample_en_w && next_crc_en && crc_dir) begin
+                next_crc_val = crc_step_w;
+            end else if (core_clk_en && !plse_hold && tx_bit_valid && !shaping_active) begin
+                if (next_crc_en && !crc_dir) begin
+                    next_crc_val = crc_step_w;
+                end
+                if (fault_do_corrupt && !crc_dir) begin
+                    next_crc_val = next_crc_val ^ 32'd1;
                 end
             end
 
@@ -807,7 +812,7 @@ module pe_plse (
 
                 if (!accept_is_stuffed) begin
                     if (next_crc_en && !crc_dir) begin
-                        next_crc_val = accept_bit ? crc_step_1_w : crc_step_0_w;
+                        next_crc_val = crc_step_w;
                     end
                     if (fault_do_corrupt && !crc_dir) begin
                         next_crc_val = next_crc_val ^ 32'd1;

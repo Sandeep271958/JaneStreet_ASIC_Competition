@@ -379,74 +379,90 @@ module pe_host_spi (
         endcase
     endfunction
 
-    function automatic logic [31:0] read_reg_mux(input logic [5:0] a);
-        case (a)
-            REG_SYS_CTRL:        read_reg_mux = {26'd0, chain_10, chain_01, 2'b00, core1_en, core0_en};
-            REG_SYS_STATUS:      read_reg_mux = {16'd0, sys_status_16};
-            REG_IRQ_FLAGS:       read_reg_mux = {24'd0, irq_flags};
-            REG_XBAR_CTRL:       read_reg_mux = {24'd0, xbar_ctrl};
-            REG_XBAR_OD_MASK:    read_reg_mux = {24'd0, xbar_od_mask};
-            REG_WIRE_MEM_CFG:    read_reg_mux = {16'd0, wire_mem_cfg & 16'hFF1F};
-            REG_TRACE_CTRL:      read_reg_mux = {24'd0, trace_ctrl};
-            REG_TRACE_STATUS:    read_reg_mux = {16'd0, trace_status_16};
-            REG_TRACE_TRIG_MASK: read_reg_mux = {16'd0, trace_trig_mask};
-            REG_TRACE_TRIG_VAL:  read_reg_mux = {16'd0, trace_trig_val};
-            REG_TRACE_RD_ADDR:   read_reg_mux = {23'd0, trace_rd_addr};
-            REG_TRACE_DATA:      read_reg_mux = trace_rd_data;
-            REG_C0_DBG_STATUS:   read_reg_mux = {16'd0, c0_dbg_status_16};
-            REG_C1_DBG_STATUS:   read_reg_mux = {16'd0, c1_dbg_status_16};
-            REG_CORE0_MEM_ADDR:  read_reg_mux = {23'd0, c0_mem_addr};
-            REG_CORE1_MEM_ADDR:  read_reg_mux = {23'd0, c1_mem_addr};
-
-            REG_C0_DIV_INT:      read_reg_mux = {16'd0, c0_div_int};
-            REG_C0_DIV_FRAC:     read_reg_mux = {24'd0, c0_div_frac};
-            REG_C0_WRAP_TARGET:  read_reg_mux = {16'd0, c0_wrap_target};
-            REG_C0_WRAP_END:     read_reg_mux = {16'd0, c0_wrap_end};
-            REG_C0_SHIFT_CTRL:   read_reg_mux = {16'd0, c0_shift_ctrl};
-            REG_C0_PIN_BASE:     read_reg_mux = {16'd0, c0_pin_base};
-            REG_C0_PIN_SIDE:     read_reg_mux = {16'd0, c0_pin_side};
-            REG_C0_PIN_WIDTH:    read_reg_mux = {24'd0, c0_pin_width};
-            REG_C0_PLSE_CFG:     read_reg_mux = {16'd0, c0_plse_cfg};
-            REG_C0_CRC_POLY:     read_reg_mux = c0_plse_poly;
-            REG_C0_CRC_INIT:     read_reg_mux = c0_plse_init;
-            REG_C0_CRC_CTRL:     read_reg_mux = {24'd0, c0_plse_ctrl & 8'hBF};
-            REG_C0_CRC_VAL:      read_reg_mux = c0_crc_val;
-            REG_C0_PLSE_FILT:    read_reg_mux = {24'd0, c0_plse_filt};
-            REG_C0_PAT_MATCH:    read_reg_mux = {16'd0, c0_plse_pat_match};
-            REG_C0_FSM_PORT:     read_reg_mux = {26'd0, c0_fsm_rdata};
-            REG_C0_FAULT_CFG:    read_reg_mux = {16'd0, c0_fault_cfg};
-            REG_C0_RX_FIFO:      read_reg_mux = {16'd0, c0_rx_empty ? 16'd0 : c0_rx_fifo_rdata};
-
-            REG_C1_DIV_INT:      read_reg_mux = {16'd0, c1_div_int};
-            REG_C1_DIV_FRAC:     read_reg_mux = {24'd0, c1_div_frac};
-            REG_C1_WRAP_TARGET:  read_reg_mux = {16'd0, c1_wrap_target};
-            REG_C1_WRAP_END:     read_reg_mux = {16'd0, c1_wrap_end};
-            REG_C1_SHIFT_CTRL:   read_reg_mux = {16'd0, c1_shift_ctrl};
-            REG_C1_PIN_BASE:     read_reg_mux = {16'd0, c1_pin_base};
-            REG_C1_PIN_SIDE:     read_reg_mux = {16'd0, c1_pin_side};
-            REG_C1_PIN_WIDTH:    read_reg_mux = {24'd0, c1_pin_width};
-            REG_C1_PLSE_CFG:     read_reg_mux = {16'd0, c1_plse_cfg};
-            REG_C1_CRC_POLY:     read_reg_mux = c1_plse_poly;
-            REG_C1_CRC_INIT:     read_reg_mux = c1_plse_init;
-            REG_C1_CRC_CTRL:     read_reg_mux = {24'd0, c1_plse_ctrl & 8'hBF};
-            REG_C1_CRC_VAL:      read_reg_mux = c1_crc_val;
-            REG_C1_PLSE_FILT:    read_reg_mux = {24'd0, c1_plse_filt};
-            REG_C1_PAT_MATCH:    read_reg_mux = {16'd0, c1_plse_pat_match};
-            REG_C1_FSM_PORT:     read_reg_mux = {26'd0, c1_fsm_rdata};
-            REG_C1_FAULT_CFG:    read_reg_mux = {16'd0, c1_fault_cfg};
-            REG_C1_RX_FIFO:      read_reg_mux = {16'd0, c1_rx_empty ? 16'd0 : c1_rx_fifo_rdata};
-            REG_STREAM_LEN:      read_reg_mux = {16'd0, stream_len & 16'h07FF};
-            REG_ASSERT_CTRL:     read_reg_mux = {16'd0, assert_ctrl & 16'h3333};
-            REG_ASSERT_STATUS:   read_reg_mux = {16'd0, assert_status};
-            REG_ASSERT_SEL_CFG:  read_reg_mux = assert_sel_cfg_rdata;
-            REG_ASSERT_THRESH:   read_reg_mux = assert_thresh_rdata;
-            REG_ASSERT_LOG:      read_reg_mux = assert_log;
-            REG_ASSERT_IDX:      read_reg_mux = {26'd0, assert_idx & 6'h3D};
-            REG_PRNG_SEED:       read_reg_mux = prng_val;
-            REG_C0_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c0_plse_bit_clks};
-            REG_C1_PLSE_BIT_CLKS: read_reg_mux = {16'd0, c1_plse_bit_clks};
-            default:             read_reg_mux = 32'd0;
+    function automatic logic [15:0] read_core_lo16(input logic c_sel, input logic [4:0] off);
+        case (off)
+            5'h00: read_core_lo16 = c_sel ? c1_div_int       : c0_div_int;
+            5'h01: read_core_lo16 = {8'd0, c_sel ? c1_div_frac : c0_div_frac};
+            5'h02: read_core_lo16 = c_sel ? c1_wrap_target   : c0_wrap_target;
+            5'h03: read_core_lo16 = c_sel ? c1_wrap_end      : c0_wrap_end;
+            5'h04: read_core_lo16 = c_sel ? c1_shift_ctrl    : c0_shift_ctrl;
+            5'h05: read_core_lo16 = c_sel ? c1_pin_base      : c0_pin_base;
+            5'h06: read_core_lo16 = c_sel ? c1_pin_side      : c0_pin_side;
+            5'h07: read_core_lo16 = {8'd0, c_sel ? c1_pin_width : c0_pin_width};
+            5'h08: read_core_lo16 = c_sel ? c1_plse_cfg      : c0_plse_cfg;
+            5'h09: read_core_lo16 = c_sel ? c1_plse_poly[15:0] : c0_plse_poly[15:0];
+            5'h0A: read_core_lo16 = c_sel ? c1_plse_init[15:0] : c0_plse_init[15:0];
+            5'h0B: read_core_lo16 = {8'd0, (c_sel ? c1_plse_ctrl : c0_plse_ctrl) & 8'hBF};
+            5'h0C: read_core_lo16 = c_sel ? c1_crc_val[15:0] : c0_crc_val[15:0];
+            5'h0D: read_core_lo16 = {8'd0, c_sel ? c1_plse_filt : c0_plse_filt};
+            5'h0E: read_core_lo16 = c_sel ? c1_plse_pat_match : c0_plse_pat_match;
+            5'h0F: read_core_lo16 = {10'd0, c_sel ? c1_fsm_rdata : c0_fsm_rdata};
+            5'h10: read_core_lo16 = c_sel ? c1_fault_cfg     : c0_fault_cfg;
+            5'h12: read_core_lo16 = c_sel ? (c1_rx_empty ? 16'd0 : c1_rx_fifo_rdata)
+                                          : (c0_rx_empty ? 16'd0 : c0_rx_fifo_rdata);
+            default: read_core_lo16 = 16'd0;
         endcase
+    endfunction
+
+    function automatic logic [15:0] read_glob_lo16(input logic [5:0] a);
+        case (a)
+            REG_SYS_CTRL:        read_glob_lo16 = {10'd0, chain_10, chain_01, 2'b00, core1_en, core0_en};
+            REG_SYS_STATUS:      read_glob_lo16 = sys_status_16;
+            REG_IRQ_FLAGS:       read_glob_lo16 = {8'd0, irq_flags};
+            REG_XBAR_CTRL:       read_glob_lo16 = {8'd0, xbar_ctrl};
+            REG_XBAR_OD_MASK:    read_glob_lo16 = {8'd0, xbar_od_mask};
+            REG_WIRE_MEM_CFG:    read_glob_lo16 = wire_mem_cfg & 16'hFF1F;
+            REG_TRACE_CTRL:      read_glob_lo16 = {8'd0, trace_ctrl};
+            REG_TRACE_STATUS:    read_glob_lo16 = trace_status_16;
+            REG_TRACE_TRIG_MASK: read_glob_lo16 = trace_trig_mask;
+            REG_TRACE_TRIG_VAL:  read_glob_lo16 = trace_trig_val;
+            REG_TRACE_RD_ADDR:   read_glob_lo16 = {7'd0, trace_rd_addr};
+            REG_TRACE_DATA:      read_glob_lo16 = trace_rd_data[15:0];
+            REG_C0_DBG_STATUS:   read_glob_lo16 = c0_dbg_status_16;
+            REG_C1_DBG_STATUS:   read_glob_lo16 = c1_dbg_status_16;
+            REG_CORE0_MEM_ADDR:  read_glob_lo16 = {7'd0, c0_mem_addr};
+            REG_CORE1_MEM_ADDR:  read_glob_lo16 = {7'd0, c1_mem_addr};
+            REG_STREAM_LEN:      read_glob_lo16 = stream_len & 16'h07FF;
+            REG_ASSERT_CTRL:     read_glob_lo16 = assert_ctrl & 16'h3333;
+            REG_ASSERT_STATUS:   read_glob_lo16 = assert_status;
+            REG_ASSERT_SEL_CFG:  read_glob_lo16 = assert_sel_cfg_rdata[15:0];
+            REG_ASSERT_THRESH:   read_glob_lo16 = assert_thresh_rdata[15:0];
+            REG_ASSERT_LOG:      read_glob_lo16 = assert_log[15:0];
+            REG_ASSERT_IDX:      read_glob_lo16 = {10'd0, assert_idx & 6'h3D};
+            REG_PRNG_SEED:       read_glob_lo16 = prng_val[15:0];
+            REG_C0_PLSE_BIT_CLKS: read_glob_lo16 = c0_plse_bit_clks;
+            REG_C1_PLSE_BIT_CLKS: read_glob_lo16 = c1_plse_bit_clks;
+            default:             read_glob_lo16 = 16'd0;
+        endcase
+    endfunction
+
+    function automatic logic [15:0] read_hi16(input logic [5:0] a);
+        case (a)
+            REG_TRACE_DATA:     read_hi16 = trace_rd_data[31:16];
+            REG_ASSERT_SEL_CFG: read_hi16 = assert_sel_cfg_rdata[31:16];
+            REG_ASSERT_THRESH:  read_hi16 = assert_thresh_rdata[31:16];
+            REG_ASSERT_LOG:     read_hi16 = assert_log[31:16];
+            REG_PRNG_SEED:      read_hi16 = prng_val[31:16];
+            REG_C0_CRC_POLY:    read_hi16 = c0_plse_poly[31:16];
+            REG_C0_CRC_INIT:    read_hi16 = c0_plse_init[31:16];
+            REG_C0_CRC_VAL:     read_hi16 = c0_crc_val[31:16];
+            REG_C1_CRC_POLY:    read_hi16 = c1_plse_poly[31:16];
+            REG_C1_CRC_INIT:    read_hi16 = c1_plse_init[31:16];
+            REG_C1_CRC_VAL:     read_hi16 = c1_crc_val[31:16];
+            default:            read_hi16 = 16'd0;
+        endcase
+    endfunction
+
+    function automatic logic [31:0] read_reg_mux(input logic [5:0] a);
+        logic       is_c0;
+        logic       is_c1;
+        logic [4:0]  c_off;
+        logic [15:0] lo16;
+        is_c0 = (a >= REG_C0_DIV_INT) && (a <= REG_C0_RX_FIFO);
+        is_c1 = (a >= REG_C1_DIV_INT) && (a <= REG_C1_RX_FIFO);
+        c_off = a[4:0] - (is_c1 ? REG_C1_DIV_INT[4:0] : REG_C0_DIV_INT[4:0]);
+        lo16  = (is_c0 || is_c1) ? read_core_lo16(is_c1, c_off) : read_glob_lo16(a);
+        read_reg_mux = {read_hi16(a), lo16};
     endfunction
 
     // SPI shift/state registers + 2-FF CDC synchronizers (zero-reset raw FFs for native RESET_B)
@@ -534,54 +550,62 @@ module pe_host_spi (
     logic [31:0] reg_wr_data;
 
     always_comb begin : comb_spi
-        logic [7:0] mosi_next_byte;
-        logic [7:0] tmp_miso;
+        logic [7:0]  mosi_next_byte;
+        logic [31:0] host_wr_data;
+        logic [7:0]  tmp_miso;
         next_miso_bit   = miso_bit_reg;
         next_miso_shift = miso_shift;
 
+        mosi_next_byte = {mosi_shift[6:0], mosi_s};
+        case (byte_idx)
+            2'd0: host_wr_data = {24'd0, mosi_next_byte};
+            2'd1: host_wr_data = {16'd0, mosi_next_byte, word_buf[7:0]};
+            2'd2: host_wr_data = {8'd0,  mosi_next_byte, word_buf[15:0]};
+            2'd3: host_wr_data = {mosi_next_byte, word_buf[23:0]};
+        endcase
+
         reg_wr_commit   = 1'b0;
         reg_wr_addr     = spi_addr;
-        reg_wr_data     = word_buf;
+        reg_wr_data     = host_wr_data;
 
         c0_imem_wr_en   = 1'b0;
         c0_imem_wr_addr = c0_mem_addr;
-        c0_imem_wr_data = 32'd0;
+        c0_imem_wr_data = host_wr_data;
         c1_imem_wr_en   = 1'b0;
         c1_imem_wr_addr = c1_mem_addr;
-        c1_imem_wr_data = 32'd0;
+        c1_imem_wr_data = host_wr_data;
 
         c0_fsm_wr_en    = 1'b0;
         c0_fsm_wr_addr  = c0_mem_addr[4:0];
-        c0_fsm_wr_data  = 6'd0;
+        c0_fsm_wr_data  = host_wr_data[5:0];
         c1_fsm_wr_en    = 1'b0;
         c1_fsm_wr_addr  = c1_mem_addr[4:0];
-        c1_fsm_wr_data  = 6'd0;
+        c1_fsm_wr_data  = host_wr_data[5:0];
 
         c0_tx_push      = 1'b0;
-        c0_tx_wdata     = 16'd0;
+        c0_tx_wdata     = host_wr_data[15:0];
         c0_rx_pop       = 1'b0;
         c1_tx_push      = 1'b0;
-        c1_tx_wdata     = 16'd0;
+        c1_tx_wdata     = host_wr_data[15:0];
         c1_rx_pop       = 1'b0;
         trace_rd_pop    = 1'b0;
         trace_wr_en     = 1'b0;
         trace_wr_addr   = trace_rd_addr;
-        trace_wr_data   = 32'd0;
+        trace_wr_data   = host_wr_data;
 
-        core0_sw_rst        = 1'b0;
-        core1_sw_rst        = 1'b0;
-        dbg_step_c0         = 1'b0;
-        dbg_step_c1         = 1'b0;
-        irq_host_clr_mask   = 8'h00;
+        core0_sw_rst         = 1'b0;
+        core1_sw_rst         = 1'b0;
+        dbg_step_c0          = 1'b0;
+        dbg_step_c1          = 1'b0;
+        irq_host_clr_mask    = 8'h00;
         assert_sel_cfg_wr_en = 1'b0;
         assert_thresh_wr_en  = 1'b0;
-        assert_cfg_wdata     = reg_wr_data;
+        assert_cfg_wdata     = host_wr_data;
         assert_status_wr_en  = 1'b0;
-        assert_status_wdata  = reg_wr_data[15:0];
+        assert_status_wdata  = host_wr_data[15:0];
         prng_seed_wr_en      = 1'b0;
-        prng_seed_wdata      = reg_wr_data;
+        prng_seed_wdata      = host_wr_data;
 
-        mosi_next_byte = {mosi_shift[6:0], mosi_s};
         tmp_miso       = miso_shift;
 
         if (cs_n_s) begin
@@ -614,41 +638,19 @@ module pe_host_spi (
                         if (spi_cmd == 2'b01) begin
                             if (byte_idx == reg_max_byte_idx(spi_addr)) begin
                                 reg_wr_commit = 1'b1;
-                                case (byte_idx)
-                                    2'd0: reg_wr_data = {24'd0, mosi_next_byte};
-                                    2'd1: reg_wr_data = {16'd0, mosi_next_byte, word_buf[7:0]};
-                                    2'd2: reg_wr_data = {8'd0,  mosi_next_byte, word_buf[15:0]};
-                                    2'd3: reg_wr_data = {mosi_next_byte, word_buf[23:0]};
-                                endcase
                             end
                         end else if (spi_cmd == 2'b10 && byte_idx == 2'd3) begin
                             case (spi_addr[5:4])
-                                2'b00: begin
-                                    c0_imem_wr_en   = 1'b1;
-                                    c0_imem_wr_addr = c0_mem_addr;
-                                    c0_imem_wr_data = {mosi_next_byte, word_buf[23:0]};
-                                end
-                                2'b10: begin
-                                    c1_imem_wr_en   = 1'b1;
-                                    c1_imem_wr_addr = c1_mem_addr;
-                                    c1_imem_wr_data = {mosi_next_byte, word_buf[23:0]};
-                                end
-                                2'b01: begin
-                                    if (!trace_busy) begin
-                                        trace_wr_en   = 1'b1;
-                                        trace_wr_addr = trace_rd_addr;
-                                        trace_wr_data = {mosi_next_byte, word_buf[23:0]};
-                                    end
-                                end
+                                2'b00: c0_imem_wr_en = 1'b1;
+                                2'b10: c1_imem_wr_en = 1'b1;
+                                2'b01: if (!trace_busy) trace_wr_en = 1'b1;
                                 default: ;
                             endcase
-                        end else if (spi_cmd == 2'b11) begin
-                            if (spi_addr[1:0] == 2'b00 && byte_idx == 2'd1) begin
-                                c0_tx_push  = 1'b1;
-                                c0_tx_wdata = {mosi_next_byte, word_buf[7:0]};
-                            end else if (spi_addr[1:0] == 2'b01 && byte_idx == 2'd1) begin
-                                c1_tx_push  = 1'b1;
-                                c1_tx_wdata = {mosi_next_byte, word_buf[7:0]};
+                        end else if (spi_cmd == 2'b11 && byte_idx == 2'd1) begin
+                            if (spi_addr[1:0] == 2'b00) begin
+                                c0_tx_push = 1'b1;
+                            end else if (spi_addr[1:0] == 2'b01) begin
+                                c1_tx_push = 1'b1;
                             end
                         end
                     end
@@ -676,56 +678,22 @@ module pe_host_spi (
 
         if (ena && reg_wr_commit) begin
             case (reg_wr_addr)
-                REG_C0_TX_FIFO: begin
-                    c0_tx_push  = 1'b1;
-                    c0_tx_wdata = reg_wr_data[15:0];
-                end
-                REG_C1_TX_FIFO: begin
-                    c1_tx_push  = 1'b1;
-                    c1_tx_wdata = reg_wr_data[15:0];
-                end
-                REG_C0_FSM_PORT: begin
-                    c0_fsm_wr_en   = 1'b1;
-                    c0_fsm_wr_addr = c0_mem_addr[4:0];
-                    c0_fsm_wr_data = reg_wr_data[5:0];
-                end
-                REG_C1_FSM_PORT: begin
-                    c1_fsm_wr_en   = 1'b1;
-                    c1_fsm_wr_addr = c1_mem_addr[4:0];
-                    c1_fsm_wr_data = reg_wr_data[5:0];
-                end
+                REG_C0_TX_FIFO:       c0_tx_push = 1'b1;
+                REG_C1_TX_FIFO:       c1_tx_push = 1'b1;
+                REG_C0_FSM_PORT:      c0_fsm_wr_en = 1'b1;
+                REG_C1_FSM_PORT:      c1_fsm_wr_en = 1'b1;
                 REG_SYS_CTRL: begin
-                    core0_sw_rst = reg_wr_data[2];
-                    core1_sw_rst = reg_wr_data[3];
-                    dbg_step_c0  = reg_wr_data[6];
-                    dbg_step_c1  = reg_wr_data[7];
+                    core0_sw_rst = host_wr_data[2];
+                    core1_sw_rst = host_wr_data[3];
+                    dbg_step_c0  = host_wr_data[6];
+                    dbg_step_c1  = host_wr_data[7];
                 end
-                REG_IRQ_FLAGS: begin
-                    irq_host_clr_mask = reg_wr_data[7:0];
-                end
-                REG_TRACE_DATA: begin
-                    if (!trace_busy) begin
-                        trace_wr_en   = 1'b1;
-                        trace_wr_addr = trace_rd_addr;
-                        trace_wr_data = reg_wr_data;
-                    end
-                end
-                REG_ASSERT_STATUS: begin
-                    assert_status_wr_en = 1'b1;
-                    assert_status_wdata = reg_wr_data[15:0];
-                end
-                REG_ASSERT_SEL_CFG: begin
-                    assert_sel_cfg_wr_en = 1'b1;
-                    assert_cfg_wdata     = reg_wr_data;
-                end
-                REG_ASSERT_THRESH: begin
-                    assert_thresh_wr_en = 1'b1;
-                    assert_cfg_wdata    = reg_wr_data;
-                end
-                REG_PRNG_SEED: begin
-                    prng_seed_wr_en = 1'b1;
-                    prng_seed_wdata = reg_wr_data;
-                end
+                REG_IRQ_FLAGS:        irq_host_clr_mask = host_wr_data[7:0];
+                REG_TRACE_DATA:       if (!trace_busy) trace_wr_en = 1'b1;
+                REG_ASSERT_STATUS:    assert_status_wr_en  = 1'b1;
+                REG_ASSERT_SEL_CFG:   assert_sel_cfg_wr_en = 1'b1;
+                REG_ASSERT_THRESH:    assert_thresh_wr_en  = 1'b1;
+                REG_PRNG_SEED:        prng_seed_wr_en      = 1'b1;
                 default: ;
             endcase
         end

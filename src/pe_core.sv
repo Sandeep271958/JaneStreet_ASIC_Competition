@@ -172,6 +172,7 @@ module pe_core #(
 
     // Signed-trim CDR reload: clamp((DIV_INT >> 1) + trim, 1, DIV_INT)
     wire [15:0] div_int_eff = {cfg_div_int[15:1], cfg_div_int[0] | (cfg_div_int[15:1] == 15'd0)};
+    wire [15:0] div_int_m1  = div_int_eff - 16'd1;
     wire signed [16:0] cdr_sum_signed =
         $signed({2'b00, div_int_eff[15:1]}) + $signed({{10{cdr_trim[6]}}, cdr_trim});
     wire [15:0] cdr_reload_clamped =
@@ -297,7 +298,7 @@ module pe_core #(
             end else if (div_cnt == 16'd0) begin
                 frac_accum         <= div_accum_sum[7:0];
                 last_eff_div_raw_q <= cur_eff_div ^ 16'd1;
-                div_cnt            <= cur_eff_div - 16'd1;
+                div_cnt            <= div_accum_sum[8] ? div_int_eff : div_int_m1;
             end else begin
                 div_cnt <= div_cnt - 16'd1;
             end
@@ -588,6 +589,7 @@ module pe_core #(
     logic        taken;
     logic [2:0]  fidx;
     logic        pin_wr_to_out, pin_wr_to_oe, pin_wr_use_set;
+    logic [3:0]  pin_wr_cnt;
     logic [15:0] pin_wr_raw16, pin_wr_raw_mask16;
     logic [7:0]  oe_wr_raw8, oe_wr_val_8;
     logic [23:0] pin_wr_mask_24, pin_wr_val_24;
@@ -624,10 +626,10 @@ module pe_core #(
                 add_b      = {6'd0, inst_opnd[9:0]};
                 add_is_sub = 1'b0;
             end
-            default: begin // ALU ADD / SUB
+            default: begin // ALU ADD / SUB / CMP_EQ
                 add_a      = rf_src_val;
                 add_b      = alu_b;
-                add_is_sub = (inst_opnd[11:9] == 3'b001);
+                add_is_sub = (inst_opnd[11:9] == 3'b001) || (inst_opnd[11:9] == 3'b111);
             end
         endcase
     end
@@ -708,6 +710,7 @@ module pe_core #(
         pin_wr_to_out     = 1'b0;
         pin_wr_to_oe      = 1'b0;
         pin_wr_use_set    = 1'b0;
+        pin_wr_cnt        = 4'd1;
         pin_wr_raw16      = 16'd0;
         pin_wr_raw_mask16 = 16'd0;
         oe_wr_raw8        = 8'd0;
@@ -1023,7 +1026,7 @@ module pe_core #(
                             3'b100: alu_res = rf_src_val ^ alu_b;
                             3'b101: alu_res = {rf_src_val[14:0], 1'b0}; // SHL1
                             3'b110: alu_res = {1'b0, rf_src_val[15:1]}; // SHR1
-                            3'b111: alu_res = (rf_src_val == alu_b) ? 16'h0001 : 16'h0000; // CMP_EQ
+                            3'b111: alu_res = (core_add_sub == 16'd0) ? 16'h0001 : 16'h0000; // CMP_EQ (shares core_add_sub)
                         endcase
                         case (inst_opnd[8:6]) // dst
                             3'b000: next_x = alu_res;
@@ -1088,8 +1091,9 @@ module pe_core #(
                     default: ; // 1101..1111 NOP
                 endcase
 
-                // Shared single 24-bit mask shifter + 8-bit OE shifter
-                pin_wr_raw_mask16 = pin_wr_use_set ? (width_to_mask16(set_count) & 16'h001F) : width_to_mask16(out_count);
+                // Shared single width_to_mask16 + 24-bit mask shifter + 8-bit OE shifter
+                pin_wr_cnt        = pin_wr_use_set ? ((set_count > 4'd5) ? 4'd5 : set_count) : out_count;
+                pin_wr_raw_mask16 = width_to_mask16(pin_wr_cnt);
                 pin_wr_base       = pin_wr_use_set ? set_base : out_base;
                 pin_wr_mask_24    = (pin_wr_base < 5'd24) ? ({8'd0, pin_wr_raw_mask16} << pin_wr_base) : 24'd0;
                 pin_wr_val_24     = (pin_wr_base < 5'd24) ? (({8'd0, pin_wr_raw16} << pin_wr_base) & pin_wr_mask_24) : 24'd0;
