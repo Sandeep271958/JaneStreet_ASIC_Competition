@@ -579,3 +579,14 @@
   2. **Restore Floorplan S2 & Density `43`:** Restored `u_sram_trace` to `[1217.28, 514.08] N` (`ROUTING_OBSTRUCTIONS` `1217.28 516.80 1633.92 705.42`), removed `GPL/DPL_CELL_PADDING`, restored `PL_TARGET_DENSITY_PCT: 43`, kept `CTS_APPLY_NDR: "none"`.
   3. **GRT/DRT & CI Timeout:** Set `GRT_ADJUSTMENT: 0.20`, `GRT_ALLOW_CONGESTION: false`, kept `GRT_OVERFLOW_ITERS: 100`, set `DRT_OPT_ITERS: 32`, and bumped `gds.yaml` `timeout-minutes: 300`.
 - **Next Gate:** Verify `T3.5` CI (`test`, `docs`, and feature-complete v3.5 `gds` + `precheck` + `gl_test`).
+
+
+## 2026-12-25 — `T3.5` CI Run `51673311720` Forensics (`BUG-24`): Restore `3× Bottom FS` & Tune `lgcp_1` `MIN_WIDTH=24`
+
+- **Forensics on `7148403` (`BUG-23`):** `docs` (`51673311790`, `1m12s`) and `test` (`51673311743`, `3m42s`) passed; `gds` (`51673311720`) **failed fast in `11m22s`** (`GRT-0116`, `GRT_ALLOW_CONGESTION: false`) with full logs. **`sg13cmos5l_lgcp_1` clock gating worked on the first try** and shrank the design smaller than green `T3.4a-GDS` `50148582413` (`23,313` vs `26,906` cells, `339.7k` vs `352.3k µm²`, `86,332` vs `93,669` routed pins), proving two exact bottlenecks remained:
+  1. **Floorplan S2 Pinch:** `u_sram_trace` (`N`) above `u_sram_imem1` (`FS`) squeezed `Core 1` + `pe_trace` + both SRAMs through a `239 µm`-tall horizontal bottleneck (`Max H = 10`, `3,292` `Metal3` overflows, `3.513M µm` WL) while placing `u_sram_trace` ~`1,250 µm` from I/O pins.
+  2. **`MIN_WIDTH: 8` Over-Fragmented CTS:** `112` ICGs gated `2,551 / 2,962` FFs (`86.1%`), forcing `114` separate H-trees (`960` clock nets, `860` clock buffers = `33.2k µm²`, GPL Iter 1 ovf `433.0`).
+- **Fix Applied (`BUG-24`, two lines in `src/config.json` — zero RTL/SDC/workflow edits):**
+  1. Restored proven **`3× bottom FS`** floorplan (`u_sram_trace` at `[722.72, 3.78] FS`, `ROUTING_OBSTRUCTIONS` `722.72 3.78 1139.36 192.5`, matching green `930afaf`).
+  2. Raised `SYNTH_CLOCKGATE_MIN_WIDTH: 8 -> 24` (retaining only the `30` largest ICGs covering `1,407` FFs, eliminating `82` small H-trees while staying below green's `93,669` pins).
+- **Next Gate:** Verify `T3.5` CI (`test`, `docs`, and feature-complete v3.5 `gds` + `precheck` + `gl_test`).

@@ -294,4 +294,23 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   2. **Restore Floorplan S2 & Density `43`:** Moved `u_sram_trace` back to `[1217.28, 514.08] N` (`ROUTING_OBSTRUCTIONS` `1217.28 516.80 1633.92 705.42`), removed `GPL_CELL_PADDING` / `DPL_CELL_PADDING`, restored `PL_TARGET_DENSITY_PCT: 43`, and retained `CTS_APPLY_NDR: "none"`.
   3. **Calibrated GRT + Fail-Fast + Timeout Cushion:** Raised `GRT_ADJUSTMENT: 0.10 -> 0.20`, kept `GRT_OVERFLOW_ITERS: 100`, set `GRT_ALLOW_CONGESTION: false` (so congested GRT fails fast in ~8–10m instead of burning 4–5h), raised `DRT_OPT_ITERS: 25 -> 32`, and bumped `timeout-minutes: 240 -> 300` in `.github/workflows/gds.yaml`.
 
+### 6.14 `T3.5` Attempt #6 Forensics (`51673311720`) & `BUG-24` Proven `3× Bottom FS` Floorplan + `SYNTH_CLOCKGATE_MIN_WIDTH: 24` (`7148403` → `T3.5` Attempt #7)
+
+- **CI Result on `7148403` (`BUG-23`):** `docs` ([`51673311790`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51673311790), `1m12s`) and `test` ([`51673311743`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51673311743), `3m42s`) **PASSED**. `gds` ([`51673311720`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51673311720)) **failed fast in `11m22s`** via `GRT-0116` (`GRT_ALLOW_CONGESTION: false`) with full logs instead of burning 4 hours.
+- **Key Proof — Clock Gating Worked & Shrank the Design Smaller Than Green `T3.4a-GDS`:**
+  | Metric | **Green `T3.4a-GDS` (`50148582413`)** | `BUG-21` S2 (`51555613181`) | `BUG-23` S2+CG (`51673311720`) |
+  | :--- | :---: | :---: | :---: |
+  | **Floorplan** | `3× bottom FS` | S2 (`trace` @ `[1217.28, 514.08] N`) | S2 (`trace` @ `[1217.28, 514.08] N`) |
+  | **Yosys Cells / Area** | `26,906` / `352,259 µm²` | `26,949` / `370,165 µm²` | **`23,313` / `339,669 µm²`** |
+  | **Routed Pins Entering GPL** | `93,669` | `99,675` | **`86,332` (`-7,337` vs green)** |
+  | **ICGs / Clock Nets / Clock Bufs** | `0` / `410` / `412` | `0` / `466` / `477` | **`112` / `960` / `860` (`33.2k µm²`)** |
+  | **GPL Iter 1 Overflow / Final HPWL** | `242.1` / `1,722,199 µm` | `282.1` / `1,930,452 µm` | `433.0` / `1,865,630 µm` |
+  | **Initial `GRT` `Metal3` ovf (`Max H`)** | **`0` (`0`)** | `2,633` (`5`) | `3,292` (`10`), `3,513,340 µm` WL |
+- **Two Exact Root Causes Exposed:**
+  1. **Floorplan S2 Pinch:** At `x = 1217..1634`, `u_sram_trace` (`N`) and `u_sram_imem1` (`FS`) block `382 µm` vertically plus two facing `40 µm` `BufferSramBoundary` walls, squeezing `Core 1`, `pe_trace`, and both SRAMs through a `239 µm`-tall horizontal bottleneck (`Max H = 10`) while putting `u_sram_trace` ~`1,250 µm` from `pe_host_spi`/`pe_crossbar`/I/O pins. The proven **`3× bottom FS`** floorplan (the only layout ever to pass GDS on `T2.0`, `T2.6`, and `50148582413`) leaves an unbroken `1,718.40 × 511.74 µm` upper `Metal3` highway and had never been tested since compacting below `93,669` pins.
+  2. **`SYNTH_CLOCKGATE_MIN_WIDTH: 8` Over-Fragmented CTS:** `112` `sg13cmos5l_lgcp_1` ICGs gated `2,551 / 2,962` FFs (`86.1%`), forcing OpenROAD CTS to build `114` separate H-trees (`960` clock nets, `860` clock buffers) and exposing `112` un-ignored `GCLK` nets in GPL.
+- **Targeted Two-Line Fix (`BUG-24`, Zero RTL/SDC/Workflow Edits):**
+  1. **Restore `3× bottom FS`:** `u_sram_trace` at `[722.72, 3.78] FS` with `ROUTING_OBSTRUCTIONS` `722.72 3.78 1139.36 192.5` (exact match to green `930afaf`).
+  2. **Tune Clock-Gate Granularity:** Raised `SYNTH_CLOCKGATE_MIN_WIDTH: 8 -> 24`, keeping only the **`30` largest ICGs (`24..271` bits, gating `1,407` FFs)** — eliminating `82` small H-trees (~`310` clock buffers & ~`350` clock nets) while keeping `~92,300` pins (below green `93,669`) and `~353k µm²` (matching green `352k µm²`).
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
