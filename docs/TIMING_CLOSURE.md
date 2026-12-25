@@ -313,4 +313,24 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   1. **Restore `3× bottom FS`:** `u_sram_trace` at `[722.72, 3.78] FS` with `ROUTING_OBSTRUCTIONS` `722.72 3.78 1139.36 192.5` (exact match to green `930afaf`).
   2. **Tune Clock-Gate Granularity:** Raised `SYNTH_CLOCKGATE_MIN_WIDTH: 8 -> 24`, keeping only the **`30` largest ICGs (`24..271` bits, gating `1,407` FFs)** — eliminating `82` small H-trees (~`310` clock buffers & ~`350` clock nets) while keeping `~92,300` pins (below green `93,669`) and `~353k µm²` (matching green `352k µm²`).
 
+### 6.15 `T3.5` Attempt #7 Forensics (`51725994961`) & `BUG-25` Clock-Gate Removal + `AREA 3` + Routability-First GPL on S2 + `host_wr_data` Split (`255ef04` → `T3.5` Attempt #8)
+
+- **CI Result on `255ef04` (`BUG-24`):** `docs` (`39s`) and `test` (`3m10s`) **PASSED**. `gds` ([`51725994961`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51725994961)) **failed fast in `10m29s`** via `GRT-0116` (`5,622` `Metal3` overflows, `Max H = 7`, `3,683,642 µm` WL) and uploaded full `GDS_logs` (`79.8 MB`) including the placement `.def` and Yosys netlist JSON.
+- **Complete 6-Run Comparison & `.def`/Yosys X-Ray:**
+  | Run | Pins | GPL Bufs | Iter1 Ovf | Fin Cong | Fin HPWL | Clk Nets | `M3` Ovf | `GRT` WL |
+  | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+  | `50148582413` (**GREEN**, `rc1`, `3xFS`) | `93,669` | `3,291` | `242.1` | `1.2593` | `1.722M` | `410` | **`0`** | `2.819M` |
+  | `51510108723` (`BUG-20`, `3.1`, `3xFS`) | `105,005` | `4,205` | `736.8` | `1.5521` | `2.123M` | `468` | `16,465` | `4.336M` |
+  | **`51555613181` (`BUG-21`, `3.1`, S2)** | `99,675` | `4,014` | **`282.1`** | **`1.4291`** | `1.930M` | `466` | **`2,633`** | `3.527M` |
+  | `51673311720` (`BUG-23`, S2+CG8) | `86,332` | `3,282` | `433.0` | `1.4634` | `1.866M` | `960` | `3,292` | `3.513M` |
+  | `51725994961` (`BUG-24`, `3xFS`+CG24) | `92,835` | `3,710` | `435.6` | `1.5125` | `1.864M` | `640` | `5,622` | `3.684M` |
+  1. **Clock Gating Hurt OpenROAD Routability:** Even with `MIN_WIDTH: 24` (`30` ICGs), GPL Iter 1 overflow jumped `+54%` (`282.1 -> 435.6`) and clock nets jumped `466 -> 640` (`960` at `MIN_WIDTH: 8`) because GPL does not ignore `GCLK` nets (24–271 sinks) and CTS builds `32–114` separate H-trees.
+  2. **Floorplan S2 Beats `3× bottom FS` by ~`2×` on `T3.5`:** `51555613181` (S2, no CG) achieved `2,633` `Metal3` overflows (`Max H = 5`) vs `5,622` (`3xFS`+CG24) and `16,465` (`3xFS`).
+  3. **`.def` X-Ray #1 Horizontal Wire Hog (`52,792 µm` DX, `157` nets, `maxDX = 1,334 µm`):** `pe_host_spi.sv` muxed all 8/16/32b host SPI writes through one 4:1 `byte_idx` combinational bus (`host_wr_data` / `assert_cfg_wdata`) fanning out across the entire chip.
+- **Four-Part Fix (`BUG-25`, Pending `T3.5` CI Verification):**
+  1. **Split `host_wr_data` (`src/pe_host_spi.sv`):** Replaced the 4:1 `case (byte_idx)` comb mux with direct fixed slices (`wr_data_8 = mosi_next_byte`, `wr_data_16 = {mosi_next_byte, word_buf[7:0]}`, `wr_data_32 = {mosi_next_byte, word_buf[23:0]}`), bit-exact with zero functional change.
+  2. **Remove Clock Gating & Restore Floorplan S2 (`src/config.json`):** Removed `SYNTH_CLOCKGATE_*`; restored `u_sram_trace` at `[1217.28, 514.08] N` (`ROUTING_OBSTRUCTIONS` `1217.28 516.80 1633.92 705.42`).
+  3. **ORFS Area Synthesis (`SYNTH_STRATEGY: "AREA 3"`):** Replaces `AREA 2`'s delay-driven `&nf` tail with `strash; dch; map -B 0.9; topo; stime -c; buffer -c -N 8; upsize -c; dnsize -c`.
+  4. **Routability-First GPL + Clean GRT:** Set `PL_TIMING_DRIVEN: false` (`STAMidPNR-2` already had `+5.31 ns` setup slack in `nom_typ` at `14.8 ns`), `PL_TARGET_DENSITY_PCT: 40`, `PL_ROUTABILITY_OVERFLOW_THRESHOLD: 0.35`, `PL_WIRE_LENGTH_COEF: 0.125`, kept `CTS_APPLY_NDR: "none"` + `GRT_OVERFLOW_ITERS: 100` + `GRT_ALLOW_CONGESTION: false`, and set `GRT_ADJUSTMENT: 0.18`.
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).

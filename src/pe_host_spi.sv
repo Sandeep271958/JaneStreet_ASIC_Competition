@@ -547,51 +547,54 @@ module pe_host_spi (
     logic [7:0]  next_miso_shift;
     logic        reg_wr_commit;
     logic [5:0]  reg_wr_addr;
-    logic [31:0] reg_wr_data;
+    logic [7:0]  reg_wr_data_8;
+    logic [15:0] reg_wr_data_16;
+    logic [31:0] reg_wr_data_32;
 
     always_comb begin : comb_spi
         logic [7:0]  mosi_next_byte;
-        logic [31:0] host_wr_data;
+        logic [7:0]  wr_data_8;
+        logic [15:0] wr_data_16;
+        logic [31:0] wr_data_32;
         logic [7:0]  tmp_miso;
         next_miso_bit   = miso_bit_reg;
         next_miso_shift = miso_shift;
 
         mosi_next_byte = {mosi_shift[6:0], mosi_s};
-        case (byte_idx)
-            2'd0: host_wr_data = {24'd0, mosi_next_byte};
-            2'd1: host_wr_data = {16'd0, mosi_next_byte, word_buf[7:0]};
-            2'd2: host_wr_data = {8'd0,  mosi_next_byte, word_buf[15:0]};
-            2'd3: host_wr_data = {mosi_next_byte, word_buf[23:0]};
-        endcase
+        wr_data_8      = mosi_next_byte;
+        wr_data_16     = {mosi_next_byte, word_buf[7:0]};
+        wr_data_32     = {mosi_next_byte, word_buf[23:0]};
 
         reg_wr_commit   = 1'b0;
         reg_wr_addr     = spi_addr;
-        reg_wr_data     = host_wr_data;
+        reg_wr_data_8   = wr_data_8;
+        reg_wr_data_16  = wr_data_16;
+        reg_wr_data_32  = wr_data_32;
 
         c0_imem_wr_en   = 1'b0;
         c0_imem_wr_addr = c0_mem_addr;
-        c0_imem_wr_data = host_wr_data;
+        c0_imem_wr_data = wr_data_32;
         c1_imem_wr_en   = 1'b0;
         c1_imem_wr_addr = c1_mem_addr;
-        c1_imem_wr_data = host_wr_data;
+        c1_imem_wr_data = wr_data_32;
 
         c0_fsm_wr_en    = 1'b0;
         c0_fsm_wr_addr  = c0_mem_addr[4:0];
-        c0_fsm_wr_data  = host_wr_data[5:0];
+        c0_fsm_wr_data  = wr_data_16[5:0];
         c1_fsm_wr_en    = 1'b0;
         c1_fsm_wr_addr  = c1_mem_addr[4:0];
-        c1_fsm_wr_data  = host_wr_data[5:0];
+        c1_fsm_wr_data  = wr_data_16[5:0];
 
         c0_tx_push      = 1'b0;
-        c0_tx_wdata     = host_wr_data[15:0];
+        c0_tx_wdata     = wr_data_16;
         c0_rx_pop       = 1'b0;
         c1_tx_push      = 1'b0;
-        c1_tx_wdata     = host_wr_data[15:0];
+        c1_tx_wdata     = wr_data_16;
         c1_rx_pop       = 1'b0;
         trace_rd_pop    = 1'b0;
         trace_wr_en     = 1'b0;
         trace_wr_addr   = trace_rd_addr;
-        trace_wr_data   = host_wr_data;
+        trace_wr_data   = wr_data_32;
 
         core0_sw_rst         = 1'b0;
         core1_sw_rst         = 1'b0;
@@ -600,11 +603,11 @@ module pe_host_spi (
         irq_host_clr_mask    = 8'h00;
         assert_sel_cfg_wr_en = 1'b0;
         assert_thresh_wr_en  = 1'b0;
-        assert_cfg_wdata     = host_wr_data;
+        assert_cfg_wdata     = wr_data_32;
         assert_status_wr_en  = 1'b0;
-        assert_status_wdata  = host_wr_data[15:0];
+        assert_status_wdata  = wr_data_16;
         prng_seed_wr_en      = 1'b0;
-        prng_seed_wdata      = host_wr_data;
+        prng_seed_wdata      = wr_data_32;
 
         tmp_miso       = miso_shift;
 
@@ -683,12 +686,12 @@ module pe_host_spi (
                 REG_C0_FSM_PORT:      c0_fsm_wr_en = 1'b1;
                 REG_C1_FSM_PORT:      c1_fsm_wr_en = 1'b1;
                 REG_SYS_CTRL: begin
-                    core0_sw_rst = host_wr_data[2];
-                    core1_sw_rst = host_wr_data[3];
-                    dbg_step_c0  = host_wr_data[6];
-                    dbg_step_c1  = host_wr_data[7];
+                    core0_sw_rst = wr_data_8[2];
+                    core1_sw_rst = wr_data_8[3];
+                    dbg_step_c0  = wr_data_8[6];
+                    dbg_step_c1  = wr_data_8[7];
                 end
-                REG_IRQ_FLAGS:        irq_host_clr_mask = host_wr_data[7:0];
+                REG_IRQ_FLAGS:        irq_host_clr_mask = wr_data_8;
                 REG_TRACE_DATA:       if (!trace_busy) trace_wr_en = 1'b1;
                 REG_ASSERT_STATUS:    assert_status_wr_en  = 1'b1;
                 REG_ASSERT_SEL_CFG:   assert_sel_cfg_wr_en = 1'b1;
@@ -707,7 +710,7 @@ module pe_host_spi (
     wire [8:0]  trace_rd_addr_p1 = trace_rd_addr + 9'd1;
     wire [8:0]  c0_mem_addr_p1   = c0_mem_addr   + 9'd1;
     wire [8:0]  c1_mem_addr_p1   = c1_mem_addr   + 9'd1;
-    wire [15:0] wr_data_nz16     = {reg_wr_data[15:1], reg_wr_data[0] | (reg_wr_data[15:1] == 15'd0)};
+    wire [15:0] wr_data_nz16     = {reg_wr_data_16[15:1], reg_wr_data_16[0] | (reg_wr_data_16[15:1] == 15'd0)};
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -927,26 +930,26 @@ module pe_host_spi (
             if (reg_wr_commit) begin
                 case (reg_wr_addr)
                     REG_SYS_CTRL: begin
-                        core0_en <= reg_wr_data[0];
-                        core1_en <= reg_wr_data[1];
-                        chain_01 <= reg_wr_data[4];
-                        chain_10 <= reg_wr_data[5];
+                        core0_en <= reg_wr_data_8[0];
+                        core1_en <= reg_wr_data_8[1];
+                        chain_01 <= reg_wr_data_8[4];
+                        chain_10 <= reg_wr_data_8[5];
                     end
-                    REG_XBAR_CTRL:       xbar_ctrl    <= reg_wr_data[7:0];
-                    REG_XBAR_OD_MASK:    xbar_od_mask <= reg_wr_data[7:0];
+                    REG_XBAR_CTRL:       xbar_ctrl    <= reg_wr_data_8;
+                    REG_XBAR_OD_MASK:    xbar_od_mask <= reg_wr_data_8;
                     REG_WIRE_MEM_CFG: begin
-                        wire_mem_cfg      <= reg_wr_data[15:0] & 16'hFF1F;
-                        hw_clear_go_pulse <= reg_wr_data[5];
+                        wire_mem_cfg      <= reg_wr_data_16 & 16'hFF1F;
+                        hw_clear_go_pulse <= reg_wr_data_16[5];
                     end
                     REG_TRACE_CTRL: begin
-                        trace_ctrl          <= reg_wr_data[7:0] & 8'h3B;
+                        trace_ctrl          <= reg_wr_data_8 & 8'h3B;
                         trace_ctrl_wr_pulse <= 1'b1;
-                        trace_clr_pulse     <= reg_wr_data[2];
+                        trace_clr_pulse     <= reg_wr_data_8[2];
                     end
-                    REG_TRACE_TRIG_MASK: trace_trig_mask_raw_q <= reg_wr_data[15:0] ^ DEF_TRIG_MASK;
-                    REG_TRACE_TRIG_VAL:  trace_trig_val        <= reg_wr_data[15:0];
+                    REG_TRACE_TRIG_MASK: trace_trig_mask_raw_q <= reg_wr_data_16 ^ DEF_TRIG_MASK;
+                    REG_TRACE_TRIG_VAL:  trace_trig_val        <= reg_wr_data_16;
                     REG_TRACE_RD_ADDR: begin
-                        trace_rd_addr          <= reg_wr_data[8:0];
+                        trace_rd_addr          <= reg_wr_data_16[8:0];
                         trace_rd_addr_wr_pulse <= 1'b1;
                     end
                     REG_TRACE_DATA: begin
@@ -954,69 +957,69 @@ module pe_host_spi (
                             trace_rd_addr <= trace_rd_addr_p1;
                         end
                     end
-                    REG_STREAM_LEN:      stream_len       <= reg_wr_data[15:0] & 16'h07FF;
-                    REG_ASSERT_CTRL:     assert_ctrl      <= reg_wr_data[15:0] & 16'h3333;
-                    REG_ASSERT_IDX:      assert_idx_raw_q <= (reg_wr_data[5:0] & 6'h3D) ^ DEF_ASSERT_IDX;
-                    REG_CORE0_MEM_ADDR:  c0_mem_addr      <= reg_wr_data[8:0];
-                    REG_CORE1_MEM_ADDR:  c1_mem_addr      <= reg_wr_data[8:0];
+                    REG_STREAM_LEN:      stream_len       <= reg_wr_data_16 & 16'h07FF;
+                    REG_ASSERT_CTRL:     assert_ctrl      <= reg_wr_data_16 & 16'h3333;
+                    REG_ASSERT_IDX:      assert_idx_raw_q <= (reg_wr_data_8[5:0] & 6'h3D) ^ DEF_ASSERT_IDX;
+                    REG_CORE0_MEM_ADDR:  c0_mem_addr      <= reg_wr_data_16[8:0];
+                    REG_CORE1_MEM_ADDR:  c1_mem_addr      <= reg_wr_data_16[8:0];
 
                     REG_C0_DIV_INT:      c0_div_int_raw_q    <= wr_data_nz16 ^ DEF_DIV_INT;
-                    REG_C0_DIV_FRAC:     c0_div_frac         <= reg_wr_data[7:0];
-                    REG_C0_WRAP_TARGET:  c0_wrap_target      <= reg_wr_data[15:0];
-                    REG_C0_WRAP_END:     c0_wrap_end_raw_q   <= reg_wr_data[15:0] ^ DEF_WRAP_END;
-                    REG_C0_SHIFT_CTRL:   c0_shift_ctrl_raw_q <= reg_wr_data[15:0] ^ DEF_SHIFT_CTRL;
-                    REG_C0_PIN_BASE:     c0_pin_base_raw_q   <= reg_wr_data[15:0] ^ DEF_C0_PBASE;
-                    REG_C0_PIN_SIDE:     c0_pin_side_raw_q   <= reg_wr_data[15:0] ^ DEF_PIN_SIDE;
-                    REG_C0_PIN_WIDTH:    c0_pin_width_raw_q  <= reg_wr_data[7:0]  ^ DEF_PIN_WIDTH;
+                    REG_C0_DIV_FRAC:     c0_div_frac         <= reg_wr_data_8;
+                    REG_C0_WRAP_TARGET:  c0_wrap_target      <= reg_wr_data_16;
+                    REG_C0_WRAP_END:     c0_wrap_end_raw_q   <= reg_wr_data_16 ^ DEF_WRAP_END;
+                    REG_C0_SHIFT_CTRL:   c0_shift_ctrl_raw_q <= reg_wr_data_16 ^ DEF_SHIFT_CTRL;
+                    REG_C0_PIN_BASE:     c0_pin_base_raw_q   <= reg_wr_data_16 ^ DEF_C0_PBASE;
+                    REG_C0_PIN_SIDE:     c0_pin_side_raw_q   <= reg_wr_data_16 ^ DEF_PIN_SIDE;
+                    REG_C0_PIN_WIDTH:    c0_pin_width_raw_q  <= reg_wr_data_8  ^ DEF_PIN_WIDTH;
                     REG_C0_PLSE_CFG: begin
-                        c0_plse_cfg          <= reg_wr_data[15:0];
+                        c0_plse_cfg          <= reg_wr_data_16;
                         c0_plse_cfg_wr_pulse <= 1'b1;
                     end
-                    REG_C0_CRC_POLY:     c0_plse_poly_raw_q  <= reg_wr_data ^ DEF_PLSE_POLY;
+                    REG_C0_CRC_POLY:     c0_plse_poly_raw_q  <= reg_wr_data_32 ^ DEF_PLSE_POLY;
                     REG_C0_CRC_INIT: begin
-                        c0_plse_init_raw_q      <= reg_wr_data ^ DEF_PLSE_INIT;
+                        c0_plse_init_raw_q      <= reg_wr_data_32 ^ DEF_PLSE_INIT;
                         c0_plse_crc_reset_pulse <= 1'b1;
                     end
                     REG_C0_CRC_CTRL: begin
-                        c0_plse_ctrl_raw_q      <= (reg_wr_data[7:0] & 8'hBF) ^ DEF_PLSE_CTRL;
+                        c0_plse_ctrl_raw_q      <= (reg_wr_data_8 & 8'hBF) ^ DEF_PLSE_CTRL;
                         c0_plse_ctrl_wr_pulse   <= 1'b1;
-                        c0_plse_crc_reset_pulse <= reg_wr_data[6];
+                        c0_plse_crc_reset_pulse <= reg_wr_data_8[6];
                     end
-                    REG_C0_PLSE_FILT:    c0_plse_filt      <= reg_wr_data[7:0];
-                    REG_C0_PAT_MATCH:    c0_plse_pat_match <= reg_wr_data[15:0];
+                    REG_C0_PLSE_FILT:    c0_plse_filt      <= reg_wr_data_8;
+                    REG_C0_PAT_MATCH:    c0_plse_pat_match <= reg_wr_data_16;
                     REG_C0_FSM_PORT:     c0_mem_addr       <= c0_mem_addr_p1;
                     REG_C0_FAULT_CFG: begin
-                        c0_fault_cfg          <= reg_wr_data[15:0] & 16'hFFE0;
+                        c0_fault_cfg          <= reg_wr_data_16 & 16'hFFE0;
                         c0_fault_cfg_wr_pulse <= 1'b1;
                     end
 
                     REG_C1_DIV_INT:      c1_div_int_raw_q    <= wr_data_nz16 ^ DEF_DIV_INT;
-                    REG_C1_DIV_FRAC:     c1_div_frac         <= reg_wr_data[7:0];
-                    REG_C1_WRAP_TARGET:  c1_wrap_target      <= reg_wr_data[15:0];
-                    REG_C1_WRAP_END:     c1_wrap_end_raw_q   <= reg_wr_data[15:0] ^ DEF_WRAP_END;
-                    REG_C1_SHIFT_CTRL:   c1_shift_ctrl_raw_q <= reg_wr_data[15:0] ^ DEF_SHIFT_CTRL;
-                    REG_C1_PIN_BASE:     c1_pin_base_raw_q   <= reg_wr_data[15:0] ^ DEF_C1_PBASE;
-                    REG_C1_PIN_SIDE:     c1_pin_side_raw_q   <= reg_wr_data[15:0] ^ DEF_PIN_SIDE;
-                    REG_C1_PIN_WIDTH:    c1_pin_width_raw_q  <= reg_wr_data[7:0]  ^ DEF_PIN_WIDTH;
+                    REG_C1_DIV_FRAC:     c1_div_frac         <= reg_wr_data_8;
+                    REG_C1_WRAP_TARGET:  c1_wrap_target      <= reg_wr_data_16;
+                    REG_C1_WRAP_END:     c1_wrap_end_raw_q   <= reg_wr_data_16 ^ DEF_WRAP_END;
+                    REG_C1_SHIFT_CTRL:   c1_shift_ctrl_raw_q <= reg_wr_data_16 ^ DEF_SHIFT_CTRL;
+                    REG_C1_PIN_BASE:     c1_pin_base_raw_q   <= reg_wr_data_16 ^ DEF_C1_PBASE;
+                    REG_C1_PIN_SIDE:     c1_pin_side_raw_q   <= reg_wr_data_16 ^ DEF_PIN_SIDE;
+                    REG_C1_PIN_WIDTH:    c1_pin_width_raw_q  <= reg_wr_data_8  ^ DEF_PIN_WIDTH;
                     REG_C1_PLSE_CFG: begin
-                        c1_plse_cfg          <= reg_wr_data[15:0];
+                        c1_plse_cfg          <= reg_wr_data_16;
                         c1_plse_cfg_wr_pulse <= 1'b1;
                     end
-                    REG_C1_CRC_POLY:     c1_plse_poly_raw_q  <= reg_wr_data ^ DEF_PLSE_POLY;
+                    REG_C1_CRC_POLY:     c1_plse_poly_raw_q  <= reg_wr_data_32 ^ DEF_PLSE_POLY;
                     REG_C1_CRC_INIT: begin
-                        c1_plse_init_raw_q      <= reg_wr_data ^ DEF_PLSE_INIT;
+                        c1_plse_init_raw_q      <= reg_wr_data_32 ^ DEF_PLSE_INIT;
                         c1_plse_crc_reset_pulse <= 1'b1;
                     end
                     REG_C1_CRC_CTRL: begin
-                        c1_plse_ctrl_raw_q      <= (reg_wr_data[7:0] & 8'hBF) ^ DEF_PLSE_CTRL;
+                        c1_plse_ctrl_raw_q      <= (reg_wr_data_8 & 8'hBF) ^ DEF_PLSE_CTRL;
                         c1_plse_ctrl_wr_pulse   <= 1'b1;
-                        c1_plse_crc_reset_pulse <= reg_wr_data[6];
+                        c1_plse_crc_reset_pulse <= reg_wr_data_8[6];
                     end
-                    REG_C1_PLSE_FILT:    c1_plse_filt           <= reg_wr_data[7:0];
-                    REG_C1_PAT_MATCH:    c1_plse_pat_match      <= reg_wr_data[15:0];
+                    REG_C1_PLSE_FILT:    c1_plse_filt           <= reg_wr_data_8;
+                    REG_C1_PAT_MATCH:    c1_plse_pat_match      <= reg_wr_data_16;
                     REG_C1_FSM_PORT:     c1_mem_addr            <= c1_mem_addr_p1;
                     REG_C1_FAULT_CFG: begin
-                        c1_fault_cfg          <= reg_wr_data[15:0] & 16'hFFE0;
+                        c1_fault_cfg          <= reg_wr_data_16 & 16'hFFE0;
                         c1_fault_cfg_wr_pulse <= 1'b1;
                     end
                     REG_C0_PLSE_BIT_CLKS: c0_plse_bit_clks_raw_q <= wr_data_nz16 ^ DEF_BIT_CLKS;

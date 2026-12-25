@@ -590,3 +590,14 @@
   1. Restored proven **`3× bottom FS`** floorplan (`u_sram_trace` at `[722.72, 3.78] FS`, `ROUTING_OBSTRUCTIONS` `722.72 3.78 1139.36 192.5`, matching green `930afaf`).
   2. Raised `SYNTH_CLOCKGATE_MIN_WIDTH: 8 -> 24` (retaining only the `30` largest ICGs covering `1,407` FFs, eliminating `82` small H-trees while staying below green's `93,669` pins).
 - **Next Gate:** Verify `T3.5` CI (`test`, `docs`, and feature-complete v3.5 `gds` + `precheck` + `gl_test`).
+
+
+## 2026-12-25 — `T3.5` Run `51725994961` `.def`/Yosys X-Ray (`BUG-25`): Remove Clockgate, `AREA 3`, Routability-First GPL on S2 & Split `host_wr_data`
+
+- **Forensics on `255ef04` (`BUG-24`):** `docs` (`39s`) and `test` (`3m10s`) passed; `gds` (`51725994961`) failed fast in `10m29s` (`GRT-0116`, `5,622` `Metal3` overflows, `Max H = 7`, `3.684M µm` WL). Full 6-run comparison + `GDS_logs` `.def`/Yosys JSON X-ray established:
+  1. `sg13cmos5l_lgcp_1` clock gating inflated GPL Iter 1 overflow `+54%` (`282.1 -> 435.6`) and clock nets `466 -> 640` (`960` @ `MIN_WIDTH=8`).
+  2. Floorplan S2 (`51555613181`, `2,633` ovf) beat `3× bottom FS` (`5,622`–`16,465` ovf) by ~`2×` on `T3.5`.
+  3. `pe_host_spi.sv` 4:1 `host_wr_data` mux was the #1 named horizontal wire hog (`52,792 µm` DX, `157` nets, `maxDX = 1,334 µm`).
+  4. `STAMidPNR-2` already had `+5.31 ns` setup slack in `nom_typ` at `14.8 ns`, so `PL_TIMING_DRIVEN: true` was unnecessarily clumping cells in the center.
+- **Fix Applied (`BUG-25`):** Split `host_wr_data` into direct fixed slices (`wr_data_8/16/32`) in `src/pe_host_spi.sv`; removed `SYNTH_CLOCKGATE_*`, restored Floorplan S2, switched `SYNTH_STRATEGY: "AREA 3"`, set `PL_TIMING_DRIVEN: false`, `PL_TARGET_DENSITY_PCT: 40`, `PL_ROUTABILITY_OVERFLOW_THRESHOLD: 0.35`, `PL_WIRE_LENGTH_COEF: 0.125`, `GRT_ADJUSTMENT: 0.18` (retaining `CTS_APPLY_NDR: "none"`, `GRT_OVERFLOW_ITERS: 100`, `GRT_ALLOW_CONGESTION: false`, `DRT_OPT_ITERS: 32`).
+- **Next Gate:** Verify locally (Verilator `-Wall`/`-DFORMAL`, `test_golden.py`, `test_t23_top_v31.py`, `verilator_harness.py`, `test_t25_clean_room.py`), push, and monitor `gds` past `OpenROAD.GlobalRouting` (~12m).
