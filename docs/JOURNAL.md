@@ -610,3 +610,12 @@
   2. Shifted east SRAM column `+1` `PDN_VPITCH` (`+44.96 µm`) to **Floorplan S2-wide** (`u_sram_imem1` `[1262.24, 3.78] FS`, `u_sram_trace` `[1262.24, 514.08] N`, `ROUTING_OBSTRUCTIONS` `1262.24..1678.88`), preserving exact `(x - 6.15) % 44.96 = 42.1700` PDN phase while widening the center corridor to `617.44 µm` and halving the east-edge trap pocket (`90.24 -> 45.28 µm`).
   3. Set clean routability-first PnR: `PL_TARGET_DENSITY_PCT: 43`, `PL_TIMING_DRIVEN: false`, `PL_ROUTABILITY_DRIVEN: true`, `PL_WIRE_LENGTH_COEF: 0.25` (removed `PL_ROUTABILITY_OVERFLOW_THRESHOLD`), `CTS_APPLY_NDR: "none"`, `GRT_ADJUSTMENT: 0.16`, `GRT_OVERFLOW_ITERS: 100`, `GRT_ALLOW_CONGESTION: false`, `DRT_OPT_ITERS: 32`.
 - **Next Gate:** Validate `src/config.json`, push to `origin s3/uplse-v31`, and check `gds` CI at `t = 12m` via `schedule`.
+
+## 2026-12-25 — `T3.5` Run `51735370830` Breakthrough (`0` Ovf / `0` DRC) & `BUG-27` Post-RCX Timing/Cap Guardbands
+
+- **Breakthrough on `119d0e2` (`BUG-26`):** `docs` (`51735370925`, `38s`) and `test` (`51735370800`, `5m16s`) passed; `gds` (`51735370830`) completed in **`1h22m`** with **`Iter1Ovf = 64.8`**, **`FinCong = 1.1862`**, **`0/0/0` GRT overflows** (`Metal3 70.50%`, `2,993,688 µm` WL), **`0` DRT DRC**, **`0` KLayout DRC**, **`0` Netgen LVS**, **`0` Illegal Overlap**, **`0` Antenna** (`310` diodes), **`0` Max Slew**, **`100%` PDN connected** (`0.953 mV` VPWR / `0.357 mV` VGND IR drop), and **`32,301` stdcells** (`2,129` fewer than green `50148582413`).
+- **Sole Remaining Failure:** Post-RCX `OpenROAD.STAPostPNR` reported `nom_slow` setup, `nom_slow`/`nom_typ` hold (`nom_fast` = 0), and 3-corner `max_cap` violations due to thin pre-RCX guardbands (`14.8 ns` PnR clock, `0.09` hold margin, `1500 µm` max wire, `30%` cap margin).
+- **Fix Applied (`BUG-27`, preserving ALL `BUG-26` routability settings):**
+  - `src/constraint_pnr.sdc`: `14.8 -> 13.0 ns` (`max I/O delay 2.96 -> 2.60`; signoff `16.667 ns` untouched).
+  - `src/config.json`: `HOLD_SLACK_MARGIN: 0.09 -> 0.17`, `SETUP_SLACK_MARGIN: 0.15 -> 0.22`, `MAX_WIRE_LENGTH: 1500 -> 600`, `MAX_SLEW_PCT: 25/30 -> 40/45`, `MAX_CAP_PCT: 30/30 -> 45/50`.
+- **Next Gate:** Validate config/SDC, push to `origin s3/uplse-v31`, confirm `0` GRT overflows at `t = 15m`, and monitor to full green sign-off (~`1h35m`).

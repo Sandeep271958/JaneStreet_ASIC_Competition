@@ -342,4 +342,18 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   2. **Floorplan S2-Wide (`src/config.json`):** Shift east SRAM column `+1` `PDN_VPITCH` (`+44.96 µm`): `u_sram_imem1` `[1262.24, 3.78] FS` and `u_sram_trace` `[1262.24, 514.08] N` (`ROUTING_OBSTRUCTIONS` updated to `1262.24..1678.88`). Preserves exact `(x - 6.15) % 44.96 = 42.1700` PDN stripe phase and widens the central corridor `+44.96 µm` (`572.48 -> 617.44 µm`) while halving the right-edge trap pocket (`90.24 -> 45.28 µm`).
   3. **Clean Routability-First PnR:** `PL_TARGET_DENSITY_PCT: 43`, `PL_TIMING_DRIVEN: false`, `PL_ROUTABILITY_DRIVEN: true`, `PL_WIRE_LENGTH_COEF: 0.25` (removed custom `PL_ROUTABILITY_OVERFLOW_THRESHOLD`), `CTS_APPLY_NDR: "none"`, `GRT_ADJUSTMENT: 0.16`, `GRT_OVERFLOW_ITERS: 100`, `GRT_ALLOW_CONGESTION: false`, `DRT_OPT_ITERS: 32`.
 
+### 6.17 `T3.5` Attempt #9 Breakthrough (`51735370830`, `0` Ovf / `0` DRC) & `BUG-27` Post-RCX Timing/Cap Guardbands (`119d0e2` → `T3.5` Attempt #10)
+
+- **CI Result on `119d0e2` (`BUG-26`):** `docs` (`51735370925`, `38s`) and `test` (`51735370800`, `5m16s`) **PASSED**. `gds` ([`51735370830`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51735370830)) cleared **every physical & routing gate** in **`1h22m`** total wall time before failing strictly on post-RCX `OpenROAD.STAPostPNR` checkers:
+  - **GPL:** `Iter1Ovf = 64.8` (`4.35×` lower than `BUG-21`'s `282.1`, `3.7×` lower than green `50148582413`'s `242.1`), `FinCong = 1.1862` (better than green `1.2593`), `98,672` pins, `372,761 µm²` movable area.
+  - **GRT:** **`0 / 0 / 0` overflows across all 5 passes** (`Metal2 57.03%`, `Metal3 70.50%`, `Metal4 11.19%`, Total `48.81%`, `2,993,688 µm` WL).
+  - **DRT & Physical Sign-Off:** **`0` DRT DRC** (`65m`), **`0` KLayout DRC**, **`0` Netgen LVS**, **`0` Illegal Overlap**, **`0` Antenna** (`310` diodes), **`0` Max Slew**, **`100%` PDN connected (`0.953 mV` VPWR / `0.357 mV` VGND IR drop)**, **`32,301` stdcells** (`2,129` fewer than green `50148582413`'s `34,430`).
+- **Remaining Post-RCX STA Failures Only:**
+  1. `Setup` violation in `nom_slow_1p08V_125C` (`ResizerTimingPostGRT` left `WNS = +0.133 ns` at `14.8 ns`, only `+1.87 ns` PnR-to-signoff guardband, plus unbuffered `600–1499 µm` wires).
+  2. `Hold` violations in `nom_slow_1p08V_125C` & `nom_typ_1p20V_25C` (`nom_fast` = 0; `0.09` margin left `WNS = +0.105 ns` pre-RCX).
+  3. `Max Cap` violations in `nom_fast`, `nom_slow`, `nom_typ` (`MAX_WIRE_LENGTH: 1500` + `MAX_CAP_PCT: 30` under RCX + 310 diodes).
+- **Fix Applied (`BUG-27`, Preserving ALL `BUG-26` Routability Wins):**
+  1. **`src/constraint_pnr.sdc`:** `14.8 -> 13.0 ns` (`+3.667 ns` PnR-to-signoff setup guardband; `max I/O delay 2.96 -> 2.60`). Signoff `src/constraint.sdc` (`16.667 ns` / `60.0 MHz`) untouched.
+  2. **`src/config.json`:** `HOLD_SLACK_MARGIN: 0.09 -> 0.17`, `SETUP_SLACK_MARGIN: 0.15 -> 0.22`, `DESIGN/GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH: 1500 -> 600`, `DESIGN_REPAIR_MAX_SLEW_PCT: 25 -> 40`, `DESIGN_REPAIR_MAX_CAP_PCT: 30 -> 45`, `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 30 -> 45`, `GRT_DESIGN_REPAIR_MAX_CAP_PCT: 30 -> 50`.
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
