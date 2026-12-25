@@ -625,3 +625,11 @@
 - **Result on `85c166e` (`BUG-27`):** `docs` (`51748243042`, `51s`) and `test` (`51748243186`, `3m53s`) passed; `gds` (`51748242958`, `1h51m`) passed **`0/0/0` GRT overflows** (`Metal3 71.11%`, `3,057,336 µm` WL), **`0` DRT DRC**, **`0` KLayout DRC**, **`0` Netgen LVS**, **`0` Illegal Overlap**, **`0` Antenna** (`94` diodes), **`0` Hold**, **`0` Max Slew**, **`0` Max Cap**, and **`100%` PDN connected (`1.06 mV` VPWR / `0.413 mV` VGND)**. `STAPostPNR` hit `nom_fast = 136.03 MHz`, `nom_typ = 89.30 MHz`, and **`nom_slow = 56.10 MHz` (`17.83 ns`, only `-1.16 ns` WNS vs `16.667 ns`, up `+7.10 MHz` from `BUG-26`)**.
 - **Fix Applied (`BUG-28`, `src/constraint_pnr.sdc` ONLY):** Tightened `13.0 -> 11.0 ns` (`max I/O delay 2.60 -> 2.20`, `+5.667 ns` PnR-to-signoff guardband); left `src/config.json` and signoff `src/constraint.sdc` (`16.667 ns`) untouched.
 - **Next Gate:** Push to `origin s3/uplse-v31`, verify `0` GRT overflows at `t = 15m`, and monitor to full green sign-off (`~2h05m`).
+
+## 2026-12-25 — `T3.5` Run `51764708620` `Build GDS` PASS (`61.83 MHz`!) & `BUG-29` Final 2 Max-Slew Pins
+
+- **Result on `fece11c` (`BUG-28`):** `docs` (`51764708626`, `1m07s`) and `test` (`51764708776`, `4m04s`) passed; **`Build GDS (IHP sg13cmos5l / LibreLane)` in `gds` (`51764708620`, `2h51m`) PASSED (`flow__errors__count: 0`)!**
+  - **`61.83 MHz`** slow (`+0.495 ns` setup), `97.92 MHz` typ (`+5.448 ns`), `146.84 MHz` fast (`+8.162 ns`); `+0.176 ns` fast hold; `0` cap/DRC/LVS/Antenna/Overlap; `1` soft fanout (`<= 15`); `1.25 mV` VPWR / `0.503 mV` VGND IR drop; `35,571` stdcells (`49.72%` util), `2,438,846 µm` WL.
+- **Sole Failure in `tools/check_gds_signoff.py`:** `design__max_slew_violation__count = 2` (expected `0`, in `nom_slow_1p08V_125C`).
+- **Fix Applied (`BUG-29`, 2 lines in `src/config.json`):** `DESIGN_REPAIR_MAX_SLEW_PCT: 40 -> 50`, `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 45 -> 55`. `constraint_pnr.sdc` (`11.0 ns`), `constraint.sdc` (`16.667 ns`), and `check_gds_signoff.py` untouched.
+- **Next Gate:** Validate, push to `origin s3/uplse-v31`, verify `0` GRT overflows at `t = 15m`, and monitor to **100% green** `gds` + `check_gds_signoff.py` + `precheck` + `gl_test` (~`3h05m`).
