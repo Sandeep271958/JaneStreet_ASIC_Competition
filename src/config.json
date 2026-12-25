@@ -19,8 +19,8 @@
     "RM_IHPSG13_1P_512x32_c2_bm_bist": {
       "instances": {
         "u_sram_imem0": { "location": [228.16, 3.78], "orientation": "FS" },
-        "u_sram_trace": { "location": [1217.28, 514.08], "orientation": "N" },
-        "u_sram_imem1": { "location": [1217.28, 3.78], "orientation": "FS" }
+        "u_sram_trace": { "location": [1262.24, 514.08], "orientation": "N" },
+        "u_sram_imem1": { "location": [1262.24, 3.78], "orientation": "FS" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x32_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x32_c2_bm_bist.lef"],
@@ -50,27 +50,26 @@
     "Metal2 228.16 3.78 644.80 192.5",
     "Metal3 228.16 3.78 644.80 192.5",
     "Metal4 228.16 3.78 644.80 192.5",
-    "Metal2 1217.28 516.80 1633.92 705.42",
-    "Metal3 1217.28 516.80 1633.92 705.42",
-    "Metal4 1217.28 516.80 1633.92 705.42",
-    "Metal2 1217.28 3.78 1633.92 192.5",
-    "Metal3 1217.28 3.78 1633.92 192.5",
-    "Metal4 1217.28 3.78 1633.92 192.5"
+    "Metal2 1262.24 516.80 1678.88 705.42",
+    "Metal3 1262.24 516.80 1678.88 705.42",
+    "Metal4 1262.24 516.80 1678.88 705.42",
+    "Metal2 1262.24 3.78 1678.88 192.5",
+    "Metal3 1262.24 3.78 1678.88 192.5",
+    "Metal4 1262.24 3.78 1678.88 192.5"
   ],
 
-  "SYNTH_STRATEGY": "AREA 3",
+  "SYNTH_STRATEGY": "AREA 2",
   "SYNTH_ABC_BUFFERING": false,
   "SYNTH_SIZING": false,
   "MAX_FANOUT_CONSTRAINT": 8,
   "MAX_TRANSITION_CONSTRAINT": 1.0,
 
-  "PL_TARGET_DENSITY_PCT": 40,
+  "PL_TARGET_DENSITY_PCT": 43,
   "PL_TIMING_DRIVEN": false,
   "PL_ROUTABILITY_DRIVEN": true,
-  "PL_ROUTABILITY_OVERFLOW_THRESHOLD": 0.35,
-  "PL_WIRE_LENGTH_COEF": 0.125,
+  "PL_WIRE_LENGTH_COEF": 0.25,
   "CTS_APPLY_NDR": "none",
-  "GRT_ADJUSTMENT": 0.18,
+  "GRT_ADJUSTMENT": 0.16,
   "GRT_OVERFLOW_ITERS": 100,
   "GRT_ALLOW_CONGESTION": false,
 

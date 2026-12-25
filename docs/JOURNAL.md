@@ -601,3 +601,12 @@
   4. `STAMidPNR-2` already had `+5.31 ns` setup slack in `nom_typ` at `14.8 ns`, so `PL_TIMING_DRIVEN: true` was unnecessarily clumping cells in the center.
 - **Fix Applied (`BUG-25`):** Split `host_wr_data` into direct fixed slices (`wr_data_8/16/32`) in `src/pe_host_spi.sv`; removed `SYNTH_CLOCKGATE_*`, restored Floorplan S2, switched `SYNTH_STRATEGY: "AREA 3"`, set `PL_TIMING_DRIVEN: false`, `PL_TARGET_DENSITY_PCT: 40`, `PL_ROUTABILITY_OVERFLOW_THRESHOLD: 0.35`, `PL_WIRE_LENGTH_COEF: 0.125`, `GRT_ADJUSTMENT: 0.18` (retaining `CTS_APPLY_NDR: "none"`, `GRT_OVERFLOW_ITERS: 100`, `GRT_ALLOW_CONGESTION: false`, `DRT_OPT_ITERS: 32`).
 - **Next Gate:** Verify locally (Verilator `-Wall`/`-DFORMAL`, `test_golden.py`, `test_t23_top_v31.py`, `verilator_harness.py`, `test_t25_clean_room.py`), push, and monitor `gds` past `OpenROAD.GlobalRouting` (~12m).
+
+## 2026-12-25 — `T3.5` Run `51733467320` Forensics (`BUG-26`): Revert `AREA 3` → `AREA 2` & Widen Floorplan S2-Wide
+
+- **Forensics on `3401678` (`BUG-25`):** `docs` (`51733467507`, `44s`) and `test` (`51733467315`, `3m53s`) passed; `gds` (`51733467320`) failed in **`3m35s`** in `OpenROAD.GlobalPlacement` with `[GRT-0010] Instance _46086_ is not placed`. Yosys logs proved `SYNTH_STRATEGY: "AREA 3"` on `ihp-sg13cmos5l` invoked ABC `buffer`/`upsize` without excluding IO pad macros, inserting `9,378` extra buffers (`+108.5k µm²`, `130,725` pins) and `2` unplaceable `sg13cmos5l_IOPadOut16mA` cells.
+- **Fix Applied (`BUG-26`, `src/config.json` only):**
+  1. Reverted `"SYNTH_STRATEGY": "AREA 3" -> "AREA 2"` (keeping `SYNTH_CLOCKGATE_*` omitted and `pe_host_spi.sv` split `host_wr_data`).
+  2. Shifted east SRAM column `+1` `PDN_VPITCH` (`+44.96 µm`) to **Floorplan S2-wide** (`u_sram_imem1` `[1262.24, 3.78] FS`, `u_sram_trace` `[1262.24, 514.08] N`, `ROUTING_OBSTRUCTIONS` `1262.24..1678.88`), preserving exact `(x - 6.15) % 44.96 = 42.1700` PDN phase while widening the center corridor to `617.44 µm` and halving the east-edge trap pocket (`90.24 -> 45.28 µm`).
+  3. Set clean routability-first PnR: `PL_TARGET_DENSITY_PCT: 43`, `PL_TIMING_DRIVEN: false`, `PL_ROUTABILITY_DRIVEN: true`, `PL_WIRE_LENGTH_COEF: 0.25` (removed `PL_ROUTABILITY_OVERFLOW_THRESHOLD`), `CTS_APPLY_NDR: "none"`, `GRT_ADJUSTMENT: 0.16`, `GRT_OVERFLOW_ITERS: 100`, `GRT_ALLOW_CONGESTION: false`, `DRT_OPT_ITERS: 32`.
+- **Next Gate:** Validate `src/config.json`, push to `origin s3/uplse-v31`, and check `gds` CI at `t = 12m` via `schedule`.
