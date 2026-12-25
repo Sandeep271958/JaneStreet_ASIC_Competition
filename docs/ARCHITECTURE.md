@@ -1,7 +1,7 @@
 # Microarchitecture & ISA Specification v3.5 (U-PLSE "Silicon Protocol Adjudicator")
 
 > [!NOTE]
-> **Implementation Status (`main` @ `v3.1-t26-green` Hardened; `s3/uplse-v31` @ `T3.5` In Progress, Dec 24, 2026):** Sections **1–4, 7–8** (`tt_um_sandeep271958_uplse`, `3× RM_IHPSG13_1P_512x32` SRAM macros, `pe_fetch.sv` 2-cycle fetch + 2-word Skid FIFO, 32-bit ISA v3.1 + `[31:24]` tags, unified `0x00..0x3F` Host SPI CDC, `XBAR_OD_MASK[7:0]`, `rst_sync_n`, 2-FF input sync, `Project.ExtendPowerStripes` + `Project.BufferSramBoundary`, clean-room `clean_golden.py`, and unbounded `pe_fetch` k-induction `mode prove`) are **hardened and CI-verified on `main`** (tagged **`v3.1-t26-green`**, `66.40 MHz`, Run `49263969836`). On **`s3/uplse-v31`**, **`T3.1`–`T3.4a`** (**Section 5** Core PHY) passed full physical sign-off (**`T3.4a-GDS`**, `64.03 MHz`, Run `50148582413`). **Section 6 (`v3.5` Adjudicator Extensions)** (`pe_trace.sv` Tri-Modal 2 KB Wire Memory, `pe_assert.sv` **2-Rule × 5-Type Monitor** per the pre-approved `T3.5` `4 -> 2` congestion fallback, and `pe_prng.sv` 32-bit Galois LFSR + `MOV PRNG_LO`) are implemented and closing **`T3.5` GDS**.
+> **Implementation Status (`main` & `s3/uplse-v31` @ `v3.5-t35-green` SIGNED OFF GREEN, Dec 25, 2026):** Sections **1–4, 7–8** (`tt_um_sandeep271958_uplse`, `3× RM_IHPSG13_1P_512x32` SRAM macros, `pe_fetch.sv` 2-cycle fetch + 2-word Skid FIFO, 32-bit ISA v3.1 + `[31:24]` tags, unified `0x00..0x3F` Host SPI CDC, `XBAR_OD_MASK[7:0]`, `rst_sync_n`, 2-FF input sync, `Project.ExtendPowerStripes` + `Project.BufferSramBoundary`, clean-room `clean_golden.py`, and unbounded `pe_fetch` k-induction `mode prove`) reached Sprint S2 sign-off at **`v3.1-t26-green`** (`66.40 MHz`, Run `49263969836`). **Section 5** Core PHY (`T3.1`–`T3.4a`) passed **`T3.4a-GDS`** (`64.03 MHz`, Run `50148582413`). **Section 6 (`v3.5` Adjudicator Extensions)** (`pe_trace.sv` Tri-Modal 2 KB Wire Memory, `pe_assert.sv` **2-Rule × 5-Type Monitor** per the pre-approved `T3.5` `4 -> 2` congestion fallback, and `pe_prng.sv` 32-bit Galois LFSR + `MOV PRNG_LO`) is now merged on `main` and **SIGNED OFF GREEN at `T3.5`** (**`v3.5-t35-green`**, Commit `5f22321`, Run `51819115355`, **`60.85 MHz` slow**, `0` setup/hold/slew/cap/DRC/LVS/Antenna/Overlap, `1.28 mV` IR-drop, `35,902` stdcells, `precheck` **PASS**, **`45/45` `gl_test` PASS**).
 
 ## 1. System Overview
 
@@ -11,7 +11,7 @@ The **U-PLSE v3.5 "Silicon Protocol Adjudicator" ASIC** (`tt_um_sandeep271958_up
 - **Die Canvas:** Tiny Tapeout **8×4 Tiles** (`1724.16 × 710.64 µm` die, `1718.40 × 703.08 µm` core area = `1.208 mm²`)
 - **System Clock:** **60.0 MHz** (`CLOCK_PERIOD = 16.667 ns`, matched to the Tiny Tapeout **RP2350** demo board `120 MHz / 2` integer PLL output)
 - **On-Chip Foundry SRAM:** **6 KB (49,152 bits)** across **3 identical** IHP hard macros (`3 × RM_IHPSG13_1P_512x32_c2_bm_bist`)
-- **Silicon Scale:** `T2.6` verified baseline **`30,659` stdcells** (`40.69%` stdcell / `52.43%` total util); v3.5 projected **`~35,669` stdcells** (`47.34%` stdcell / `57.76%` total util)
+- **Silicon Scale:** `T2.6` verified baseline **`30,659` stdcells** (`40.69%` stdcell / `52.43%` total util); v3.5 `T3.5` verified **`35,902` stdcells** (`50.16%` stdcell / `60.03%` total util, **`60.85 MHz`** slow)
 - **Target Shuttle:** March 2027 Tiny Tapeout CMOS5L
 
 ### 1.1 Architectural Thesis: Why U-PLSE v3.5 Wins

@@ -6,7 +6,7 @@
 **Target Clock Frequency:** **60.0 MHz** (`CLOCK_PERIOD = 16.667 ns`, matched to RP2350 demo board `120 MHz / 2` integer PLL)
 
 > [!NOTE]
-> **Active Sign-Off & `T3.5` Green Baseline (Dec 25, 2026 — See §§6.6–6.19):** Sections 1–6.4 record Sprint S1 (`v2.0`) timing-closure history; **Section 6.6** records the `main` (`v3.1-t26-green`) **`66.40 MHz`** `3× 512×32` SRAM sign-off (`Run 49263969836`); **Section 6.7** records `T3.4a-GDS` (`Run 50148582413`, `64.03 MHz`); and **Section 6.19** records the **feature-complete U-PLSE v3.5 `T3.5` green sign-off (`v3.5-t35-green`, Commit `5f22321`, Run `51819115355`, `60.85 MHz`, `0` viols, `precheck` PASS, `45/45` `gl_test`)**.
+> **Active Sign-Off & `T3.5` Green Baseline (Dec 25, 2026 — See §§6.6–6.19):** Sections 1–6.4 record Sprint S1 (`v2.0`) timing-closure history; **Section 6.6** records the Sprint S2 (`v3.1-t26-green`) **`66.40 MHz`** `3× 512×32` SRAM sign-off (`Run 49263969836`); **Section 6.7** records `T3.4a-GDS` (`Run 50148582413`, `64.03 MHz`); and **Section 6.19** records the **feature-complete U-PLSE v3.5 `T3.5` green sign-off (now merged on `main`, `v3.5-t35-green`, Commit `5f22321`, Run `51819115355`, `60.85 MHz`, `0` viols, `precheck` PASS, `45/45` `gl_test`)**.
 
 ---
 

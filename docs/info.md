@@ -156,7 +156,7 @@ All 12 `.pasm` programs below assemble cleanly for **ISA v3.1 (`512×32`)** with
    - **`SramClassic` + `ExtendPowerStripes` + `BufferSramBoundary`:**
      - **`T3.5` (`5f22321`, Tag `v3.5-t35-green`, Run `51819115355`):** Feature-complete U-PLSE v3.5 on **Floorplan S2-wide** closed **`60.85 MHz`** slow (`+0.232 ns` setup, `+0.469 ns` hold), **`97.63 MHz`** typ (`+5.515 ns`), **`147.89 MHz`** fast (`+8.135 ns`, `+0.158 ns` hold) across `35,902` stdcells + `3× 512×32` SRAMs (`60.03%` total / `50.16%` stdcell util, `2,438,200 µm` routed WL), **`0` setup/hold/slew/cap/DRC/LVS/Antenna/Overlap**, `2` soft fanout (`<= 15`), `100%` IR-drop (`1.28 mV` VPWR / `0.529 mV` VGND), `precheck` **PASS**, and **`45/45` structural `gl_test` PASS**.
      - **`T3.4a-GDS` (`930afaf`, Run `50148582413`):** Closed **`64.03 MHz`** slow (`+0.9761 ns`), `+0.1577 ns` fast hold, `34,430` stdcells (`56.24%` total util), `0.604 mV` IR-drop, `precheck` **PASS**, and `36/36` `gl_test` **PASS**.
-     - **`T2.6` (`1192892`, Run `49263969836` on `main`):** Closed **`66.40 MHz`** slow (`+1.6060 ns`), `+0.2015 ns` fast hold, `30,659` stdcells (`52.43%` total util), `0.551 mV` IR-drop, and `22/22` `gl_test`.
+     - **`T2.6` (`1192892`, Tag `v3.1-t26-green`, Run `49263969836`):** Closed **`66.40 MHz`** slow (`+1.6060 ns`), `+0.2015 ns` fast hold, `30,659` stdcells (`52.43%` total util), `0.551 mV` IR-drop, and `22/22` `gl_test`.
 
 ---
 
@@ -198,4 +198,4 @@ The ASIC connects directly to a Tiny Tapeout carrier / **Raspberry Pi Pico 2 (RP
 - **Dedicated Outputs (`uo_out[7:0]`):** `[0]=HOST_MISO`, `[1]=STATUS_IRQ`, `[7:2]=PROTO_OUT[5:0]`
 - **Bidirectional (`uio[7:0]`):** `[7:0]=PROTO_IO[7:0]`
 
-> **Verification Summary (Honest Executed Scope):** On `s3/uplse-v31` (**Tag `v3.5-t35-green`, Commit `5f22321`, Dec 25, 2026**), **`T3.5` Physical Reality Checkpoint #2** is **100% GREEN** across `gds` (**`51819115355`**: `60.85 MHz` slow, `0` setup/hold/slew/cap/DRC/LVS/Antenna/Overlap, `1.28 mV` IR-drop, `35,902` stdcells, `precheck` **PASS**, **`45/45` `gl_test` PASS**), `test` (**`51819115444`**), and `docs` (**`51819115408`**). See [`docs/TIMING_CLOSURE.md`](TIMING_CLOSURE.md) §6.6–§6.19 and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md) for exact metrics and caught bugs (`BUG-01..BUG-29`).
+> **Verification Summary (Honest Executed Scope):** On `main` / `s3/uplse-v31` (**Tag `v3.5-t35-green`, Commit `5f22321`, Dec 25, 2026**), **`T3.5` Physical Reality Checkpoint #2** is **100% GREEN** across `gds` (**`51819115355`**: `60.85 MHz` slow, `0` setup/hold/slew/cap/DRC/LVS/Antenna/Overlap, `1.28 mV` IR-drop, `35,902` stdcells, `precheck` **PASS**, **`45/45` `gl_test` PASS**), `test` (**`51819115444`**), and `docs` (**`51819115408`**). See [`docs/TIMING_CLOSURE.md`](TIMING_CLOSURE.md) §6.6–§6.19 and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md) for exact metrics and caught bugs (`BUG-01..BUG-29`).
