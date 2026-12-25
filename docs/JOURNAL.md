@@ -619,3 +619,9 @@
   - `src/constraint_pnr.sdc`: `14.8 -> 13.0 ns` (`max I/O delay 2.96 -> 2.60`; signoff `16.667 ns` untouched).
   - `src/config.json`: `HOLD_SLACK_MARGIN: 0.09 -> 0.17`, `SETUP_SLACK_MARGIN: 0.15 -> 0.22`, `MAX_WIRE_LENGTH: 1500 -> 600`, `MAX_SLEW_PCT: 25/30 -> 40/45`, `MAX_CAP_PCT: 30/30 -> 45/50`.
 - **Next Gate:** Validate config/SDC, push to `origin s3/uplse-v31`, confirm `0` GRT overflows at `t = 15m`, and monitor to full green sign-off (~`1h35m`).
+
+## 2026-12-25 — `T3.5` Run `51748242958` (`0` Hold/Slew/Cap/DRC/LVS) & `BUG-28` `11.0 ns` PnR Clock
+
+- **Result on `85c166e` (`BUG-27`):** `docs` (`51748243042`, `51s`) and `test` (`51748243186`, `3m53s`) passed; `gds` (`51748242958`, `1h51m`) passed **`0/0/0` GRT overflows** (`Metal3 71.11%`, `3,057,336 µm` WL), **`0` DRT DRC**, **`0` KLayout DRC**, **`0` Netgen LVS**, **`0` Illegal Overlap**, **`0` Antenna** (`94` diodes), **`0` Hold**, **`0` Max Slew**, **`0` Max Cap**, and **`100%` PDN connected (`1.06 mV` VPWR / `0.413 mV` VGND)**. `STAPostPNR` hit `nom_fast = 136.03 MHz`, `nom_typ = 89.30 MHz`, and **`nom_slow = 56.10 MHz` (`17.83 ns`, only `-1.16 ns` WNS vs `16.667 ns`, up `+7.10 MHz` from `BUG-26`)**.
+- **Fix Applied (`BUG-28`, `src/constraint_pnr.sdc` ONLY):** Tightened `13.0 -> 11.0 ns` (`max I/O delay 2.60 -> 2.20`, `+5.667 ns` PnR-to-signoff guardband); left `src/config.json` and signoff `src/constraint.sdc` (`16.667 ns`) untouched.
+- **Next Gate:** Push to `origin s3/uplse-v31`, verify `0` GRT overflows at `t = 15m`, and monitor to full green sign-off (`~2h05m`).

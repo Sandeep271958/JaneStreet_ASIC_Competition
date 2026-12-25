@@ -356,4 +356,13 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   1. **`src/constraint_pnr.sdc`:** `14.8 -> 13.0 ns` (`+3.667 ns` PnR-to-signoff setup guardband; `max I/O delay 2.96 -> 2.60`). Signoff `src/constraint.sdc` (`16.667 ns` / `60.0 MHz`) untouched.
   2. **`src/config.json`:** `HOLD_SLACK_MARGIN: 0.09 -> 0.17`, `SETUP_SLACK_MARGIN: 0.15 -> 0.22`, `DESIGN/GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH: 1500 -> 600`, `DESIGN_REPAIR_MAX_SLEW_PCT: 25 -> 40`, `DESIGN_REPAIR_MAX_CAP_PCT: 30 -> 45`, `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 30 -> 45`, `GRT_DESIGN_REPAIR_MAX_CAP_PCT: 30 -> 50`.
 
+### 6.18 `T3.5` Attempt #10 (`51748242958`, `0` Hold/Slew/Cap/DRC/LVS) & `BUG-28` `11.0 ns` PnR Clock (`85c166e` → `T3.5` Attempt #11)
+
+- **CI Result on `85c166e` (`BUG-27`):** `docs` (`51748243042`, `51s`) and `test` (`51748243186`, `3m53s`) **PASSED**. `gds` ([`51748242958`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51748242958), `1h51m`) **passed every single check except `nom_slow_1p08V_125C` setup (`-1.16 ns` WNS)**:
+  - **GRT:** **`0 / 0 / 0` overflows** (`Metal2 58.24%`, `Metal3 71.11%`, `Metal4 11.82%`, `3,057,336 µm` WL)
+  - **Physical Sign-Off:** **`0` DRT DRC**, **`0` KLayout DRC**, **`0` Netgen LVS**, **`0` Illegal Overlap**, **`0` Antenna** (`94` post-DRT diodes), **`100%` PDN connected (`1.06 mV` VPWR / `0.413 mV` VGND IR drop)**
+  - **Electrical / Hold:** **`0` Hold**, **`0` Max Slew**, **`0` Max Cap** across ALL 3 corners
+  - **`STAPostPNR` Possible Clock Frequencies:** `nom_fast = 136.03 MHz` (up from `120.07`), `nom_typ = 89.30 MHz` (`11.20 ns`, up from `78.64`), **`nom_slow = 56.10 MHz` (`17.83 ns`, up `+7.10 MHz` / `-2.58 ns` from `49.00 MHz` in `BUG-26`)**.
+- **Root Cause & Fix (`BUG-28`, `src/constraint_pnr.sdc` ONLY):** `ResizerTimingPostGRT` closed `13.0 ns` effortlessly (`WNS = +0.222 ns`, `0` viols, only `80` buffers / `128` upsizes, `+0.2%` area) and stopped early, leaving insufficient PnR-to-RCX guardband. Tightening `src/constraint_pnr.sdc` `14.8 -> 13.0 ns` yielded `-2.58 ns` in RCX `nom_slow` (`1.43×` gain) at only `+0.61%` `Metal3` cost. Tightening **`13.0 -> 11.0 ns`** (`max I/O delay 2.60 -> 2.20`, `+5.667 ns` guardband; `src/config.json` & signoff `src/constraint.sdc` `16.667 ns` untouched) projects `nom_slow` past **`60.0 MHz` (`~15.0–15.6 ns` / `64+ MHz`)** while preserving `0` overflow/DRC/LVS/hold/slew/cap.
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
