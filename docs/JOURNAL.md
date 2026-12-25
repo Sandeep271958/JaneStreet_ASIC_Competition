@@ -633,3 +633,20 @@
 - **Sole Failure in `tools/check_gds_signoff.py`:** `design__max_slew_violation__count = 2` (expected `0`, in `nom_slow_1p08V_125C`).
 - **Fix Applied (`BUG-29`, 2 lines in `src/config.json`):** `DESIGN_REPAIR_MAX_SLEW_PCT: 40 -> 50`, `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 45 -> 55`. `constraint_pnr.sdc` (`11.0 ns`), `constraint.sdc` (`16.667 ns`), and `check_gds_signoff.py` untouched.
 - **Next Gate:** Validate, push to `origin s3/uplse-v31`, verify `0` GRT overflows at `t = 15m`, and monitor to **100% green** `gds` + `check_gds_signoff.py` + `precheck` + `gl_test` (~`3h05m`).
+
+## 2026-12-26 — Milestone `T3.5` Signed Off **100% GREEN** (Tag `v3.5-t35-green`, Run `51819115355`)
+
+- **All Workflows & Sign-Off Gates PASSED on `5f22321` (`s3/uplse-v31`):**
+  - `docs` (`51819115408`, `45s`): **PASS**
+  - `test` (`51819115444`, `3m15s`): **PASS**
+  - `gds` (`51819115355`, `Build GDS` `3h02m` + `check_gds_signoff.py`): **PASS** (`flow__errors__count = 0`)
+  - `precheck` (`160272105876`, `9m03s`): **PASS** (`Precheck passed for tt_submission/tt_um_sandeep271958_uplse.gds!`, artifact ID `17870202892`)
+  - `gl_test` (`160272105905`, `25m33s`): **PASS (`TESTS=45 PASS=45 FAIL=0 SKIP=0`)**
+- **Verified Post-RCX Sign-Off Metrics:**
+  - `nom_slow_1p08V_125C`: **`60.85 MHz`** (setup WNS **`+0.232 ns`**, hold WNS **`+0.469 ns`**)
+  - `nom_typ_1p20V_25C`: **`97.63 MHz`** (setup WNS **`+5.515 ns`**, hold WNS **`+0.302 ns`**)
+  - `nom_fast_1p32V_m40C`: **`147.89 MHz`** (setup WNS **`+8.135 ns`**, hold WNS **`+0.158 ns`**)
+  - `0` setup / `0` hold / `0` max-slew / `0` max-cap / `0` DRT DRC / `0` KLayout DRC / `0` Netgen LVS / `0` antenna / `0` illegal overlap; `2` soft fanout (`<= 15`, `antennanp` diodes).
+  - `[INFO PSM-0040]` all `VPWR` & `VGND` shapes connected; **`1.28 mV`** VPWR / **`0.529 mV`** VGND worst-case IR drop.
+  - GRT: **`0/0/0` overflows** (`Metal2 58.47%`, `Metal3 71.17%`, `Metal4 11.91%`, total `49.73%`, `3,067,783 µm` GRT WL); **`2,438,200 µm`** final routed WL; **`35,902`** stdcells (`60.03%` total / `50.16%` stdcell util).
+- **Status:** Tagged **`v3.5-t35-green`** and pushed (`[skip ci]` on pure docs update). **Paused prior to `T4.1`** per user direction.

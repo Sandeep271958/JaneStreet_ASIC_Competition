@@ -6,7 +6,7 @@
 **Target Clock Frequency:** **60.0 MHz** (`CLOCK_PERIOD = 16.667 ns`, matched to RP2350 demo board `120 MHz / 2` integer PLL)
 
 > [!NOTE]
-> **Active Sign-Off & `T3.4a` PnR Config (Dec 17, 2026 — See §§6.6–6.7):** Sections 1–6.4 record Sprint S1 (`v2.0`) timing-closure history; **Section 6.6** records the `main` (`v3.1-t26-green`) **`66.40 MHz`** `3× 512×32` SRAM sign-off (`Run 49263969836`); **Section 6.7** documents the `T3.4a` PnR forensics (`50011477566`, `50024803809`) and congestion/antenna optimizations (`MAX_FANOUT_CONSTRAINT: 8`, `PL_TARGET_DENSITY_PCT: 43`, two-pass staggered `Project.BufferSramBoundary`, `MAX_WIRE_LENGTH: 480`) ahead of `T3.4b–T3.5`.
+> **Active Sign-Off & `T3.5` Green Baseline (Dec 25, 2026 — See §§6.6–6.19):** Sections 1–6.4 record Sprint S1 (`v2.0`) timing-closure history; **Section 6.6** records the `main` (`v3.1-t26-green`) **`66.40 MHz`** `3× 512×32` SRAM sign-off (`Run 49263969836`); **Section 6.7** records `T3.4a-GDS` (`Run 50148582413`, `64.03 MHz`); and **Section 6.19** records the **feature-complete U-PLSE v3.5 `T3.5` green sign-off (`v3.5-t35-green`, Commit `5f22321`, Run `51819115355`, `60.85 MHz`, `0` viols, `precheck` PASS, `45/45` `gl_test`)**.
 
 ---
 
@@ -365,13 +365,25 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   - **`STAPostPNR` Possible Clock Frequencies:** `nom_fast = 136.03 MHz` (up from `120.07`), `nom_typ = 89.30 MHz` (`11.20 ns`, up from `78.64`), **`nom_slow = 56.10 MHz` (`17.83 ns`, up `+7.10 MHz` / `-2.58 ns` from `49.00 MHz` in `BUG-26`)**.
 - **Root Cause & Fix (`BUG-28`, `src/constraint_pnr.sdc` ONLY):** `ResizerTimingPostGRT` closed `13.0 ns` effortlessly (`WNS = +0.222 ns`, `0` viols, only `80` buffers / `128` upsizes, `+0.2%` area) and stopped early, leaving insufficient PnR-to-RCX guardband. Tightening `src/constraint_pnr.sdc` `14.8 -> 13.0 ns` yielded `-2.58 ns` in RCX `nom_slow` (`1.43×` gain) at only `+0.61%` `Metal3` cost. Tightening **`13.0 -> 11.0 ns`** (`max I/O delay 2.60 -> 2.20`, `+5.667 ns` guardband; `src/config.json` & signoff `src/constraint.sdc` `16.667 ns` untouched) projects `nom_slow` past **`60.0 MHz` (`~15.0–15.6 ns` / `64+ MHz`)** while preserving `0` overflow/DRC/LVS/hold/slew/cap.
 
-### 6.19 `T3.5` Attempt #11 (`51764708620`, `Build GDS` PASS @ `61.83 MHz`!) & `BUG-29` Final 2 Max-Slew Pins (`fece11c` → `T3.5` Attempt #12)
+### 6.19 `T3.5` Attempt #11 (`51764708620`, `Build GDS` PASS @ `61.83 MHz`!) & `BUG-29` **100% GREEN `T3.5` Sign-Off** (`5f22321`, Tag `v3.5-t35-green`, Run `51819115355`)
 
-- **CI Result on `fece11c` (`BUG-28`):** `docs` (`51764708626`, `1m07s`) and `test` (`51764708776`, `4m04s`) **PASSED**. **`Build GDS (IHP sg13cmos5l / LibreLane)` in `gds` ([`51764708620`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51764708620), `2h51m`) PASSED (`flow__errors__count: 0`)!**
-  - **Setup (`0` viols):** `nom_slow = 61.8348 MHz` (`+0.4949 ns`), `nom_typ = 97.9220 MHz` (`+5.4484 ns`), `nom_fast = 146.8440 MHz` (`+8.1616 ns`)
-  - **Hold (`0` viols):** `nom_fast = +0.1757 ns`, `nom_typ = +0.3083 ns`, `nom_slow = +0.5415 ns`
-  - **Routing / Physical (`0` viols):** `0/0/0` GRT overflows (`Metal3 71.23%`, `3,064,615 µm` GRT WL / `2,438,846 µm` DRT WL), `0` DRT DRC, `0` KLayout DRC, `0` Netgen LVS, `0` Antenna (`87` post-DRT diodes), `0` Illegal Overlap, `0` Max Cap, `1` soft fanout (`<= 15`), `100%` PDN connected (`1.25 mV` VPWR / `0.503 mV` VGND IR drop), `35,571` stdcells (`49.72%` stdcell util).
-- **Sole Failure in `tools/check_gds_signoff.py`:** `design__max_slew_violation__count = 2` (in `nom_slow_1p08V_125C`, expected `0`).
-- **Fix Applied (`BUG-29`, 2 lines in `src/config.json` ONLY):** `DESIGN_REPAIR_MAX_SLEW_PCT: 40 -> 50` (matching green `50148582413`) and `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 45 -> 55`. `src/constraint_pnr.sdc` (`11.0 ns`), `src/constraint.sdc` (`16.667 ns`), and `tools/check_gds_signoff.py` remain untouched.
+- **CI Result on `fece11c` (`BUG-28`):** `docs` (`51764708626`, `1m07s`) and `test` (`51764708776`, `4m04s`) **PASSED**. `Build GDS` in `gds` ([`51764708620`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/51764708620), `2h51m`) **PASSED (`flow__errors__count: 0`, `61.83 MHz`)**, leaving only `design__max_slew_violation__count = 2` in `nom_slow_1p08V_125C`.
+- **Fix Applied (`BUG-29`, 2 lines in `src/config.json` ONLY):** `DESIGN_REPAIR_MAX_SLEW_PCT: 40 -> 50` and `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 45 -> 55`. `src/constraint_pnr.sdc` (`11.0 ns`), `src/constraint.sdc` (`16.667 ns`), and `tools/check_gds_signoff.py` remained untouched.
+- **Verified GREEN `T3.5` Sign-Off (`5f22321`, Tag `v3.5-t35-green`, Dec 25, 2026):**
+  | Metric / Gate | Result (`51819115355` / `51819115444` / `51819115408`) |
+  | :--- | :--- |
+  | **`docs` / `test` Workflows** | **PASS** (`45s`) / **PASS** (`3m15s`) |
+  | **`gds` → Build GDS (`ihp-sg13cmos5l`)** | **PASS** (`3h02m`, `flow__errors__count = 0`) |
+  | **`gds` → `tools/check_gds_signoff.py`** | **PASS** (`0` setup/hold/slew/cap/DRC/LVS/antenna/overlap) |
+  | **`gds` → Tiny Tapeout `precheck`** | **PASS** (`9m03s`, artifact ID `17870202892`) |
+  | **`gds` → Gate-Level Sim (`gl_test`)** | **PASS** (`25m33s`, **`TESTS=45 PASS=45 FAIL=0 SKIP=0`**) |
+  | **`nom_slow_1p08V_125C` (`F_max` / Setup / Hold)** | **`60.85 MHz`** / **`+0.232 ns`** / **`+0.469 ns`** |
+  | **`nom_typ_1p20V_25C` (`F_max` / Setup / Hold)** | **`97.63 MHz`** / **`+5.515 ns`** / **`+0.302 ns`** |
+  | **`nom_fast_1p32V_m40C` (`F_max` / Setup / Hold)** | **`147.89 MHz`** / **`+8.135 ns`** / **`+0.158 ns`** |
+  | **Max Slew / Max Cap / Soft Fanout** | **`0` / `0` / `2`** (`<= 15`, `antennanp` diodes) |
+  | **DRT DRC / KLayout DRC / LVS / Antenna / Overlap** | **`0` / `0` / `0` / `0` / `0`** |
+  | **PDN / Worst-Case IR Drop (`PSM-0040`)** | **ALL connected** / **`1.28 mV`** (`VPWR`), **`0.529 mV`** (`VGND`) |
+  | **GRT Congestion / Final Routed Wirelength** | **`0/0/0` ovf** (`M2 58.47%`, `M3 71.17%`, `M4 11.91%`, `3,067,783 µm` GRT) / **`2,438,200 µm`** final |
+  | **Stdcells / Utilization** | **`35,902`** stdcells (`60.03%` total / `50.16%` stdcell util) |
 
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).

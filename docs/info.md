@@ -7,7 +7,7 @@ Tiny Tapeout Datasheet & Jane Street ASIC Competition Submission Write-Up
 - **Top Module:** `tt_um_sandeep271958_uplse`
 - **Target Technology:** IHP 130nm CMOS5L (`ihp-sg13cmos5l`), Tiny Tapeout 8×4 Tiles
 - **Nominal System Clock:** **60.0 MHz** (`16.667 ns`, matched to RP2350 demo board `120 MHz / 2`)
-- **Current Branch Status (`T2.6` Signed Off on `main`; `T3.4a-GDS` Hardened Green & `T3.4b` Local Verified on `s3/uplse-v31`, Dec 18, 2026):** **32-bit ISA v3.1** + `pe_fetch` (`3 × RM_IHPSG13_1P_512x32_c2_bm_bist` foundry SRAM macros) + unified `0x00..0x3F` Host SPI + generic `XBAR_OD_MASK[7:0]` + 2-FF input/reset sync closed **`66.40 MHz`** post-RCX slow corner on `main` (`Run 49263969836`). Branch `s3/uplse-v31` hardened **`T3.1–T3.4a` U-PLSE v3.5 Core PHY** (`64.03 MHz` slow, `+0.9761 ns` setup, `+0.1577 ns` fast hold, `0` slew/cap/DRC/LVS/Antenna/Overlap, `100%` IR-drop `0.604 mV`, `precheck` PASS, **`36/36` structural `gl_test` PASS**, Run `50148582413` + `test` `50148582429`) and now includes **`T3.4b` (`src/pe_trace.sv` Tri-Modal 2 KB Wire Memory)** locally verified across `40/40` Verilator diff + `5/5` clean-room tests; **`T3.4c–T3.4d`** add `pe_assert` and `pe_prng` ahead of `T3.5` GDS hardening.
+- **Current Branch Status (`T3.5` Physical Reality Checkpoint #2 SIGNED OFF GREEN — Tag `v3.5-t35-green`, Commit `5f22321`, Runs `51819115355` / `51819115444` / `51819115408`, Dec 25, 2026):** Feature-complete **U-PLSE v3.5** (`3 × RM_IHPSG13_1P_512x32_c2_bm_bist` in **Floorplan S2-wide**, 4-state TX/RX FSMs, RX CDR, destuffer, TX+RX `CRC-5/8/15/16/32`, `pe_trace` Tri-Modal 2 KB Wire Memory, 2-rule × 5-type `pe_assert` temporal monitor, and 32-bit `pe_prng` Galois LFSR) closed **`60.85 MHz`** post-RCX slow corner (`+0.232 ns` setup, `+0.469 ns` hold), **`97.63 MHz`** typ (`+5.515 ns`), **`147.89 MHz`** fast (`+8.135 ns`, `+0.158 ns` hold), **`0` setup/hold/slew/cap/DRC/LVS/Antenna/Overlap**, `2` soft fanout (`<= 15`), `100%` IR-drop (`1.28 mV` VPWR / `0.529 mV` VGND), `35,902` stdcells (`60.03%` total / `50.16%` stdcell util), `2,438,200 µm` routed WL, `precheck` **PASS**, **`45/45` structural `gl_test` PASS** (`0` fail/skip), `test` **PASS**, and `docs` **PASS**.
 - **License:** Apache 2.0
 
 ---
@@ -34,11 +34,14 @@ Each of the two symmetric cores combines:
 3. **Registered 24-Pin Crossbar, Trace SRAM & Host SPI CDC (`src/pe_crossbar.sv`, `src/pe_host_spi.sv`):**
    - **Host SPI Mode 0 Slave (`0x00..0x3F`, `<= 5.0 MHz`):** 2-FF CDC synchronizers on `CS_N`/`SCLK`/`MOSI`, direct registered `HOST_MISO` (`uo_out[0]`), unified little-endian CSRs, `CMD 10` 4-byte `512×32` SRAM IMEM burst loader, `CMD 11` FIFO/trace streaming, and strict `ena == 0` gating across all sideband strobes and `.A_MEN(sram_men_q & ena)`.
    - **2-FF External Input & Reset Sync (`rst_sync_n`):** Async-assert / sync-release reset synchronizer plus 2-FF metastability synchronizers on `ui_in[7:3]`/`uio_in[7:0]` (bypassed only on internal `LOOPBACK_01`/`10`).
-   - **Generic Open-Drain & Tri-Modal 2 KB Wire Memory (`u_sram_trace`, `src/pe_trace.sv`):** Zero hardcoded protocol pins—generic `XBAR_OD_MASK[7:0]` across `uio[7:0]`, generic `PLSE_PAT_MATCH`, and the 3rd `512×32` IHP SRAM driven through a strictly FF-registered boundary (`CAPTURE` 16-pin 60 MHz RLE LA + 513-cycle `hw_clear_go`, `REPLAY` zero-bubble waveform playback, `STREAM_TX`/`STREAM_RX` 2 KB packet bursts via `0x23` `STREAM_LEN`, `0x0B` `TRACE_DATA` 32b R/W & `CMD 10/11`, returning `0xDEAD_BEEF` while `trace_busy`).
+   - **Generic Open-Drain & Tri-Modal 2 KB Wire Memory (`u_sram_trace`, `src/pe_trace.sv`):** Zero hardcoded protocol pins—generic `XBAR_OD_MASK[7:0]` across `uio[7:0]`, generic `PLSE_PAT_MATCH`, and the 3rd `512×32` IHP SRAM driven through a strictly FF-registered boundary (`CAPTURE` 16-pin 60 MHz RLE LA + 513-cycle `hw_clear_go`, `REPLAY` zero-bubble waveform playback + PRNG fuzzing, `STREAM_TX`/`STREAM_RX` 2 KB packet bursts via `0x23` `STREAM_LEN`, `0x0B` `TRACE_DATA` 32b R/W & `CMD 10/11`, returning `0xDEAD_BEEF` while `trace_busy`).
+4. **Hardware Temporal Adjudicator & PRNG (`src/pe_assert.sv`, `src/pe_prng.sv`):**
+   - **2-Rule × 5-Type Temporal Assertion & `EQUIV_MITER` Monitor (`0x24..0x27`, `0x3B..0x3C`):** Strictly observes registered `ext_bus[15:0]` + registered error flags (`FORBID_STATE`, `PULSE_WINDOW`, `DEADLINE_REQ_ACK`, `PHY_ERR_TRAP`, `EQUIV_MITER` w/ `0..3` cycle alignment), driving first-violation `ASSERT_LOG`, LA freeze, `STATUS_IRQ`, and `PROTO_OUT` scope triggers.
+   - **32-Bit Galois LFSR PRNG (`0x3D` `PRNG_SEED`, `MOV PRNG_LO`):** Polynomial `x^32+x^22+x^2+x+1` with zero-seed guard (`0 -> 32'hACE1_1337`), powering both software reads (`MOV src = 4'd10`) and autonomous `REPLAY` fuzz jamming.
 
 ---
 
-## Conceptual Floorplan & Signal Architecture (8×4 Tiles, `T2.6`)
+## Conceptual Floorplan & Signal Architecture (8×4 Tiles, Floorplan S2-wide `T3.5`)
 
 ```text
 +-----------------------------------------------------------------------+
@@ -46,14 +49,18 @@ Each of the two symmetric cores combines:
 |                                                                       |
 |  +---------------------------+     +-------------------------------+  |
 |  |  pe_host_spi (0x00..0x3F) |<--->| Shared IRQ / Alert / 16b TS   |  |
-|  |  2-FF CDC SPI <= 5.0 MHz  |     | uo_out[1] = IRQ|BRKPT|LA_FULL |  |
-|  +------+------+------+------+     +---------------+---------------+  |
-|         |      |      |                            |                  |
-|         v      |      v                            |                  |
-|  [u_sram_imem0]| [u_sram_trace]             [u_sram_imem1]            |
-|  512x32 SRAM   | 512x32 SRAM (2KB LA)       512x32 SRAM               |
-|  [228.16,3.78] | [722.72,3.78]              [1217.28,3.78]            |
-|  (228 north-face buf_4 boundary buffers, south_of_pinface = 0)        |
+|  |  2-FF CDC SPI <= 5.0 MHz  |     | uo_out[1] = IRQ|BRKPT|LA|ASSRT|  |
+|  +------+-------------+------+     +---------------+---------------+  |
+|         |             |                            |                  |
+|         |             |                    [u_sram_trace]             |
+|         |             |                    512x32 SRAM (2KB, N)       |
+|         |             |                    [1262.24, 514.08]          |
+|         v             |                    (south-face buf_4/buf_2)   |
+|  [u_sram_imem0]       |                            |                  |
+|  512x32 SRAM (FS)     |                    [u_sram_imem1]             |
+|  [228.16, 3.78]       |                    512x32 SRAM (FS)           |
+|  (north-face buf_4/2) |                    [1262.24, 3.78]            |
+|  (228 locked buf_4 + 132 staggered buf_2 boundary buffers total)      |
 |         |                                          |                  |
 |      +--v----------------+                 +-------v-----------+      |
 |      | u_core0 + pe_fetch| <---chain_out-->| u_core1 + pe_fetch|      |
@@ -62,9 +69,13 @@ Each of the two symmetric cores combines:
 |                |                                     |                |
 |      +---------v---------+                 +---------v---------+      |
 |      |  u_plse0 (Shaper) |                 |  u_plse1 (Shaper) |      |
-|      +---------+---------+                 +---------+---------+      |
-|                \                                     /                |
-|                 +-----> [u_crossbar + 2-FF Sync] <--+                 |
+|      +---------+---------+                 +---------v---------+      |
+|                \        +------------------+         /                |
+|                 +-----> | pe_assert + prng | <------+                 |
+|                         | (reg bus ONLY)   |                          |
+|                         +--------+---------+                          |
+|                                  v                                    |
+|                         [u_crossbar + 2-FF Sync]                      |
 |                         XBAR_OD_MASK[7:0], Loopback                   |
 |                 ui_in[7:0]     uo_out[7:0]     uio[7:0]               |
 +-----------------------------------------------------------------------+
@@ -139,11 +150,12 @@ All 12 `.pasm` programs below assemble cleanly for **ISA v3.1 (`512×32`)** with
    - **Unbounded `k-induction` (`formal/pe_fetch.sby`):** `fetch_prove` proves exact 2-stage SRAM credit conservation (`skid_occ + sram_ren + sram_rd_s1 <= 2` in `FETCH_RUN`), PC chain continuity, end-to-end symbolic `512×32` SRAM integrity, and `ena==0` freeze; `fetch_cover` witnesses 5 distinct pipeline trajectories (`skid_occ == 2`, `.wrap`, branch refill, tags, parity error).
    - **System Bounded Safety & Cover (`formal/pe_formal.sby`) + Z3 Line-Code Prover (`tools/linecode_verify.py`):** Proves FIFO bounds, U-PLSE stuffer/destuffer & `plse_hold`, 9-bit `pc_out < 512`, `XBAR_OD_MASK`/`PLSE_PAT_MATCH`/`BYPASS_PADS`, `rst_sync_n` release, shared `IRQ_FLAGS`, and 9+ binary line-code invertibility / CDR drift bounds.
 2. **Clean-Room Cross-Agent & Differential Co-Simulation (`Verilator 5.051` + `Cocotb`):**
-   - **Isolated Clean-Room Reference (`test/clean_golden.py`, `T2.5`–`T3.4a`):** Authored strictly from [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) with zero access to `src/`. Matched RTL across **`106,100` active randomized ISA v3.1/v3.5 cycles (`1,132,180` total clocks incl. SPI & random `@FAULT`/`INJ_CTRL`, `0` mismatches)** plus X-poisoned uninitialized SRAM prefetch & tile-deselection reload tests (`test/test_t25_clean_room.py` `4/4 PASS`).
-   - **Full Regression Suite (All Passing w/ Behavioral `3× 512×32` SRAMs):** `test_golden.py` (`13/13 OK`), `test_linecode_verify.py` (`4/4 OK` + Z3 in CI), `test_t22b_fetch_core.py` (`4/4 PASS`), `test_t23_top_v31.py` (`8/8 PASS`), `verilator_harness.py` (`36/36 PASS` across base + `T3.1` + `T3.3` + `T3.4a`), and `pico_harness.py` Verilator RTL check (`0xA55A` + UART TX).
-3. **Physical Design & Post-Layout Gate-Level Sign-Off (`T2.6` Run `49263969836` on `main`; `T3.4a-GDS` Run `50148582413` on `s3/uplse-v31`):**
+   - **Isolated Clean-Room Reference (`test/clean_golden.py`, `T2.5`–`T3.5`):** Authored strictly from [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) with zero access to `src/`. Matched RTL across **`106,100` active randomized ISA v3.1/v3.5 cycles (`1,132,180` total clocks incl. SPI & random `@FAULT`/`INJ_CTRL`, `0` mismatches)** plus X-poisoned uninitialized SRAM prefetch, Wire Memory, Assertion, and PRNG tests (`test/test_t25_clean_room.py` `6/6 PASS`).
+   - **Full Regression Suite (All Passing w/ Behavioral `3× 512×32` SRAMs):** `test_golden.py` (`13/13 OK`), `test_linecode_verify.py` (`4/4 OK` + Z3 in CI), `test_t22b_fetch_core.py` (`4/4 PASS`), `test_t23_top_v31.py` (`8/8 PASS`), `verilator_harness.py` (`45/45 PASS` across base + `T3.1` + `T3.3` + `T3.4a`–`T3.4d`), and `pico_harness.py` Verilator RTL check (`0xA55A` + UART TX).
+3. **Physical Design & Post-Layout Gate-Level Sign-Off (`T3.5` Run `51819115355`; `T3.4a-GDS` Run `50148582413`; `T2.6` Run `49263969836`):**
    - **`SramClassic` + `ExtendPowerStripes` + `BufferSramBoundary`:**
-     - **`T3.4a-GDS` (`930afaf`, Run `50148582413`):** Closed **`64.03 MHz`** slow (`+0.9761 ns` overall / `+1.1287 ns` r2r), **`101.20 MHz`** typ, **`152.47 MHz`** fast (`+0.1577 ns` hold) across `34,430` stdcells + `3×` `512×32` SRAMs (`56.24%` total util, `<= 0.006405 pF` SRAM pins), `0` max-slew / `0` max-cap across all 3 corners, `0` DRT/KLayout DRC, `0` Netgen LVS, `0` Antenna/Overlap, `100%` IR-drop (`0.604 mV`), `precheck` **PASS**, and **`36/36` structural `gl_test` PASS** (`28.36 ms` w/ `-DFUNCTIONAL` IHP cell + SRAM Verilog models).
+     - **`T3.5` (`5f22321`, Tag `v3.5-t35-green`, Run `51819115355`):** Feature-complete U-PLSE v3.5 on **Floorplan S2-wide** closed **`60.85 MHz`** slow (`+0.232 ns` setup, `+0.469 ns` hold), **`97.63 MHz`** typ (`+5.515 ns`), **`147.89 MHz`** fast (`+8.135 ns`, `+0.158 ns` hold) across `35,902` stdcells + `3× 512×32` SRAMs (`60.03%` total / `50.16%` stdcell util, `2,438,200 µm` routed WL), **`0` setup/hold/slew/cap/DRC/LVS/Antenna/Overlap**, `2` soft fanout (`<= 15`), `100%` IR-drop (`1.28 mV` VPWR / `0.529 mV` VGND), `precheck` **PASS**, and **`45/45` structural `gl_test` PASS**.
+     - **`T3.4a-GDS` (`930afaf`, Run `50148582413`):** Closed **`64.03 MHz`** slow (`+0.9761 ns`), `+0.1577 ns` fast hold, `34,430` stdcells (`56.24%` total util), `0.604 mV` IR-drop, `precheck` **PASS**, and `36/36` `gl_test` **PASS**.
      - **`T2.6` (`1192892`, Run `49263969836` on `main`):** Closed **`66.40 MHz`** slow (`+1.6060 ns`), `+0.2015 ns` fast hold, `30,659` stdcells (`52.43%` total util), `0.551 mV` IR-drop, and `22/22` `gl_test`.
 
 ---
@@ -165,7 +177,8 @@ python3 test/test_t22b_fetch_core.py
 python3 test/test_t23_top_v31.py
 python3 test/verilator_harness.py --module \
   test_core test_plse test_uart test_spi test_i2c test_usb test_protocols \
-  test_t31_fsm_lut test_t33_cdr_destuff_crc32 test_t34a_generic_faults test_t34b_wire_mem
+  test_t31_fsm_lut test_t33_cdr_destuff_crc32 test_t34a_generic_faults test_t34b_wire_mem \
+  test_t34c_assert test_t34d_prng
 python3 test/test_t25_clean_room.py
 ```
 
@@ -185,4 +198,4 @@ The ASIC connects directly to a Tiny Tapeout carrier / **Raspberry Pi Pico 2 (RP
 - **Dedicated Outputs (`uo_out[7:0]`):** `[0]=HOST_MISO`, `[1]=STATUS_IRQ`, `[7:2]=PROTO_OUT[5:0]`
 - **Bidirectional (`uio[7:0]`):** `[7:0]=PROTO_IO[7:0]`
 
-> **Verification Summary (Honest Executed Scope):** Local Verilator regressions (`13/13` golden, `4/4` `T2.2b`, `8/8` `T2.3`, `40/40` differential harness incl. `T3.4b` 1,526 B MTU `STREAM`/RLE/REPLAY, `5/5` clean-room `106.1k` cycles + `T3.4b` Wire Memory) and strict `-Wall` & `-DFORMAL --assert` lint (`0` warnings) all pass locally on `s3/uplse-v31` (`T3.4b`). `T2.6` (`1192892` on `main`) and `T3.4a-GDS` (`930afaf` on `s3/uplse-v31`, Run `50148582413` `64.03 MHz` / `precheck` PASS / `36/36` `gl_test`) are CI-signed off; `T3.4b` CI (`test`/`docs`) runs upon push, with `T3.5` GDS hardening scheduled after `T3.4c`–`T3.4d`. See [`docs/TIMING_CLOSURE.md`](TIMING_CLOSURE.md) §6.6–§6.7 and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md) for exact metrics and caught bugs.
+> **Verification Summary (Honest Executed Scope):** On `s3/uplse-v31` (**Tag `v3.5-t35-green`, Commit `5f22321`, Dec 25, 2026**), **`T3.5` Physical Reality Checkpoint #2** is **100% GREEN** across `gds` (**`51819115355`**: `60.85 MHz` slow, `0` setup/hold/slew/cap/DRC/LVS/Antenna/Overlap, `1.28 mV` IR-drop, `35,902` stdcells, `precheck` **PASS**, **`45/45` `gl_test` PASS**), `test` (**`51819115444`**), and `docs` (**`51819115408`**). See [`docs/TIMING_CLOSURE.md`](TIMING_CLOSURE.md) §6.6–§6.19 and [`docs/AI_VERIFICATION_LOG.md`](AI_VERIFICATION_LOG.md) for exact metrics and caught bugs (`BUG-01..BUG-29`).
