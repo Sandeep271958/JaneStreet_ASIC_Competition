@@ -21,9 +21,9 @@ fifo_bmc: depth 12
 fifo_cover: mode cover
 fifo_cover: depth 12
 crossbar_bmc: mode bmc
-crossbar_bmc: depth 8
+crossbar_bmc: depth 12
 crossbar_cover: mode cover
-crossbar_cover: depth 8
+crossbar_cover: depth 12
 plse_bmc: mode bmc
 plse_bmc: depth 10
 plse_cover: mode cover
