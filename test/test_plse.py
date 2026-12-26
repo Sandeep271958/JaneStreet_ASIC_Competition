@@ -29,6 +29,7 @@ from sim_golden import (
     ProtocolEmulatorGolden,
     RegAddr,
     compute_crc_reference,
+    host_align_crc,
     pack_crc_ctrl,
     pack_plse_cfg,
     pack_wrap_end,
@@ -257,12 +258,14 @@ async def run_test_crc_1000_payloads_and_rtl_readback(adapter: DutAdapter) -> No
     for width, poly, init, reflect, xor_out in configs:
         for _ in range(250):
             bits = [rng.randint(0, 1) for _ in range(rng.randint(16, 128))]
-            plse.crc_poly = poly
-            plse.crc_init = init
-            plse.set_crc_ctrl(pack_crc_ctrl(width=width, en=True, reflect=reflect, reset=True))
+            poly_a, init_a, _ = host_align_crc(poly, init, width, reflect=reflect)
+            plse.crc_poly = poly_a
+            plse.crc_init = init_a
+            plse.set_crc_ctrl(pack_crc_ctrl(en=True, reflect=reflect, reset=True))
             for b in bits:
                 plse.step_crc(b)
-            hw = plse.crc_reg ^ xor_out
+            hw_raw = plse.crc_reg if reflect else ((plse.crc_reg >> (32 - width)) & ((1 << width) - 1))
+            hw = hw_raw ^ xor_out
             ref = compute_crc_reference(bits, poly, init, width, reflect=reflect, xor_out=xor_out)
             assert hw == ref, f"CRC width={width} mismatch: hw=0x{hw:X} ref=0x{ref:X}"
 
@@ -288,13 +291,14 @@ async def run_test_crc_1000_payloads_and_rtl_readback(adapter: DutAdapter) -> No
         cyc = await _spi_write_reg(
             adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.DIRECT), 2, cyc
         )
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly, 4, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init, 4, cyc)
+        poly_a, init_a, _ = host_align_crc(poly, init, width, reflect=reflect)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly_a, 4, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init_a, 4, cyc)
         cyc = await _spi_write_reg(
             adapter,
             golden,
             RegAddr.CORE0_PLSE_CTRL,
-            pack_crc_ctrl(width=width, en=True, reflect=reflect, reset=True),
+            pack_crc_ctrl(en=True, reflect=reflect, reset=True),
             1,
             cyc,
         )
@@ -307,7 +311,8 @@ async def run_test_crc_1000_payloads_and_rtl_readback(adapter: DutAdapter) -> No
             cyc += 1
         cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x00, False, cyc)
 
-        rtl_crc, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
+        rtl_crc_raw, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
+        rtl_crc = rtl_crc_raw if reflect else ((rtl_crc_raw >> (32 - width)) & ((1 << width) - 1))
         bits = [((payload_word >> i) & 1) if shift_dir else ((payload_word >> (15 - i)) & 1) for i in range(16)]
         expected = compute_crc_reference(bits, poly, init, width, reflect=reflect, xor_out=0)
         assert rtl_crc == expected, f"RTL CRC mismatch (width={width}): RTL=0x{rtl_crc:X}, Ref=0x{expected:X}"
@@ -336,9 +341,10 @@ async def run_test_usb_ls_tx_differential(adapter: DutAdapter) -> None:
         2,
         cyc,
     )
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(width=16, reflect=True), 1, cyc)
+    p_usb, i_usb, _ = host_align_crc(0x8005, 0xFFFF, 16, reflect=True)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, p_usb, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, i_usb, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(reflect=True), 1, cyc)
 
     # Word 0: {PID=0xC3 (DATA0), SYNC=0x80}; Word 1: Payload=0xFFFF (triggers USB bit stuffing!)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xC380, True, cyc)
@@ -435,9 +441,10 @@ async def run_test_can_and_eth_tx_differential(adapter: DutAdapter) -> None:
         2,
         cyc,
     )
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x4599, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0x0000, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(width=15), 1, cyc)
+    p_can, i_can, _ = host_align_crc(0x4599, 0x0000, 15, reflect=False)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, p_can, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, i_can, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(), 1, cyc)
 
     # Word 0 = 0x00A5 (starts with SOF=0 followed by 8 zeros -> tests 0-stuffing!), Word 1 = 0xFF00
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0x00A5, True, cyc)

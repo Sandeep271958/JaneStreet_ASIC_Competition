@@ -24,6 +24,7 @@ from sim_golden import (
     ProtocolEmulatorGolden,
     RegAddr,
     compute_crc_reference,
+    host_align_crc,
     pack_crc_ctrl,
     pack_plse_cfg,
     pack_wrap_end,
@@ -345,13 +346,15 @@ class TestGoldenCoreAndPlse(unittest.TestCase):
                 n_bits = rng.randint(8, 64)
                 bits = [rng.randint(0, 1) for _ in range(n_bits)]
 
-                plse.crc_poly = poly
-                plse.crc_init = init
-                plse.set_crc_ctrl(pack_crc_ctrl(width=width, en=True, reflect=reflect, reset=True))
+                poly_a, init_a, _ = host_align_crc(poly, init, width, reflect=reflect)
+                plse.crc_poly = poly_a
+                plse.crc_init = init_a
+                plse.set_crc_ctrl(pack_crc_ctrl(en=True, reflect=reflect, reset=True))
                 for b in bits:
                     plse.step_crc(b)
 
-                hw_crc = plse.crc_reg ^ xor_out
+                hw_raw = plse.crc_reg if reflect else ((plse.crc_reg >> (32 - width)) & ((1 << width) - 1))
+                hw_crc = hw_raw ^ xor_out
                 ref_crc = compute_crc_reference(bits, poly, init, width, reflect=reflect, xor_out=xor_out)
                 self.assertEqual(hw_crc, ref_crc)
 

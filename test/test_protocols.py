@@ -18,6 +18,7 @@ from sim_golden import (
     PIN_UNMAPPED,
     ProtocolEmulatorGolden,
     RegAddr,
+    host_align_crc,
     pack_crc_ctrl,
     pack_plse_cfg,
     pack_wrap_end,
@@ -102,9 +103,10 @@ async def run_test_runtime_protocol_switching(adapter: DutAdapter) -> None:
         2,
         cyc,
     )
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(width=16, reflect=True), 1, cyc)
+    p_usb, i_usb, _ = host_align_crc(0x8005, 0xFFFF, 16, reflect=True)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, p_usb, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, i_usb, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(reflect=True), 1, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0xC380, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0x1234, True, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, False, cyc)
@@ -217,12 +219,12 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
         (RegAddr.CORE0_PLSE_CFG, 0x1A5A, 2, 0x1A5A),
         (RegAddr.CORE0_PLSE_POLY, 0x04C1A55A, 4, 0x04C1A55A),
         (RegAddr.CORE0_PLSE_INIT, 0xCAFE5AA5, 4, 0xCAFE5AA5),
-        (RegAddr.CORE0_PLSE_CTRL, 0xFF, 1, 0xBF),
+        (RegAddr.CORE0_PLSE_CTRL, 0xFF, 1, 0xBC),
         (RegAddr.CORE0_PLSE_FILT, 0x0F, 1, 0x0F),
         (RegAddr.CORE1_PLSE_CFG, 0x0CA5, 2, 0x0CA5),
         (RegAddr.CORE1_PLSE_POLY, 0x10211021, 4, 0x10211021),
         (RegAddr.CORE1_PLSE_INIT, 0x1234A55A, 4, 0x1234A55A),
-        (RegAddr.CORE1_PLSE_CTRL, 0xDF, 1, 0x9F),
+        (RegAddr.CORE1_PLSE_CTRL, 0xDF, 1, 0x9C),
         (RegAddr.CORE1_PLSE_FILT, 0x0F, 1, 0x0F),
         (RegAddr.WIRE_MEM_CFG, 0xA51A, 2, 0xA51A),
         (RegAddr.WIRE_MEM_CFG, 0x0000, 2, 0x0000),
@@ -334,9 +336,10 @@ async def run_test_register_map_and_coverage_closure(adapter: DutAdapter) -> Non
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog_c0.wrap_target), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog_c0.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.DIRECT), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x0007, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0x00FF, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(width=8, en=True, direction=0), 1, cyc)
+    p_crc8, i_crc8, _ = host_align_crc(0x0007, 0x00FF, 8, reflect=True)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, p_crc8, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, i_crc8, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=True, reflect=True, direction=0), 1, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_FILT, 0x00, False, cyc)
 
     # Core 1 config: IN base=20 (ui_in[4..7] + wrap)

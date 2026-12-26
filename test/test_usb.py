@@ -17,6 +17,7 @@ from sim_golden import (
     LineMode,
     ProtocolEmulatorGolden,
     RegAddr,
+    host_align_crc,
     pack_crc_ctrl,
     pack_plse_cfg,
     pack_wrap_end,
@@ -68,9 +69,10 @@ async def run_test_usb_get_descriptor_handshake(adapter: DutAdapter) -> None:
     cyc = await _spi_write_reg(
         adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(LineMode.NRZI, stuff_n=6, stuff_pol=0, diff_out=True), 2, cyc
     )
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(width=16, reflect=True), 1, cyc)
+    p_usb, i_usb, _ = host_align_crc(0x8005, 0xFFFF, 16, reflect=True)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, p_usb, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, i_usb, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(reflect=True), 1, cyc)
 
     # Core 1 RX config (sample {D-, D+} at bit centers with autopush=1, thresh=16)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 3, True, cyc)

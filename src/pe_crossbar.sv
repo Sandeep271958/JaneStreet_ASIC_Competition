@@ -23,7 +23,8 @@ module pe_crossbar (
     input  wire [7:0]  xbar_ctrl,   // [0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=CHAIN_CLR
     input  wire [7:0]  xbar_od_mask, // Generic per-pin open-drain mask across uio[7:0]
     input  wire [7:0]  irq_flags,
-    input  wire        alert_irq,    // Breakpoint / trace-full / assert alert OR'd onto STATUS_IRQ
+    input  wire        alert_irq,    // Breakpoint / parity / trace-full / assert alert OR'd onto STATUS_IRQ
+    input  wire        assert_hiz_active, // Registered reflex Hi-Z release for uio_oe
     input  wire [5:0]  assert_ext_trig_mask, // Registered 1-clk PROTO_OUT scope trigger
     input  wire        spi_miso_out,
 
@@ -31,11 +32,13 @@ module pe_crossbar (
     input  wire [7:0]  ui_in,
     input  wire [7:0]  uio_in,
 
-    // Registered core outputs (used for internal loopback into the peer core)
+    // Registered core outputs (used for internal loopback into the peer core & overlap check)
     input  wire [23:0] c0_eff_mask,
     input  wire [23:0] c0_eff_val,
+    input  wire [7:0]  c0_eff_oe_val,
     input  wire [23:0] c1_eff_mask,
     input  wire [23:0] c1_eff_val,
+    input  wire [7:0]  c1_eff_oe_val,
 
     // Combinational next-state core/U-PLSE outputs (registered at pad boundary)
     input  wire [23:0] c0_next_out_mask,
@@ -59,6 +62,7 @@ module pe_crossbar (
     output wire        ext_trig_sync,
     output wire [15:0] trace_bus,
     output wire [15:0] assert_bus,
+    output wire        drive_fight_err,
 
     // Registered Tiny Tapeout physical pad outputs
     output wire [7:0]  uo_out,
@@ -88,8 +92,9 @@ module pe_crossbar (
 
     wire [23:0] ext_bus = {ui_in_sync1_q, uo_out, uio_in_sync1_q};
     assign ext_trig_sync = ui_in_sync1_q[3];
+    // S3: Unified observation bus exposes PROTO_IN[1:0] and removes MISO/IRQ self-observation
     assign trace_bus     = {ext_bus[15:10], ext_bus[21:20], ext_bus[7:0]};
-    assign assert_bus    = ext_bus[15:0];
+    assign assert_bus    = trace_bus;
 
     // Internal self-test loopback routing (bypasses external 2-FF sync on peer-driven pins)
     assign c1_pin_in_raw = xbar_ctrl[0] ? ((ext_bus & ~c0_eff_mask) | (c0_eff_val & c0_eff_mask)) : ext_bus;
@@ -124,6 +129,11 @@ module pe_crossbar (
             end
         end
 
+        // Registered reflex hiz_on_hit releases bidirectional pads without blanking PROTO_OUT
+        if (assert_hiz_active) begin
+            next_uio_oe = 8'h00;
+        end
+
         // BYPASS_PADS suppresses protocol pad toggling during internal self-test
         if (xbar_ctrl[3]) begin
             next_uio_oe         = 8'h00;
@@ -131,32 +141,74 @@ module pe_crossbar (
         end
     end
 
+    // (d') Strictly registered per-pin push-pull drive-fight (6-cycle static debounce)
+    //      & internal dual-core push-pull / dedicated-output mask-overlap detector
+    logic [7:0] prev_uio_oe_q, prev_uio_out_q;
+    logic [2:0] df_cnt_q [0:7];
+    logic       ext_drive_fight_q;
+    logic       int_mask_overlap_q;
+    logic [7:0] per_pin_df_hit;
+
+    always_comb begin : comb_drive_fight
+        logic pin_static;
+        logic pin_pp_mm;
+        for (int i = 0; i < 8; i = i + 1) begin
+            pin_static = (uio_oe[i] == prev_uio_oe_q[i]) && (uio_out[i] == prev_uio_out_q[i]);
+            pin_pp_mm  = uio_oe[i] && !xbar_od_mask[i] && (uio_out[i] != uio_in_sync1_q[i]);
+            per_pin_df_hit[i] = pin_static && pin_pp_mm && (df_cnt_q[i] >= 3'd5);
+        end
+    end
+
+    assign drive_fight_err = ext_drive_fight_q | int_mask_overlap_q;
+
     wire _unused_xbar = &{xbar_ctrl[7:4], xbar_ctrl[2], comb_val[23:16], comb_val[8], comb_oe[23:8]};
 
     assign uo_out = {uo_out_r, spi_miso_out};
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            uo_out_r <= 7'h00;
-            uio_out  <= 8'h00;
-            uio_oe   <= 8'h00;
+            uo_out_r           <= 7'h00;
+            uio_out            <= 8'h00;
+            uio_oe             <= 8'h00;
+            prev_uio_oe_q      <= 8'h00;
+            prev_uio_out_q     <= 8'h00;
+            ext_drive_fight_q  <= 1'b0;
+            int_mask_overlap_q <= 1'b0;
+            for (int i = 0; i < 8; i = i + 1) begin
+                df_cnt_q[i] <= 3'd0;
+            end
         end else if (ena) begin
-            uo_out_r <= next_uo_out_hi;
-            uio_out  <= next_uio_out;
-            uio_oe   <= next_uio_oe;
+            uo_out_r       <= next_uo_out_hi;
+            uio_out        <= next_uio_out;
+            uio_oe         <= next_uio_oe;
+            prev_uio_oe_q  <= uio_oe;
+            prev_uio_out_q <= uio_out;
+            for (int i = 0; i < 8; i = i + 1) begin
+                if ((uio_oe[i] == prev_uio_oe_q[i]) && (uio_out[i] == prev_uio_out_q[i]) &&
+                    uio_oe[i] && !xbar_od_mask[i] && (uio_out[i] != uio_in_sync1_q[i])) begin
+                    df_cnt_q[i] <= (df_cnt_q[i] == 3'd7) ? 3'd7 : (df_cnt_q[i] + 3'd1);
+                end else begin
+                    df_cnt_q[i] <= 3'd0;
+                end
+            end
+            ext_drive_fight_q  <= |per_pin_df_hit;
+            int_mask_overlap_q <= |(c0_eff_mask[15:10] & c1_eff_mask[15:10]) ||
+                                  |(c0_eff_oe_val & c1_eff_oe_val & ~xbar_od_mask);
         end
     end
 
 `ifdef FORMAL
     pe_crossbar_formal u_formal_crossbar (
-        .clk          (clk),
-        .rst_n        (rst_n),
-        .ena          (ena),
-        .xbar_ctrl    (xbar_ctrl),
-        .xbar_od_mask (xbar_od_mask),
-        .uo_out       (uo_out),
-        .uio_out      (uio_out),
-        .uio_oe       (uio_oe)
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .ena               (ena),
+        .xbar_ctrl         (xbar_ctrl),
+        .xbar_od_mask      (xbar_od_mask),
+        .assert_hiz_active (assert_hiz_active),
+        .ext_drive_fight_q (ext_drive_fight_q),
+        .uo_out            (uo_out),
+        .uio_out           (uio_out),
+        .uio_oe            (uio_oe)
     );
 `endif
 

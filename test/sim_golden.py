@@ -275,16 +275,41 @@ def pack_crc_ctrl(
     reflect: bool = False,
     reset: bool = False,
     direction: int = 0,
+    xorout_inv: bool = False,
+    rd_residue_sel: bool = False,
 ) -> int:
-    """Pack unified PLSE_CRC_CTRL (8b) using the v3.1 width enum."""
-    w_map = {5: 0b000, 8: 0b001, 15: 0b010, 16: 0b011, 32: 0b100}
-    w_sel = w_map.get(width, 0b011)
+    """Pack v3.6 PLSE_CRC_CTRL (8b, mask 0xBC): [7]=dir,[6]=rst,[5]=refl,[4]=en,[3]=xorout_inv,[2]=rd_res."""
+    _ = width  # v3.6 is width-agnostic (1-32b) via host alignment
     return (
         ((direction & 1) << 7)
         | ((1 if reset else 0) << 6)
         | ((1 if reflect else 0) << 5)
         | ((1 if en else 0) << 4)
-        | w_sel
+        | ((1 if xorout_inv else 0) << 3)
+        | ((1 if rd_residue_sel else 0) << 2)
+    )
+
+
+def host_align_crc(
+    poly: int,
+    init: int,
+    width: int,
+    reflect: bool = False,
+    residue: int = 0,
+) -> Tuple[int, int, int]:
+    """Return host-aligned (poly32, init32, residue32) for the v3.6 width-agnostic 32-bit CRC."""
+    mask = (1 << width) - 1
+    if reflect:
+        return (
+            bitrev(poly & mask, width) & 0xFFFF_FFFF,
+            bitrev(init & mask, width) & 0xFFFF_FFFF,
+            residue & 0xFFFF_FFFF,
+        )
+    shift = 32 - width
+    return (
+        ((poly & mask) << shift) & 0xFFFF_FFFF,
+        ((init & mask) << shift) & 0xFFFF_FFFF,
+        ((residue & mask) << shift) & 0xFFFF_FFFF,
     )
 
 
@@ -370,12 +395,16 @@ class PlseModel:
     tx_fsm_lut: List[int] = field(default_factory=_default_tx_fsm_lut)
     rx_fsm_lut: List[int] = field(default_factory=_default_rx_fsm_lut)
 
-    crc_poly: int = 0x0000_8005
-    crc_init: int = 0x0000_FFFF
-    crc_width: int = 16
-    crc_ctrl_raw: int = 0x03
+    crc_poly: int = 0x8005_0000
+    crc_init: int = 0xFFFF_0000
+    crc_residue: int = 0x0000_0000
+    crc_ctrl_raw: int = 0x00
     crc_en: bool = False
+    crc_en_prev: bool = False
+    crc_mismatch_q: bool = False
     crc_reflect: bool = False
+    crc_xorout_inv: bool = False
+    crc_rd_residue_sel: bool = False
     crc_dir: int = 0
     rx_crc_inv: bool = False
 
@@ -396,7 +425,7 @@ class PlseModel:
     cur_sym_h2: int = 0
     stuff_cnt: int = 0
     last_bit: int = 0
-    crc_reg: int = 0xFFFF
+    crc_reg: int = 0xFFFF_0000
 
     active_tx: bool = False
     force_raw: bool = False
@@ -437,8 +466,12 @@ class PlseModel:
         self.stuff_cnt = 0
         self.last_bit = 0
         self.crc_en = False
+        self.crc_en_prev = False
+        self.crc_mismatch_q = False
         self.rx_crc_inv = False
-        self.crc_reg = self.crc_init & self._crc_mask()
+        self.crc_reg = self.crc_init & 0xFFFF_FFFF
+        if clear_luts:
+            self.crc_residue = 0
         self.active_tx = False
         self.force_raw = False
         self.tx_p = 0
@@ -470,35 +503,37 @@ class PlseModel:
         self.filt_hist = [[0] * 5 for _ in range(24)]
         self.filt_out = [0] * 24
 
-    def _crc_mask(self) -> int:
-        w = self.crc_width if self.crc_width in (5, 8, 15, 16, 32) else 16
-        return (1 << w) - 1
+    @property
+    def crc_val_out(self) -> int:
+        if self.crc_rd_residue_sel:
+            return self.crc_residue & 0xFFFF_FFFF
+        if self.crc_dir == 0 and self.crc_xorout_inv:
+            return (~self.crc_reg) & 0xFFFF_FFFF
+        return self.crc_reg & 0xFFFF_FFFF
 
     @property
     def crc_mismatch(self) -> bool:
-        return bool(self.crc_dir == 1 and (self.crc_reg & 0xFFFF_FFFF) != 0)
+        return bool(self.crc_mismatch_q)
 
     def reset_crc(self) -> None:
-        self.crc_reg = self.crc_init & self._crc_mask()
+        self.crc_reg = self.crc_init & 0xFFFF_FFFF
         self.rx_crc_inv = False
+        self.crc_mismatch_q = False
 
     def step_crc(self, bit: int) -> None:
         if not self.crc_en:
             return
-        w = self.crc_width if self.crc_width in (5, 8, 15, 16, 32) else 16
-        mask = (1 << w) - 1
         b = bit & 1
         if self.crc_reflect:
-            rpoly = bitrev(self.crc_poly & mask, w)
             lsb = self.crc_reg & 1
-            self.crc_reg = (self.crc_reg >> 1) & mask
+            self.crc_reg = (self.crc_reg >> 1) & 0xFFFF_FFFF
             if lsb ^ b:
-                self.crc_reg ^= rpoly
+                self.crc_reg = (self.crc_reg ^ self.crc_poly) & 0xFFFF_FFFF
         else:
-            msb = (self.crc_reg >> (w - 1)) & 1
-            self.crc_reg = (self.crc_reg << 1) & mask
+            msb = (self.crc_reg >> 31) & 1
+            self.crc_reg = (self.crc_reg << 1) & 0xFFFF_FFFF
             if msb ^ b:
-                self.crc_reg ^= self.crc_poly & mask
+                self.crc_reg = (self.crc_reg ^ self.crc_poly) & 0xFFFF_FFFF
 
     def write_fsm_port(self, addr: int, val: int) -> None:
         a = addr & 0x1F
@@ -553,15 +588,17 @@ class PlseModel:
         self.set_plse_cfg(pack_plse_cfg(mode, stuff_n, stuff_pol, diff_out))
 
     def set_crc_ctrl(self, val: int) -> None:
-        self.crc_ctrl_raw = val & 0xBF
-        w_map = {0: 5, 1: 8, 2: 15, 3: 16, 4: 32}
-        self.crc_width = w_map.get(val & 0x7, 16)
+        self.crc_ctrl_raw = val & 0xBC
+        self.crc_rd_residue_sel = bool((val >> 2) & 1)
+        self.crc_xorout_inv = bool((val >> 3) & 1)
         self.crc_en = bool((val >> 4) & 1)
         self.crc_reflect = bool((val >> 5) & 1)
         self.crc_dir = (val >> 7) & 1
         self.rx_crc_inv = False
         if (val >> 6) & 1:
             self.reset_crc()
+        elif self.crc_dir == 0:
+            self.crc_mismatch_q = False
 
     def get_filt_ctrl(self) -> int:
         return (
@@ -727,7 +764,8 @@ class PlseModel:
         if not is_stuffed and self.crc_dir == 0:
             self.step_crc(b)
             if do_corrupt:
-                self.crc_reg = (self.crc_reg ^ 1) & self._crc_mask()
+                flip_bit = 0x0000_0001 if self.crc_reflect else 0x8000_0000
+                self.crc_reg = (self.crc_reg ^ flip_bit) & 0xFFFF_FFFF
 
         fsm_bit = b if is_stuffed else (b ^ (1 if do_invert else 0))
 
@@ -824,9 +862,19 @@ class PlseModel:
         rx_pre_valid: bool = True,
         rx_valid_eff: bool = True,
         inline_rx_rst: bool = False,
+        crc_rst_this_cycle: bool = False,
+        pre_crc_en: Optional[bool] = None,
     ) -> None:
         if not core_en:
             self.rx_cdr_armed = False
+            if self.crc_dir == 0 or crc_rst_this_cycle:
+                self.crc_mismatch_q = False
+            else:
+                was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
+                if was_en and not self.crc_en:
+                    if (self.crc_reg & 0xFFFF_FFFF) != (self.crc_residue & 0xFFFF_FFFF):
+                        self.crc_mismatch_q = True
+            self.crc_en_prev = self.crc_en
             return
         self.prev_rx_wire = rx_wire_filt & 1
         self.rx_cdr_armed = True
@@ -858,9 +906,7 @@ class PlseModel:
             self.rx_expect_stuff = False
             self.rx_expect_val = 0
             self.rx_stuff_err = False
-            return
-
-        if rx_sample_en:
+        elif rx_sample_en:
             if self.rx_fsm_en:
                 self.rx_fsm_state = rx_entry & 0x3
                 if (rx_entry >> 4) & 1:
@@ -902,6 +948,15 @@ class PlseModel:
 
             if rx_valid_eff and self.crc_en and self.crc_dir == 1:
                 self.step_crc((rx_pre_bit ^ (1 if self.rx_crc_inv else 0)) & 1)
+
+        if self.crc_dir == 0 or crc_rst_this_cycle:
+            self.crc_mismatch_q = False
+        else:
+            was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
+            if was_en and not self.crc_en:
+                if (self.crc_reg & 0xFFFF_FFFF) != (self.crc_residue & 0xFFFF_FFFF):
+                    self.crc_mismatch_q = True
+        self.crc_en_prev = self.crc_en
 
     def filter_inputs(self, raw_bus: int) -> int:
         if not self.deglitch_en:
@@ -1545,6 +1600,8 @@ class CoreModel:
             return actions
 
         # Pre-edge state reads
+        pre_crc_en_now = self.plse.crc_en
+        crc_rst_inline_now = False
         filt_in = self.plse.filter_inputs(raw_inputs)
         rx_wire_filt = self.plse.get_rx_wire(filt_in, peer_tx_in)
         rx_lut_entry = self.plse.eval_rx_lut(rx_wire_filt, self.cdr_en)
@@ -1602,13 +1659,14 @@ class CoreModel:
             elif self.delay_cnt > 0:
                 self.delay_cnt -= 1
                 self.stalled = False
+            elif act_parity:
+                self.sram_parity_err = True
+                self.stalled = True
             elif act_brkpt and not self.brkpt_step_armed:
                 next_brkpt_hit = True
                 self.stalled = True
             else:
                 self.stalled = False
-                if act_parity:
-                    self.sram_parity_err = True
                 self._apply_sideset(side)
                 was_exec_pending = self.exec_pending
                 self.exec_pending = False
@@ -1697,7 +1755,7 @@ class CoreModel:
                     elif src == 6:
                         sv = self._read_status(filt_in)
                     else:
-                        sv = self.plse.crc_reg & 0xFFFF
+                        sv = self.plse.crc_val_out & 0xFFFF
 
                     if use_rx_plse and not rx_valid_now:
                         rx_sample_en = True
@@ -1765,7 +1823,8 @@ class CoreModel:
                                 if self.plse.crc_en and self.plse.crc_dir == 0:
                                     self.plse.step_crc(val & 1)
                                 if do_corrupt and self.plse.crc_dir == 0:
-                                    self.plse.crc_reg = (self.plse.crc_reg ^ 1) & self.plse._crc_mask()
+                                    flip_bit = 0x0000_0001 if self.plse.crc_reflect else 0x8000_0000
+                                    self.plse.crc_reg = (self.plse.crc_reg ^ flip_bit) & 0xFFFF_FFFF
                         elif dst == 1:
                             self.x = val
                         elif dst == 2:
@@ -1849,9 +1908,9 @@ class CoreModel:
                     elif src == 6:
                         sv = self.osr
                     elif src == 7:
-                        sv = self.plse.crc_reg & 0xFFFF
+                        sv = self.plse.crc_val_out & 0xFFFF
                     elif src == 8:
-                        sv = (self.plse.crc_reg >> 16) & 0xFFFF
+                        sv = (self.plse.crc_val_out >> 16) & 0xFFFF
                     elif src == 9:
                         sv = timestamp & 0xFFFF
                     elif src == 10:
@@ -1910,6 +1969,7 @@ class CoreModel:
                     elif dst == 7:
                         if data & 0x1:
                             self.plse.reset_crc()
+                            crc_rst_inline_now = True
                         self.plse.crc_en = bool((data >> 1) & 1)
                         self.plse.rx_crc_inv = bool((data >> 4) & 1)
                         if data & 0x4:
@@ -1944,7 +2004,7 @@ class CoreModel:
                     sb_code = opnd & 0x7
                     sa_map = [
                         self.x, self.y, self.osr, self.isr, 0,
-                        self.plse.crc_reg & 0xFFFF, self._read_status(filt_in), timestamp & 0xFFFF,
+                        self.plse.crc_val_out & 0xFFFF, self._read_status(filt_in), timestamp & 0xFFFF,
                     ]
                     sb_map = [self.x, self.y, self.osr, self.isr, 1, 2, 4, 8]
                     aa, bb = sa_map[sa_code], sb_map[sb_code]
@@ -2082,6 +2142,8 @@ class CoreModel:
             rx_pre_valid=rx_pre_valid,
             rx_valid_eff=bool(rx_valid_now),
             inline_rx_rst=inline_rx_rst,
+            crc_rst_this_cycle=crc_rst_inline_now,
+            pre_crc_en=pre_crc_en_now,
         )
 
         # Fetch / SRAM update
@@ -2136,6 +2198,18 @@ class CoreModel:
 
         return out_mask, out_val, oe_val
 
+    def get_effective_reg_oe(self) -> int:
+        base_oe = (self.pin_oe_val & (self.pin_oe_mask | self.pin_out_mask)) & 0xFF
+        if self.plse.is_shaping_active() and (self.plse.active_tx or self.plse.force_raw):
+            p = self.out_base
+            ovr = 0
+            if 0 <= p < 8:
+                ovr |= 1 << p
+            if self.plse.diff_out and 0 <= (p + 1) < 8:
+                ovr |= 1 << (p + 1)
+            return (base_oe | ovr) if self.plse.tx_oe else (base_oe & ~ovr)
+        return base_oe
+
 
 # ---------------------------------------------------------------------------
 # Full System Golden Model (Dual Core v3.1 + 3x SRAM + Crossbar + Host SPI)
@@ -2174,6 +2248,13 @@ class ProtocolEmulatorGolden:
         self._assert_viol_cnt = 0
         self._assert_log_locked = False
         self._assert_log = 0
+        self._assert_halt_cores_q = False
+        self._assert_arm_fault_q = False
+        self._prev_uio_oe_q = 0
+        self._prev_uio_out_q = 0
+        self._df_cnt_q = [0] * 8
+        self._ext_drive_fight_q = False
+        self._int_mask_overlap_q = False
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -2243,6 +2324,13 @@ class ProtocolEmulatorGolden:
         self._assert_viol_cnt = 0
         self._assert_log_locked = False
         self._assert_log = 0
+        self._assert_halt_cores_q = False
+        self._assert_arm_fault_q = False
+        self._prev_uio_oe_q = 0
+        self._prev_uio_out_q = 0
+        self._df_cnt_q = [0] * 8
+        self._ext_drive_fight_q = False
+        self._int_mask_overlap_q = False
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -2862,6 +2950,8 @@ class ProtocolEmulatorGolden:
             or c1.sram_parity_err
             or c0.rx_ovf
             or c1.rx_ovf
+            or c0.plse.crc_mismatch
+            or c1.plse.crc_mismatch
         )
         return (
             (any_err << 15)
@@ -2957,7 +3047,12 @@ class ProtocolEmulatorGolden:
         n_mp = [0] * 2
 
         for i in range(2):
-            r_en = bool((self.assert_ctrl >> i) & 1)
+            if i == 0:
+                r_en = bool(self.assert_ctrl & 0x1)
+            else:
+                r_en = bool((self.assert_ctrl >> 1) & 0x1) and (
+                    (not bool((self.assert_ctrl >> 14) & 0x1)) or bool(self._assert_sticky & 0x1)
+                )
             cfg = self._assert_sel_cfg[i]
             thr = self._assert_thresh[i]
             r_type = cfg & 0x7
@@ -3076,6 +3171,8 @@ class ProtocolEmulatorGolden:
                 n_cnt[i] = cnt_p1
 
         freeze_la = bool(rule_fire & ((self.assert_ctrl >> 4) & 0x3))
+        next_halt_cores = bool(rule_fire & ((self.assert_ctrl >> 2) & 0x3))
+        next_arm_fault = bool(rule_fire & ((self.assert_ctrl >> 6) & 0x3))
         ext_trig_mask = (
             (1 << trig_pin_sel)
             if (bool(rule_fire & ((self.assert_ctrl >> 12) & 0x3)) and trig_pin_sel <= 5)
@@ -3083,6 +3180,8 @@ class ProtocolEmulatorGolden:
         )
 
         # Sequential updates
+        self._assert_halt_cores_q = next_halt_cores
+        self._assert_arm_fault_q = next_arm_fault
         for i in range(2):
             if sel_cfg_wr_en and idx_sel == i:
                 self._assert_sel_cfg[i] = cfg_wdata & 0xFFFF_FFF7
@@ -3159,7 +3258,7 @@ class ProtocolEmulatorGolden:
         elif addr == RegAddr.STREAM_LEN:
             self.stream_len = v16 & 0x07FF
         elif addr == RegAddr.ASSERT_CTRL:
-            self.assert_ctrl = v16 & 0x3333
+            self.assert_ctrl = v16
         elif addr == RegAddr.ASSERT_IDX:
             self.assert_idx = v8 & 0x3D
         elif addr == RegAddr.ASSERT_SEL_CFG:
@@ -3193,9 +3292,11 @@ class ProtocolEmulatorGolden:
             elif off == 0x01:
                 c.div_frac = v8
             elif off == 0x02:
-                c.wrap_target_reg = v16
+                if not self.core_en[1 if is_c1 else 0]:
+                    c.wrap_target_reg = v16
             elif off == 0x03:
-                c.wrap_end_reg = v16
+                if not self.core_en[1 if is_c1 else 0]:
+                    c.wrap_end_reg = v16
             elif off == 0x04:
                 c.shift_ctrl_reg = v16
             elif off == 0x05:
@@ -3213,6 +3314,8 @@ class ProtocolEmulatorGolden:
                 c.plse.reset_crc()
             elif off == 0x0B:
                 c.plse.set_crc_ctrl(v8)
+            elif off == 0x0C:
+                c.plse.crc_residue = v32
             elif off == 0x0D:
                 c.plse.set_filt_ctrl(v8)
             elif off == 0x0E:
@@ -3252,7 +3355,7 @@ class ProtocolEmulatorGolden:
         if addr == RegAddr.STREAM_LEN:
             return self.stream_len & 0x07FF
         if addr == RegAddr.ASSERT_CTRL:
-            return self.assert_ctrl & 0x3333
+            return self.assert_ctrl & 0xFFFF
         if addr == RegAddr.ASSERT_STATUS:
             return self._assert_status_16()
         if addr == RegAddr.ASSERT_SEL_CFG:
@@ -3313,9 +3416,9 @@ class ProtocolEmulatorGolden:
             if off == 0x0A:
                 return c.plse.crc_init
             if off == 0x0B:
-                return c.plse.crc_ctrl_raw & 0xBF
+                return c.plse.crc_ctrl_raw & 0xBC
             if off == 0x0C:
-                return c.plse.crc_reg & 0xFFFF_FFFF
+                return c.plse.crc_val_out & 0xFFFF_FFFF
             if off == 0x0D:
                 return c.plse.get_filt_ctrl()
             if off == 0x0E:
@@ -3520,6 +3623,12 @@ class ProtocolEmulatorGolden:
             elif rwa == RegAddr.PRNG_SEED:
                 comb["prng_seed_wr_en"] = True
                 comb["prng_seed_wdata"] = rwd & 0xFFFF_FFFF
+            elif rwa == RegAddr.CORE0_CRC_VAL:
+                comb["c0_crc_res_wr_en"] = True
+                comb["crc_res_wdata"] = rwd & 0xFFFF_FFFF
+            elif rwa == RegAddr.CORE1_CRC_VAL:
+                comb["c1_crc_res_wr_en"] = True
+                comb["crc_res_wdata"] = rwd & 0xFFFF_FFFF
 
         comb["miso_bit_out"] = self._spi_miso_bit
         comb["next_miso_bit"] = next_miso_bit
@@ -3559,8 +3668,10 @@ class ProtocolEmulatorGolden:
 
         c0_m_reg, c0_v_reg, c0_oe_reg = self.cores[0].get_effective_outputs()
         c0_oe_mask_reg = self.cores[0].pin_oe_mask
+        c0_eff_reg_oe = self.cores[0].get_effective_reg_oe()
         c1_m_reg, c1_v_reg, c1_oe_reg = self.cores[1].get_effective_outputs()
         c1_oe_mask_reg = self.cores[1].pin_oe_mask
+        c1_eff_reg_oe = self.cores[1].get_effective_reg_oe()
 
         c1_in_bus = ((ext_bus & ~c0_m_reg) | (c0_v_reg & c0_m_reg)) if (self.xbar_ctrl & 0x01) else ext_bus
         c0_in_bus = ((ext_bus & ~c1_m_reg) | (c1_v_reg & c1_m_reg)) if (self.xbar_ctrl & 0x02) else ext_bus
@@ -3576,14 +3687,20 @@ class ProtocolEmulatorGolden:
         c1_rx_front_now = self.cores[1].rx_fifo[0] if self.cores[1].rx_fifo else 0
         pre_c0_brkpt = self.cores[0].brkpt_hit
         pre_c1_brkpt = self.cores[1].brkpt_hit
+        pre_c0_parity = self.cores[0].sram_parity_err
+        pre_c1_parity = self.cores[1].sram_parity_err
         pre_trace_full = self._trace_full_q
         pre_trace_busy = self._trace_busy()
         pre_trace_bus = (((self.uo_out >> 2) & 0x3F) << 10) | (((sync_ui_in >> 4) & 0x3) << 8) | (sync_uio_in & 0xFF)
-        pre_assert_bus = ext_bus & 0xFFFF
-        pre_c0_err_byte = (self._core_dbg_status_16(0) >> 9) & 0x7F
-        pre_c1_err_byte = (self._core_dbg_status_16(1) >> 9) & 0x7F
+        pre_assert_bus = pre_trace_bus
+        pre_drive_fight = 1 if (self._ext_drive_fight_q or self._int_mask_overlap_q) else 0
+        pre_c0_err_byte = (pre_drive_fight << 7) | ((self._core_dbg_status_16(0) >> 9) & 0x7F)
+        pre_c1_err_byte = (pre_drive_fight << 7) | ((self._core_dbg_status_16(1) >> 9) & 0x7F)
         pre_prng_val = self.prng_val & 0xFFFF_FFFF
         pre_assert_irq_out = bool(self._assert_sticky & ((self.assert_ctrl >> 8) & 0x3))
+        pre_assert_halt_cores = self._assert_halt_cores_q
+        pre_assert_arm_fault = self._assert_arm_fault_q
+        pre_assert_hiz_active = bool(self._assert_sticky & ((self.assert_ctrl >> 10) & 0x3))
 
         trace_mode_now = self.wire_mem_cfg & 0x3
         trace_core_sel_now = (self.wire_mem_cfg >> 2) & 0x1
@@ -3609,6 +3726,18 @@ class ProtocolEmulatorGolden:
             ((self._trace_stx_word_q >> 16) if self._trace_stx_hi_half_q else self._trace_stx_word_q) & 0xFFFF
         )
         stream_rx_req_pre = trace_base_act_pre and (trace_mode_now == 3)
+
+        # Apply registered reflex ext_fault_arm (independent of core_clk_en)
+        if pre_assert_arm_fault:
+            for c_obj in self.cores:
+                c_obj.plse.fault_armed = True
+                c_obj.plse.tx_bit_idx = 0
+
+        # Apply registered CRC_RESIDUE writes (`0x1C` / `0x34`)
+        if comb.get("c0_crc_res_wr_en", False):
+            self.cores[0].plse.crc_residue = comb["crc_res_wdata"] & 0xFFFF_FFFF
+        if comb.get("c1_crc_res_wr_en", False):
+            self.cores[1].plse.crc_residue = comb["crc_res_wdata"] & 0xFFFF_FFFF
 
         # Step both cores (commit chain_rx / stream_tx / stream_rx handshakes consistently with `pe_fifo`)
         c0_peer_tx_in = (c1_v_reg >> self.cores[1].out_base) & 1 if self.cores[1].out_base < 24 else 0
@@ -3741,7 +3870,15 @@ class ProtocolEmulatorGolden:
         )
 
         new_uo = ((comb_val >> 8) | ((assert_ext_trig_mask & 0x3F) << 2)) & 0xFC
-        if next_core_irq != 0 or pre_c0_brkpt or pre_c1_brkpt or pre_trace_full or pre_assert_irq_out:
+        if (
+            next_core_irq != 0
+            or pre_c0_brkpt
+            or pre_c1_brkpt
+            or pre_c0_parity
+            or pre_c1_parity
+            or pre_trace_full
+            or pre_assert_irq_out
+        ):
             new_uo |= 0x02
         new_uo |= comb["next_miso_bit"] & 0x01
 
@@ -3754,9 +3891,34 @@ class ProtocolEmulatorGolden:
                     new_uio_oe &= ~(1 << p)
                 new_uio_out &= ~(1 << p)
 
+        if pre_assert_hiz_active:
+            new_uio_oe = 0
+
         if self.xbar_ctrl & 0x08:  # BYPASS_PADS
             new_uio_oe = 0
             new_uo &= 0x03
+
+        # (d') Strictly registered per-pin push-pull drive-fight & internal mask-overlap update
+        df_hit = False
+        new_df_cnt = [0] * 8
+        for p in range(8):
+            bit_oe = (self.uio_oe >> p) & 1
+            bit_out = (self.uio_out >> p) & 1
+            bit_in = (sync_uio_in >> p) & 1
+            pin_static = (bit_oe == ((self._prev_uio_oe_q >> p) & 1)) and (
+                bit_out == ((self._prev_uio_out_q >> p) & 1)
+            )
+            pin_pp_mm = (bit_oe == 1) and (((self.xbar_od_mask >> p) & 1) == 0) and (bit_out != bit_in)
+            if pin_static and pin_pp_mm:
+                if self._df_cnt_q[p] >= 5:
+                    df_hit = True
+                new_df_cnt[p] = 7 if self._df_cnt_q[p] == 7 else (self._df_cnt_q[p] + 1)
+            else:
+                new_df_cnt[p] = 0
+        next_int_overlap = (
+            ((c0_m_reg >> 10) & (c1_m_reg >> 10) & 0x3F) != 0
+            or (c0_eff_reg_oe & c1_eff_reg_oe & (~self.xbar_od_mask & 0xFF)) != 0
+        )
 
         # Advance Tri-Modal `pe_trace` + `u_sram_trace`
         replay_fuzz_step = self._step_pe_trace(
@@ -3886,6 +4048,10 @@ class ProtocolEmulatorGolden:
                 else:
                     self._spi_bit_cnt = (self._spi_bit_cnt + 1) & 0x7
 
+        if pre_assert_halt_cores:
+            self.core_en[0] = False
+            self.core_en[1] = False
+
         if comb["reg_wr_commit"]:
             rwa = comb["reg_wr_addr"]
             rwd = comb["reg_wr_data"]
@@ -3898,6 +4064,8 @@ class ProtocolEmulatorGolden:
             elif rwa not in (
                 RegAddr.CORE0_TX_FIFO,
                 RegAddr.CORE1_TX_FIFO,
+                RegAddr.CORE0_CRC_VAL,
+                RegAddr.CORE1_CRC_VAL,
                 RegAddr.IRQ_FLAGS,
                 RegAddr.ASSERT_STATUS,
                 RegAddr.ASSERT_SEL_CFG,
@@ -3915,6 +4083,11 @@ class ProtocolEmulatorGolden:
         # Commit top-level registers
         self.irq_flags = next_irq_flags
         self.timestamp = (self.timestamp + 1) & 0xFFFF
+        self._prev_uio_oe_q = self.uio_oe
+        self._prev_uio_out_q = self.uio_out
+        self._df_cnt_q = new_df_cnt
+        self._ext_drive_fight_q = df_hit
+        self._int_mask_overlap_q = next_int_overlap
         self.uo_out = new_uo
         self.uio_out = new_uio_out
         self.uio_oe = new_uio_oe

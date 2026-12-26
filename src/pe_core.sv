@@ -720,12 +720,16 @@ module pe_core #(
         oe_wr_val_8       = 8'd0;
         alu_res           = 16'd0;
 
-        if (!sw_rst_eff && raw_core_clk_en) begin
+        if (raw_core_clk_en) begin
             if (plse_hold) begin
                 next_stalled = 1'b1;
             end else if (delay_cnt != 5'd0) begin
                 next_delay   = delay_cnt - 5'd1;
                 next_stalled = 1'b0;
+            end else if (act_parity) begin
+                // S2 fail-safe: stall BEFORE side-set and opcode execution on SRAM parity error
+                next_parity_err = 1'b1;
+                next_stalled    = 1'b1;
             end else if (act_brkpt && !brkpt_step_armed_q) begin
                 // Hardware Breakpoint tag [24]: stall prior to execution & assert IRQ
                 next_brkpt_hit = 1'b1;
@@ -734,9 +738,6 @@ module pe_core #(
                 // Execute phase (retires `exec_instr` or `ir_word`)
                 next_stalled = 1'b0;
                 plse_fault_arm = ena && act_fault;
-                if (act_parity) begin
-                    next_parity_err = 1'b1;
-                end
 
                 // 1. Concurrent 3-bit Dynamic OE Side-Set [23:21]
                 if (sideset_en) begin
@@ -1127,6 +1128,37 @@ module pe_core #(
                 end
             end
         end
+
+        // STA Fix #2: tail-gate !sw_rst_eff on pad next-state and sideband strobes
+        if (sw_rst_eff) begin
+            next_pin_out_mask      = pin_out_mask;
+            next_pin_out_val       = pin_out_val;
+            next_pin_oe_mask_8     = pin_oe_mask_8;
+            next_pin_oe_val_8      = pin_oe_val_8;
+            retire_seq             = 1'b0;
+            branch_taken           = 1'b0;
+            raw_tx_pop             = 1'b0;
+            raw_rx_push            = 1'b0;
+            raw_chain_tx_push      = 1'b0;
+            raw_osr_commit_shift   = 1'b0;
+            raw_osr_load_en        = 1'b0;
+            raw_isr_commit_shift   = 1'b0;
+            raw_isr_clear_en       = 1'b0;
+            raw_isr_load_en        = 1'b0;
+            irq_set_mask           = 8'd0;
+            irq_clr_mask           = 8'd0;
+            plse_tx_bit_valid      = 1'b0;
+            plse_rx_sample_en      = 1'b0;
+            plse_fault_arm         = 1'b0;
+            plse_set_bypass_valid  = 1'b0;
+            plse_inline_ctrl_valid = 1'b0;
+            xbar_od_lsb_wr         = 1'b0;
+            inj_ctrl_valid         = 1'b0;
+            trace_trig_valid       = 1'b0;
+            trace_mark_pulse       = 1'b0;
+            cdr_sync_reload_now    = 1'b0;
+            prng_step_pulse        = 1'b0;
+        end
     end
 
     assign chain_tx_push = ena && raw_chain_tx_push;
@@ -1177,7 +1209,7 @@ module pe_core #(
                 brkpt_hit_out      <= 1'b0;
             end
 
-            if (!sw_rst_eff && raw_core_clk_en) begin
+            if (raw_core_clk_en) begin
                 delay_cnt           <= next_delay;
                 reg_x               <= next_x;
                 reg_y               <= next_y;

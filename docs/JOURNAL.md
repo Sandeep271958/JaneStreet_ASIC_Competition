@@ -650,3 +650,23 @@
   - `[INFO PSM-0040]` all `VPWR` & `VGND` shapes connected; **`1.28 mV`** VPWR / **`0.529 mV`** VGND worst-case IR drop.
   - GRT: **`0/0/0` overflows** (`Metal2 58.47%`, `Metal3 71.17%`, `Metal4 11.91%`, total `49.73%`, `3,067,783 µm` GRT WL); **`2,438,200 µm`** final routed WL; **`35,902`** stdcells (`60.03%` total / `50.16%` stdcell util).
 - **Status:** Tagged **`v3.5-t35-green`** and pushed (`[skip ci]` on pure docs update). **Paused prior to `T4.1`** per user direction.
+
+## 2026-12-26 — U-PLSE v3.6 Phase 0 + Phase 1A Surgical Silicon Batch (Branch `s3/uplse-v36`, Gate 1 Stop)
+
+- **Phase 0 Customization Files Created:** `AGENTS.md`, `.agents/rules/rtl-guardrails.md`, `.agents/rules/clean-room-isolation.md`, and `.agents/skills/gate-handoff/SKILL.md`.
+- **Phase 1A Spec & Single Surgical RTL Batch (`BUG-30`..`BUG-37`):**
+  1. **`docs/ARCHITECTURE.md`:** Bumped to v3.6 (`F1`–`F6` honesty rules: Host SPI `<= 4.0 MHz` rec / `5.0 MHz` max, single-cycle internal / ~4-cycle (~70–90 ns) pad-to-pad reflex latency, I3C Controller-only scope, independent CAN-FD/I3C decoders, pre-silicon simulated labels), aligned §7.4 reset/bus/CRC contracts, and added normative §7.5.
+  2. **STA Fixes #1 & #2 (`BUG-30`, `BUG-31`):** Added `(* keep *)` on `pe_host_spi` 2-FF CDC synchronizers + Shannon `read_reg_evn`/`read_reg_odd` muxed on `mosi_s`; moved `!sw_rst_eff` gating from head to tail muxes/strobes in `pe_core.comb_execute`.
+  3. **`S1` + `(c')` Universal 1–32b Host-Aligned CRC (`BUG-32`):** Removed variable width-shifting logic in `pe_plse.sv`, set `DEF_PLSE_POLY=32'h8005_0000` / `DEF_PLSE_INIT=32'hFFFF_0000` / `PLSE_CRC_CTRL` reset `8'h00` mask `8'hBC`, added 32-bit `CRC_RESIDUE` on `0x1C`/`0x34` write side (reusing `c*_imem_wr_data`; readback via `rd_residue_sel`), TX `crc_xorout_inv` (`[3]`), and sticky RX frame-end `crc_mismatch_q` (OR'd into `SYS_STATUS[15]`). Synced `assembler/programs/can_tx.pasm` and `usb_ls_tx.pasm`.
+  4. **`S2` SRAM Parity Fail-Safe (`BUG-33`):** Hoisted `else if (act_parity)` before `act_brkpt`, side-set, and opcode execution in `pe_core.sv` (stalling PC, suppressing all writes, un-bypassable by `dbg_step`) and OR'd `c0/c1_sram_parity_err` into `alert_irq` (`STATUS_IRQ`).
+  5. **`S3` Unified Observation Bus (`BUG-34`):** Set `assert_bus = trace_bus = {uo_out[7:2], ui_in_sync1_q[5:4], uio_in_sync1_q[7:0]}` in `pe_crossbar.sv`.
+  6. **`F4` Runtime `WRAP_*` Write Lock (`BUG-35`):** Ignored Host SPI writes to `WRAP_TARGET`/`WRAP_END` while `core*_en == 1` in `pe_host_spi.sv`.
+  7. **`(b)` Registered Reflex Hooks (`BUG-36`):** Expanded `ASSERT_CTRL` mask `16'h3333 -> 16'hFFFF` with strictly registered `halt_cores_on_hit` (`[3:2]`), `arm_fault_on_hit` (`[7:6]`), `hiz_on_hit` (`[11:10]`), and `chain_r0_to_r1` (`[14]`).
+  8. **`(d')` Push-Pull Drive-Fight & Internal Mask Overlap (`BUG-37`):** Added strictly registered per-pin 6-cycle static push-pull `ext_drive_fight_q` (`uio_oe[i] & ~xbar_od_mask[i]`) + `int_mask_overlap_q` on `c0/c1_err_byte[7]` in `pe_crossbar.sv`, with formal invariants `5c`/`5d` in `formal/assertions.sv`.
+  9. **Golden & Tests:** Synced `test/sim_golden.py`, existing RTL tests, `test/Makefile`, `.github/workflows/test.yaml`, and added `test/test_v36_silicon_batch.py` (5 dedicated tests). Left `test/clean_golden.py`, `src/pe_fetch.sv`, `src/config.json`, SDCs, PDN scripts, and `gds.yaml` untouched.
+- **Verification Results (All Pre-Silicon Counts Simulated):**
+  - Strict Verilator lints: **9/9 OK** (`0` warnings on all 8 RTL/formal targets; `-Wno-UNUSEDSIGNAL` on vendor behavioral SRAM `A_DLY` only).
+  - `test_golden.py`: **13/13 OK**; `linecode_verify.py --check-all`: 9 binary presets `PROVED` (+`MLT-3`); `test_linecode_verify.py`: **4/4 OK** (`1` skipped: `z3` not installed); `pasm.py --check-bubbles --div-int 3`: **12/12** (`0` bubbles).
+  - `test_t22b_fetch_core.py`: **4/4 PASS**; `test_t23_top_v31.py`: **8/8 PASS**; `verilator_harness.py` (14 modules): **50/50 PASS** (running final `--no-build` verification; `225,042` random diff cycles `0` mismatches; `test_v36_silicon_batch` `5/5` PASS).
+  - **CI-Pending / Deferred:** `cocotb-rtl`, `formal-symbiyosys`, `z3`, post-RCX `gds.yaml` (Phase 1B), and `test_t25_clean_room.py` (Phase 2 `T4.1` clean-room update).
+- **Status:** Gate 1 handoff packet written to `docs/gate_packets/gate_1.md`. **STOPPED** for external Claude Opus Thinking Gate 1 audit (no push, no `gds.yaml`).

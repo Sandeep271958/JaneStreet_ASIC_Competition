@@ -574,9 +574,11 @@ def test_5_sram_parity_error_status(dut: TopV31Dut) -> None:
 
     c0_dbg = dut.reg_read(REG_C0_DBG_STATUS, 2)
     sys_st = dut.reg_read(REG_SYS_STATUS, 2)
+    assert (c0_dbg & 0x1FF) == 1, f"Expected S2 parity fail-safe halt at PC=1, got PC={c0_dbg & 0x1FF}"
     assert (c0_dbg >> 12) & 1 == 1, f"Expected sram_parity_err=1 in C0_DBG_STATUS=0x{c0_dbg:04X}"
     assert (sys_st >> 15) & 1 == 1, f"Expected any_core_err=1 in SYS_STATUS=0x{sys_st:04X}"
-    print("[PASS] test_5_sram_parity_error_status (C0_DBG_STATUS[12] & SYS_STATUS[15] asserted)")
+    assert ((dut.state().uo_out >> 1) & 1) == 1, "Expected STATUS_IRQ (uo_out[1]) asserted on SRAM parity error"
+    print("[PASS] test_5_sram_parity_error_status (S2 fail-safe halt, C0_DBG_STATUS[12], SYS_STATUS[15], STATUS_IRQ)")
 
 
 def test_6_generic_xbar_od_mask(dut: TopV31Dut) -> None:

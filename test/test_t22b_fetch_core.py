@@ -827,9 +827,10 @@ def test_4_isa_v31_opcodes_tags_and_parity(dut: CoreV31SramDut) -> None:
     st = run_cyc(dbg_step=0)
     assert st.pc == 24 and st.reg_x == 27
 
-    # pc=24: deliberate even-parity word sets sram_parity_err_out=1 and still executes SET Y, 11!
+    # pc=24: S2 fail-safe — deliberate even-parity word stalls at PC=24, sets sram_parity_err_out=1,
+    # and suppresses opcode execution (reg_y must remain 0xBEEF, NOT 11)!
     st = run_cyc()
-    assert st.pc == 25 and st.parity_err == 1 and st.reg_y == 11
+    assert st.pc == 24 and st.parity_err == 1 and st.stalled == 1 and st.reg_y == 0xBEEF
     saw["parity_err"] = True
 
     assert all(saw.values()), f"Missing verifications: {saw}"

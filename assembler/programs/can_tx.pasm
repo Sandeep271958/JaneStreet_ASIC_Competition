@@ -9,7 +9,7 @@
 ;
 ; U-PLSE Config (v3.1/v3.5):
 ;   PLSE_CFG = stuff_n=5, stuff_pol=1 [identical-polarity], tx_fsm_en=0 (raw NRZ)
-;   CRC_POLY = 0x4599, CRC_INIT = 0x0000, CRC_CTRL = width_sel=010 (CRC-15), reflect=0
+;   CRC_POLY = 0x8B320000 (0x4599 << 17), CRC_INIT = 0x00000000, CRC_CTRL = 0x00 (normal, host-aligned)
 ;   OUT_BASE = 4 (PROTO_IO[4]), SET_BASE = 4, XBAR_OD_MASK = 0x10 (open-drain CAN), OUT_SHIFTDIR = 0 (MSB-first)
 ; ==============================================================================
 .program can_tx
@@ -36,9 +36,9 @@ w1_loop:
     OUT   PINS, 1       [2]     ; Bits 0..14 of Word 1 (4 ticks/bit)
     JMP   X--, w1_loop
 
-    OUT   PINS, 1               ; Bit 15 of Word 1 (tick 0; finalizes CRC-15)
-    MOV   OSR, CRC              ; Load 15-bit CRC-15 into OSR[14:0] (tick 1)
-    OUT   NULL, 1               ; Align OSR[14] to MSB bit 15 for MSB-first shift (tick 2)
+    OUT   PINS, 1               ; Bit 15 of Word 1 (tick 0; finalizes CRC-15 in [31:17])
+    MOV   OSR, CRC_HI           ; Load host-aligned CRC-15 [31:17] into OSR[15:1] (tick 1)
+    NOP                         ; Already MSB-aligned at bit 15 for MSB-first shift (tick 2)
     SET   X, 14                 ; 15 CRC bits (tick 3)
 
 crc_loop:

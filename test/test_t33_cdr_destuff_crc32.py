@@ -42,6 +42,7 @@ from sim_golden import (
     ProtocolEmulatorGolden,
     RegAddr,
     compute_crc_reference,
+    host_align_crc,
     pack_crc_ctrl,
     pack_plse_cfg,
     pack_wrap_end,
@@ -401,13 +402,15 @@ async def run_test_t33_usb_ls_rx_cdr_destuff_crc16(adapter: DutAdapter) -> None:
             2,
             cyc,
         )
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x0000_8005, 4, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0x0000_FFFF, 4, cyc)
+        p_usb, i_usb, r_usb = host_align_crc(0x8005, 0xFFFF, 16, reflect=True, residue=0xB001)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, p_usb, 4, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, i_usb, 4, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, r_usb, 4, cyc)
         cyc = await _spi_write_reg(
             adapter,
             golden,
             RegAddr.CORE0_PLSE_CTRL,
-            pack_crc_ctrl(16, en=True, reflect=True, reset=True, direction=1),
+            pack_crc_ctrl(en=True, reflect=True, reset=True, direction=1),
             1,
             cyc,
         )
@@ -732,13 +735,15 @@ async def run_test_t33_symmetric_tx_rx_crc_all_5_widths(adapter: DutAdapter) -> 
         out_dir = 1 if reflect else 0
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (out_dir << 12) | 16, 2, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False), 2, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly, 4, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init, 4, cyc)
+        poly_a, init_a, res_a = host_align_crc(poly, init, width, reflect=reflect, residue=magic_res)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly_a, 4, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init_a, 4, cyc)
+        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, res_a, 4, cyc)
         cyc = await _spi_write_reg(
             adapter,
             golden,
             RegAddr.CORE0_PLSE_CTRL,
-            pack_crc_ctrl(width, en=False, reflect=reflect, reset=True, direction=0),
+            pack_crc_ctrl(en=False, reflect=reflect, reset=True, direction=0),
             1,
             cyc,
         )
@@ -763,11 +768,14 @@ async def run_test_t33_symmetric_tx_rx_crc_all_5_widths(adapter: DutAdapter) -> 
         assert rem_idx == len(rem_words)
         crc_lo, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_RX_FIFO, 2, cyc)
         crc_hi, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_RX_FIFO, 2, cyc)
-        crc_spi, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
+        crc_spi_raw, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
         dbg_tx, cyc = await _spi_read_reg(adapter, golden, RegAddr.C0_DBG_STATUS, 2, cyc)
+        raw32_got = (crc_hi << 16) | crc_lo
+        crc_spi = crc_spi_raw if reflect else ((crc_spi_raw >> (32 - width)) & ((1 << width) - 1))
+        crc_mov = raw32_got if reflect else ((raw32_got >> (32 - width)) & ((1 << width) - 1))
         assert crc_spi == raw_crc, f"{name} TX CRC_VAL mismatch: got 0x{crc_spi:08X}, exp 0x{raw_crc:08X}"
-        assert ((crc_hi << 16) | crc_lo) == raw_crc, (
-            f"{name} MOV CRC/CRC_HI mismatch: got 0x{(crc_hi << 16) | crc_lo:08X}, exp 0x{raw_crc:08X}"
+        assert crc_mov == raw_crc, (
+            f"{name} MOV CRC/CRC_HI mismatch: got 0x{crc_mov:08X}, exp 0x{raw_crc:08X}"
         )
         assert ((dbg_tx >> 15) & 1) == 0, f"{name} crc_mismatch unexpectedly asserted in dir=0!"
 
@@ -807,13 +815,15 @@ async def run_test_t33_symmetric_tx_rx_crc_all_5_widths(adapter: DutAdapter) -> 
             cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(len(p_rx.addr_map) - 1), 2, cyc)
             cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, ((1 if reflect else 0) << 13) | 16, 2, cyc)
             cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False, rx_fsm_en=False), 2, cyc)
-            cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly, 4, cyc)
-            cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init, 4, cyc)
+            cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly_a, 4, cyc)
+            cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init_a, 4, cyc)
+            exp_res_case = 0 if (use_inv_on_fcs and not corrupt) else (0 if corrupt else res_a)
+            cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, exp_res_case, 4, cyc)
             cyc = await _spi_write_reg(
                 adapter,
                 golden,
                 RegAddr.CORE0_PLSE_CTRL,
-                pack_crc_ctrl(width, en=False, reflect=reflect, reset=True, direction=1),
+                pack_crc_ctrl(en=False, reflect=reflect, reset=True, direction=1),
                 1,
                 cyc,
             )
@@ -857,7 +867,8 @@ async def run_test_t33_symmetric_tx_rx_crc_all_5_widths(adapter: DutAdapter) -> 
                 await _step_both(adapter, golden, cyc, ui_in=0b001, uio_in=0)
                 cyc += 1
 
-            rx_crc_val, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
+            rx_crc_raw, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
+            rx_crc_val = rx_crc_raw if reflect else ((rx_crc_raw >> (32 - width)) & ((1 << width) - 1))
             dbg_rx, cyc = await _spi_read_reg(adapter, golden, RegAddr.C0_DBG_STATUS, 2, cyc)
             crc_mm = (dbg_rx >> 15) & 1
 
@@ -865,7 +876,7 @@ async def run_test_t33_symmetric_tx_rx_crc_all_5_widths(adapter: DutAdapter) -> 
                 assert rx_crc_val == magic_res, (
                     f"{name} RX valid_raw residue mismatch: got 0x{rx_crc_val:08X}, exp 0x{magic_res:08X}"
                 )
-                assert crc_mm == (0 if magic_res == 0 else 1)
+                assert crc_mm == 0, f"{name} valid_raw against programmed CRC_RESIDUE flagged mismatch!"
             elif mode_label == "valid_inv_zero":
                 assert rx_crc_val == 0, f"{name} RX inv FCS zero-residue failed: got 0x{rx_crc_val:08X}"
                 assert crc_mm == 0, f"{name} expected crc_mismatch=0 on valid_inv_zero!"

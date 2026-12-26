@@ -77,7 +77,7 @@ async def run_test_t34c_regs_forbid_and_pulse_window(adapter: DutAdapter) -> Non
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0xFF, 1, cyc)
     assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_IDX, 1, cyc))[0] == 0x3D
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0xFFFF, 2, cyc)
-    assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_CTRL, 2, cyc))[0] == 0x3333
+    assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_CTRL, 2, cyc))[0] == 0xFFFF
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, 0xABCD_123F, 4, cyc)
     assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, 4, cyc))[0] == 0xABCD_1237
@@ -112,21 +112,17 @@ async def run_test_t34c_regs_forbid_and_pulse_window(adapter: DutAdapter) -> Non
     assert (st1 & 0x000F) == 0x0001 and ((st1 >> 8) & 0xFF) == 1, f"Expected Rule 0 fired once, got 0x{st1:04X}"
     assert (log1 & 0x3) == 0 and ((log1 >> 2) & 0x3FFF) == 3, f"Expected log id=0 delta=3, got 0x{log1:08X}"
 
-    # Rule 0 upper slice (uo_out[1] STATUS_IRQ) -> W1C unlock + verify re-fire
+    # Rule 0 upper slice under unified S3 assert_bus = trace_bus (bit 8 = PROTO_IN[0] = ui_in[4])
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF01, 2, cyc)  # clear sticky+cnt+unlock log
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(0, opt=0x8, mask=0x02, val=0x02), 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(0, opt=0x8, mask=0x01, val=0x01), 4, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_THRESH, _thresh(1, 0), 4, cyc)
-    # Trigger STATUS_IRQ via Core 0 IRQ SET 0
-    prog_irq = pasm.assemble(".origin 0\n IRQ SET 0\n h: JMP h")
-    cyc = await _spi_load_program(adapter, golden, prog_irq.to_contiguous_words(), 0, 0, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0001, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 12)
+    for _ in range(4):
+        await _step_both(adapter, golden, cyc, ui_in=0x11)  # ui_in[4] = PROTO_IN[0] = 1
+        cyc += 1
     st_up, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st_up & 0x0001) == 1, f"Expected FORBID_STATE upper uo slice hit on STATUS_IRQ, got 0x{st_up:04X}"
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.IRQ_FLAGS, 0xFF, 1, cyc)
+    assert (st_up & 0x0001) == 1, f"Expected FORBID_STATE upper slice hit on PROTO_IN[0], got 0x{st_up:04X}"
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF0F, 2, cyc)
 
