@@ -670,3 +670,22 @@
   - `test_t22b_fetch_core.py`: **4/4 PASS**; `test_t23_top_v31.py`: **8/8 PASS**; `verilator_harness.py` (14 modules): **50/50 PASS** (running final `--no-build` verification; `225,042` random diff cycles `0` mismatches; `test_v36_silicon_batch` `5/5` PASS).
   - **CI-Pending / Deferred:** `cocotb-rtl`, `formal-symbiyosys`, `z3`, post-RCX `gds.yaml` (Phase 1B), and `test_t25_clean_room.py` (Phase 2 `T4.1` clean-room update).
 - **Status:** Gate 1 handoff packet written to `docs/gate_packets/gate_1.md`. **STOPPED** for external Claude Opus Thinking Gate 1 audit (no push, no `gds.yaml`).
+
+## 2026-12-27 — `test.yaml` Clean-Room Sync + Phase 1B GDS Attempt #1 Forensics (`BUG-38`)
+
+- **CI Status on `bb97684` (`s3/uplse-v36`):**
+  - `docs` (`51993519535`): **PASS**; `test` (`51993519538`): `formal-symbiyosys` **PASS** (`15/15` `pe_formal.sby` + `2/2` `pe_fetch.sby` + `9/9` Z3 + `5/5` unittest), `cocotb-rtl` **PASS** (`T2.2b` `4/4`, `T2.3` `8/8`, `50/50`), `golden-and-verilator` passed Golden (`13/13`), Verilator lints, and Native Verilator diff (`50/50`), failing only `test_t25_clean_room.py` on stale v3.5 `REG_C0_CRC_CTRL` (`0xBF` vs v3.6 `0xBC`).
+  - `gds` Attempt #1 (`51994007885`): **Fast-failed in `10m24s`** at `OpenROAD.GlobalRouting` (`GRT-0116`, `26` total overflows: `25` `Metal3` / `1` `Metal2`, `Max H = 1`, `Metal3 = 73.31%`).
+- **Exact Forensics vs. Green `v3.5-t35-green` (`51819115355`) via HTTP-Range Log/Netlist Extraction:**
+  - **STA Fix #1 (`pe_host_spi.sv` `(* keep *)` + Shannon `read_reg_evn`/`odd`) SUCCEEDED:** `word_buf` slack jumped `4.190 -> 8.559 ns` (`nom_typ` `40-stamidpnr-2`), eliminating `v3.5` Path #1 (`ui_in_sync1_q[2] -> word_buf[0]`, `+0.232 ns` slow).
+  - **STA Fix #2 (`pe_core.sv` tail-gating `!sw_rst_eff`) BACKFIRED (`BUG-38a`):** Created 4 new `111–137`-fanout nets (`497` sinks), added `+384` comb cells, doubled Post-CTS setup TNS (`-1,902.7 -> -3,957.0 ns`), worsened WNS `-1.034 ns` (`-5.275 -> -6.309 ns`), and added `+172` setup bufs / `+251` upsizes.
+  - **`pe_plse.sv:873` (`BUG-38b`):** `(next_crc_val != crc_residue_q)` dragged a `2,313`-gate `core -> plse` cone onto `c0/c1_crc_mismatch` (Top-5/6 worst Post-CTS paths); replacing with pure-FF `(crc_reg_q != crc_residue_q)` is bit-exact when `!next_crc_en` and cuts the critical path off `crc_mismatch_q/D`.
+  - **`pe_crossbar.sv` (`BUG-38c`):** Shared `pin_df_cond[i]` across `comb_drive_fight` and `always_ff` and saturated `df_cnt_q[i]` at `3'd5`.
+- **Fixes Applied (`BUG-38`):**
+  1. Preserved isolated `clean_room_verifier` (`3a694b1f-ea67-4afc-a364-abf037a7ac66`) sync of `test/clean_golden.py` + `test/test_t25_clean_room.py` (**`6/6 PASS`**, `1,132,180` edges, `0` mismatches, zero `src/` reads).
+  2. Reverted `pe_core.sv` tail-gating to head-gated `if (!sw_rst_eff && raw_core_clk_en)` (retaining S2 `act_parity` fail-safe).
+  3. Changed `pe_plse.sv` RX frame-end CRC verdict to pure-FF `(crc_reg_q != crc_residue_q)`.
+  4. Shared `pin_df_cond[i]` and saturated `df_cnt_q[i]` at `3'd5` in `pe_crossbar.sv`.
+  5. Set `"GRT_ADJUSTMENT": 0.15` in `src/config.json` (1 percentage point; all other PnR/Floorplan S2-wide/SDC/PDN settings untouched).
+  6. Updated `docs/ARCHITECTURE.md`, `docs/AI_VERIFICATION_LOG.md`, and `docs/JOURNAL.md`.
+- **Next Gate:** Re-run full local suite (`9/9` Verilator lints, `13/13` golden, `12/12` bubble checks, `4/4` `T2.2b`, `8/8` `T2.3`, `50/50` Verilator diff, `6/6` clean-room), push to `s3/uplse-v36`, confirm `test.yaml` + `docs.yaml` 100% GREEN, then trigger **Phase 1B Attempt #2 (final allowed fix-up GDS run)**.

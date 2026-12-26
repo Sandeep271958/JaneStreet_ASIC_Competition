@@ -147,15 +147,14 @@ module pe_crossbar (
     logic [2:0] df_cnt_q [0:7];
     logic       ext_drive_fight_q;
     logic       int_mask_overlap_q;
+    logic [7:0] pin_df_cond;
     logic [7:0] per_pin_df_hit;
 
     always_comb begin : comb_drive_fight
-        logic pin_static;
-        logic pin_pp_mm;
         for (int i = 0; i < 8; i = i + 1) begin
-            pin_static = (uio_oe[i] == prev_uio_oe_q[i]) && (uio_out[i] == prev_uio_out_q[i]);
-            pin_pp_mm  = uio_oe[i] && !xbar_od_mask[i] && (uio_out[i] != uio_in_sync1_q[i]);
-            per_pin_df_hit[i] = pin_static && pin_pp_mm && (df_cnt_q[i] >= 3'd5);
+            pin_df_cond[i]    = uio_oe[i] && prev_uio_oe_q[i] && !xbar_od_mask[i] &&
+                                (uio_out[i] == prev_uio_out_q[i]) && (uio_out[i] != uio_in_sync1_q[i]);
+            per_pin_df_hit[i] = pin_df_cond[i] && (df_cnt_q[i] == 3'd5);
         end
     end
 
@@ -184,9 +183,8 @@ module pe_crossbar (
             prev_uio_oe_q  <= uio_oe;
             prev_uio_out_q <= uio_out;
             for (int i = 0; i < 8; i = i + 1) begin
-                if ((uio_oe[i] == prev_uio_oe_q[i]) && (uio_out[i] == prev_uio_out_q[i]) &&
-                    uio_oe[i] && !xbar_od_mask[i] && (uio_out[i] != uio_in_sync1_q[i])) begin
-                    df_cnt_q[i] <= (df_cnt_q[i] == 3'd7) ? 3'd7 : (df_cnt_q[i] + 3'd1);
+                if (pin_df_cond[i]) begin
+                    df_cnt_q[i] <= (df_cnt_q[i] == 3'd5) ? 3'd5 : (df_cnt_q[i] + 3'd1);
                 end else begin
                     df_cnt_q[i] <= 3'd0;
                 end

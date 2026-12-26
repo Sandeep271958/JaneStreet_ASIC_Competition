@@ -1,6 +1,6 @@
-"""Clean-room cycle-accurate golden behavioral model for U-PLSE v3.5 (T3.4b).
+"""Clean-room cycle-accurate golden behavioral model for U-PLSE v3.6.
 
-Authored strictly from docs/ARCHITECTURE.md (including Section 6.1 & Section 7.4)
+Authored strictly from docs/ARCHITECTURE.md (including Section 6.1-6.3, 7.4, & 7.5)
 without inspecting any other repository source, test, assembler, or formal files.
 Standard library only.
 """
@@ -47,14 +47,6 @@ WM_REPLAY = 0b01
 WM_STREAM_TX = 0b10
 WM_STREAM_RX = 0b11
 
-# CRC width enum in Sprint S2 (width_sel=100 reserved for S3 pe_plse)
-CRC_WIDTHS = {
-    0: 5,
-    1: 8,
-    2: 15,
-    3: 16,
-}
-
 
 def _bitrev16(val: int) -> int:
     val &= 0xFFFF
@@ -62,14 +54,6 @@ def _bitrev16(val: int) -> int:
     for i in range(16):
         if (val >> i) & 1:
             out |= 1 << (15 - i)
-    return out
-
-
-def _bitrev_n(val: int, width: int) -> int:
-    out = 0
-    for i in range(width):
-        if (val >> i) & 1:
-            out |= 1 << (width - 1 - i)
     return out
 
 
@@ -103,10 +87,11 @@ class CoreState:
     pin_side: int = 0x03FF
     pin_width: int = 0x11
     plse_cfg: int = 0
-    plse_crc_poly: int = 0x0000_8005
-    plse_crc_init: int = 0x0000_FFFF
-    plse_crc_ctrl: int = 0x03
-    plse_crc_val: int = 0x0000_FFFF
+    plse_crc_poly: int = 0x8005_0000
+    plse_crc_init: int = 0xFFFF_0000
+    plse_crc_ctrl: int = 0x00
+    plse_crc_val: int = 0xFFFF_0000
+    crc_residue: int = 0x0000_0000
     plse_filt: int = 0
     plse_pat_match: int = 0
     fault_cfg: int = 0
@@ -188,10 +173,11 @@ class CoreState:
         self.pin_side = 0x03FF
         self.pin_width = 0x11
         self.plse_cfg = 0
-        self.plse_crc_poly = 0x0000_8005
-        self.plse_crc_init = 0x0000_FFFF
-        self.plse_crc_ctrl = 0x03
-        self.plse_crc_val = 0x0000_FFFF
+        self.plse_crc_poly = 0x8005_0000
+        self.plse_crc_init = 0xFFFF_0000
+        self.plse_crc_ctrl = 0x00
+        self.plse_crc_val = 0xFFFF_0000
+        self.crc_residue = 0x0000_0000
         self.plse_filt = 0
         self.plse_pat_match = 0
         self.fault_cfg = 0
@@ -247,8 +233,7 @@ class CoreState:
         self.wait_edge_prev_q = 0
         self.irq_wait_armed = False
         self.side_set_applied_for_ir = False
-        crc_w = CRC_WIDTHS.get(self.plse_crc_ctrl & 0x7, 16)
-        self.plse_crc_val = self.plse_crc_init & ((1 << crc_w) - 1)
+        self.plse_crc_val = self.plse_crc_init & 0xFFFF_FFFF
 
     def reset_all(self) -> None:
         self.reset_config_regs()
@@ -359,6 +344,14 @@ class CoreState:
         if (not shaping_active) and self.raw_invert_q and self.out_base < NUM_PINS:
             return self.out_pins ^ (1 << self.out_base)
         return self.out_pins
+
+    @property
+    def crc_val_out(self) -> int:
+        crc_dir = (self.plse_crc_ctrl >> 7) & 1
+        xorout_inv = (self.plse_crc_ctrl >> 3) & 1
+        if crc_dir == 0 and xorout_inv == 1:
+            return (~self.plse_crc_val) & 0xFFFF_FFFF
+        return self.plse_crc_val & 0xFFFF_FFFF
 
     def has_err(self) -> bool:
         return self.stuff_err or self.line_err or self.sram_parity_err or self.rx_ovf or self.crc_mismatch
@@ -495,18 +488,27 @@ class CleanEmulatorModel:
         self.srx_lo_buf = 0
         self.srx_words_done = 0
 
-        # v3.5 additional registers (0x23..0x27, 0x3B..0x3F)
+        # v3.5/v3.6 additional registers (0x23..0x27, 0x3B..0x3F)
         self.stream_len = 0
         self.assert_ctrl = 0
         self.assert_sticky_q = 0
         self.assert_viol_cnt_q = 0
         self.assert_log = 0
         self.assert_log_locked_q = False
+        self.assert_halt_cores_q = False
+        self.assert_arm_fault_q = False
         self.assert_idx = 0x3C
         for rule in self.assert_rules:
             rule.reset_all()
         self.prng_seed = 0xACE1_1337
         self.plse_bit_clks = [1, 1]
+
+        # v3.6 drive-fight & mask-overlap state (Section 7.5)
+        self.prev_uio_oe_q = 0
+        self.prev_uio_out_q = 0
+        self.df_cnt_q = [0] * 8
+        self.ext_drive_fight_q = False
+        self.int_mask_overlap_q = False
 
         # Global 16-bit timestamp
         self.timestamp = 0
@@ -628,12 +630,17 @@ class CleanEmulatorModel:
         pre_c0_oe, pre_c0_oemask = c0_pre.oe_pins, c0_pre.oe_mask
         pre_c1_out, pre_c1_omask = c1_pre.eff_out_pins(), c1_pre.out_mask
         pre_c1_oe, pre_c1_oemask = c1_pre.oe_pins, c1_pre.oe_mask
-        pre_c0_err_byte = (c0_pre.dbg_status(self.c0_en) >> 9) & 0x7F
-        pre_c1_err_byte = (c1_pre.dbg_status(self.c1_en) >> 9) & 0x7F
+        pre_drive_fight_err = 1 if (self.ext_drive_fight_q or self.int_mask_overlap_q) else 0
+        pre_c0_err_byte = ((c0_pre.dbg_status(self.c0_en) >> 9) & 0x7F) | (pre_drive_fight_err << 7)
+        pre_c1_err_byte = ((c1_pre.dbg_status(self.c1_en) >> 9) & 0x7F) | (pre_drive_fight_err << 7)
         pre_irq_flags = self.irq_flags
         pre_c0_brkpt = c0_pre.brkpt_hit
         pre_c1_brkpt = c1_pre.brkpt_hit
+        pre_c0_parity_err = c0_pre.sram_parity_err
+        pre_c1_parity_err = c1_pre.sram_parity_err
         pre_uo_out = self.uo_out
+        pre_uio_out = self.uio_out
+        pre_uio_oe = self.uio_oe
         pre_trace_ctrl = self.trace_ctrl
         pre_wire_mem_cfg = self.wire_mem_cfg
         pre_stream_len = self.stream_len
@@ -663,6 +670,9 @@ class CleanEmulatorModel:
         pre_assert_ctrl = self.assert_ctrl
         pre_assert_idx = self.assert_idx
         pre_assert_irq = ((self.assert_sticky_q & ((pre_assert_ctrl >> 8) & 0x3)) != 0)
+        pre_assert_hiz = ((self.assert_sticky_q & ((pre_assert_ctrl >> 10) & 0x3)) != 0)
+        pre_assert_halt_cores = self.assert_halt_cores_q
+        pre_assert_arm_fault = self.assert_arm_fault_q
 
         # Pre-edge u_sram_trace registered boundary
         prev_tr_ren = self.trace_sram_ren_q
@@ -805,6 +815,12 @@ class CleanEmulatorModel:
                 core.brkpt_hit = False
                 core.dbg_step_allow = True
 
+            # Section 7.5(6): Registered assert_arm_fault_q drives ext_fault_arm on
+            # both cores independently of core_clk_en (no effect when fault_mode == 0).
+            if pre_assert_arm_fault and ((core.fault_cfg >> 5) & 0x3) != 0:
+                core.fault_armed = True
+                core.tx_bit_idx = 0
+
         # Apply IRQ flag updates (core set/clr + combinational host W1C on Cycle T)
         next_core_irq_flags = (pre_irq_flags | irq_sets) & ~irq_clrs
         self.irq_flags = next_core_irq_flags & ~(host_irq_clr & 0xFF)
@@ -816,11 +832,16 @@ class CleanEmulatorModel:
             self.xbar_od_mask = (self.xbar_od_mask & 0xE0) | (od_lsb_writes[0] & 0x1F)
 
         # --------------------------------------------------------------
-        # Temporal Assertion & EQUIV Miter Monitor (pe_assert, T3.4c)
-        # Evaluates strictly pre-edge registered assert_bus / core outputs / error bytes
+        # Temporal Assertion & EQUIV Miter Monitor (pe_assert, T3.4c / v3.6)
+        # Section 7.5(4): Unified assert_bus = trace_bus
         # --------------------------------------------------------------
-        assert_bus = ((pre_uo_out & 0xFF) << 8) | (prev_ext_uio_sync1 & 0xFF)
-        assert_freeze_la, assert_ext_trig_mask = self._step_pe_assert(
+        trace_bus = (
+            ((pre_uo_out & 0xFC) << 8)
+            | (((prev_ext_ui_sync1 >> 4) & 0x3) << 8)
+            | (prev_ext_uio_sync1 & 0xFF)
+        )
+        assert_bus = trace_bus
+        assert_freeze_la, assert_ext_trig_mask, next_halt_cores, next_arm_fault = self._step_pe_assert(
             assert_bus=assert_bus,
             c0_eff_reg_val=pre_c0_out & 0xFFFF,
             c1_eff_reg_val=pre_c1_out & 0xFFFF,
@@ -831,6 +852,8 @@ class CleanEmulatorModel:
             sw_rst_both=sw_rst[0] and sw_rst[1],
             assert_status_wr=host_events["assert_status_wr"],
         )
+        self.assert_halt_cores_q = next_halt_cores
+        self.assert_arm_fault_q = next_arm_fault
 
         # --------------------------------------------------------------
         # Tri-Modal 2 KB Wire Memory (pe_trace) + FIFO Arbiter (T3.4b)
@@ -839,11 +862,6 @@ class CleanEmulatorModel:
         host_tx_target = host_tx_push[0] if host_tx_push is not None else None
         host_rx_pop_cid = host_events["rx_pop"]
 
-        trace_bus = (
-            ((pre_uo_out & 0xFC) << 8)
-            | (((prev_ext_ui_sync1 >> 4) & 0x3) << 8)
-            | (prev_ext_uio_sync1 & 0xFF)
-        )
         stream_tx_push, stream_rx_pop_cid, replay_fuzz_step = self._step_pe_trace(
             pre_trace_ctrl=pre_trace_ctrl,
             pre_wire_mem_cfg=pre_wire_mem_cfg,
@@ -930,6 +948,8 @@ class CleanEmulatorModel:
             next_core_irq_flags=next_core_irq_flags,
             c0_brkpt=pre_c0_brkpt,
             c1_brkpt=pre_c1_brkpt,
+            c0_parity_err=pre_c0_parity_err,
+            c1_parity_err=pre_c1_parity_err,
             trace_full=pre_trace_full,
             xbar_ctrl=pre_xbar_ctrl,
             xbar_od_mask=pre_xbar_od_mask,
@@ -938,12 +958,47 @@ class CleanEmulatorModel:
             replay_val=pre_replay_val,
             assert_irq_out=pre_assert_irq,
             assert_ext_trig_mask=assert_ext_trig_mask,
+            assert_hiz_active=pre_assert_hiz,
+        )
+
+        # Section 7.5(7): Per-pin 6-cycle static push-pull drive-fight & internal mask overlap
+        any_df_hit = False
+        for i in range(8):
+            oe_i = (pre_uio_oe >> i) & 1
+            out_i = (pre_uio_out >> i) & 1
+            in_i = (prev_ext_uio_sync1 >> i) & 1
+            od_i = (pre_xbar_od_mask >> i) & 1
+            pin_static = (oe_i == ((self.prev_uio_oe_q >> i) & 1)) and (
+                out_i == ((self.prev_uio_out_q >> i) & 1)
+            )
+            pin_pp_mm = (oe_i == 1) and (od_i == 0) and (out_i != in_i)
+            if pin_static and pin_pp_mm:
+                if self.df_cnt_q[i] >= 5:
+                    any_df_hit = True
+                self.df_cnt_q[i] = min(7, self.df_cnt_q[i] + 1)
+            else:
+                self.df_cnt_q[i] = 0
+        self.prev_uio_oe_q = pre_uio_oe & 0xFF
+        self.prev_uio_out_q = pre_uio_out & 0xFF
+        self.ext_drive_fight_q = any_df_hit
+
+        c0_reg_oe = (pre_c0_oe & (pre_c0_oemask | pre_c0_omask)) & 0xFF
+        c1_reg_oe = (pre_c1_oe & (pre_c1_oemask | pre_c1_omask)) & 0xFF
+        self.int_mask_overlap_q = bool(
+            ((pre_c0_omask & pre_c1_omask) & 0xFC00)
+            or ((c0_reg_oe & c1_reg_oe) & (~pre_xbar_od_mask & 0xFF))
         )
 
         # Section 6.3: Advance 32-bit Galois PRNG 1 step if any consumer fired
         # (placed before reg_wr so a PRNG_SEED write takes priority over step_en).
         if prng_steps[0] or prng_steps[1] or replay_fuzz_step:
             self._step_prng()
+
+        # Section 7.5(6): Registered assert_halt_cores_q clears core0_en/core1_en
+        # on the next clock edge; same-cycle Host SPI REG_SYS_CTRL write takes precedence.
+        if pre_assert_halt_cores:
+            self.c0_en = False
+            self.c1_en = False
 
         # --------------------------------------------------------------
         # Section 7.4.2 (SPEC-17): Commit registered Host SPI CSR writes
@@ -1183,7 +1238,7 @@ class CleanEmulatorModel:
         if addr == 0x23:
             return self.stream_len & 0x07FF
         if addr == 0x24:
-            return self.assert_ctrl & 0x3333
+            return self.assert_ctrl & 0xFFFF
         if addr == 0x25:
             return self._read_assert_status()
         if addr == 0x26:
@@ -1232,9 +1287,11 @@ class CleanEmulatorModel:
         if off == 0x0A:
             return c.plse_crc_init & 0xFFFF_FFFF
         if off == 0x0B:
-            return c.plse_crc_ctrl & 0xBF
+            return c.plse_crc_ctrl & 0xBC
         if off == 0x0C:
-            return c.plse_crc_val & 0xFFFF_FFFF
+            if (c.plse_crc_ctrl >> 2) & 1:  # rd_residue_sel
+                return c.crc_residue & 0xFFFF_FFFF
+            return c.crc_val_out
         if off == 0x0D:
             return c.plse_filt & 0xFF
         if off == 0x0E:
@@ -1333,7 +1390,7 @@ class CleanEmulatorModel:
         elif addr == 0x23:
             self.stream_len = val & 0x07FF
         elif addr == 0x24:
-            self.assert_ctrl = val & 0x3333
+            self.assert_ctrl = val & 0xFFFF
         elif addr == 0x26:
             self.assert_rules[self.assert_idx & 0x1].sel_cfg = val & 0xFFFF_FFF7
         elif addr == 0x27:
@@ -1357,13 +1414,17 @@ class CleanEmulatorModel:
         elif off == 0x01:
             c.div_frac = val & 0xFF
         elif off == 0x02:
-            c.wrap_target = val & 0x1FF
-            c.jmp_pin = (val >> 9) & 0x1F
-            c.ss_oe_en = (val >> 14) & 1
-            c.cdr_en = (val >> 15) & 1
+            core_en = self.c0_en if cid == 0 else self.c1_en
+            if not core_en:  # F4 runtime WRAP_* write interlock
+                c.wrap_target = val & 0x1FF
+                c.jmp_pin = (val >> 9) & 0x1F
+                c.ss_oe_en = (val >> 14) & 1
+                c.cdr_en = (val >> 15) & 1
         elif off == 0x03:
-            c.wrap_end = val & 0x1FF
-            c.cdr_phase_offs = (val >> 9) & 0x7F
+            core_en = self.c0_en if cid == 0 else self.c1_en
+            if not core_en:  # F4 runtime WRAP_* write interlock
+                c.wrap_end = val & 0x1FF
+                c.cdr_phase_offs = (val >> 9) & 0x7F
         elif off == 0x04:
             c.shift_ctrl = val & 0xFFFF
         elif off == 0x05:
@@ -1378,11 +1439,25 @@ class CleanEmulatorModel:
             c.plse_crc_poly = val & 0xFFFF_FFFF
         elif off == 0x0A:
             c.plse_crc_init = val & 0xFFFF_FFFF
-            c.plse_crc_val = c.plse_crc_init & self._crc_mask(c.plse_crc_ctrl & 0x7)
+            c.plse_crc_val = c.plse_crc_init & 0xFFFF_FFFF
+            c.crc_mismatch = False
         elif off == 0x0B:
-            c.plse_crc_ctrl = val & 0xBF
-            if val & 0x40:  # W1P CRC reset strobe
-                c.plse_crc_val = c.plse_crc_init & self._crc_mask(c.plse_crc_ctrl & 0x7)
+            prev_en = (c.plse_crc_ctrl >> 4) & 1
+            new_ctrl = val & 0xBC
+            next_en = (new_ctrl >> 4) & 1
+            next_dir = (new_ctrl >> 7) & 1
+            crc_rst = bool(new_ctrl & 0x40)
+            c.plse_crc_ctrl = new_ctrl
+            if crc_rst:  # W1P CRC reset strobe
+                c.plse_crc_val = c.plse_crc_init & 0xFFFF_FFFF
+                c.crc_mismatch = False
+            elif next_dir == 0:
+                c.crc_mismatch = False
+            elif prev_en == 1 and next_en == 0:
+                if (c.plse_crc_val & 0xFFFF_FFFF) != (c.crc_residue & 0xFFFF_FFFF):
+                    c.crc_mismatch = True
+        elif off == 0x0C:
+            c.crc_residue = val & 0xFFFF_FFFF
         elif off == 0x0D:
             c.plse_filt = val & 0xFF
         elif off == 0x0E:
@@ -1456,13 +1531,8 @@ class CleanEmulatorModel:
             return (0, 0, None, None, False, None, False)
 
         # --------------------------------------------------------------
-        # FETCH_RUN: Parity, Breakpoint, Divider, Delay, & ISA
+        # FETCH_RUN: Parity (S2 fail-safe), Breakpoint, Divider, Delay, & ISA
         # --------------------------------------------------------------
-        if c.ir_valid_q and not c.ir_parity_checked_q:
-            if not _odd_parity_ok(c.ir_q):
-                c.sram_parity_err = True
-            c.ir_parity_checked_q = True
-
         will_consume = False
         taken_branch = False
         branch_target = 0
@@ -1507,7 +1577,12 @@ class CleanEmulatorModel:
                     self._reload_divider(c)
             elif c.ir_valid_q:
                 ir = c.ir_q
-                if ((ir >> 24) & 1) and not c.dbg_step_allow:
+                if not _odd_parity_ok(ir):
+                    # Section 7.5(3) S2 fail-safe halt before act_brkpt, side-set, and opcode
+                    c.sram_parity_err = True
+                    c.stalled_out = True
+                    self._reload_divider(c)
+                elif ((ir >> 24) & 1) and not c.dbg_step_allow:
                     c.brkpt_hit = True
                     c.stalled_out = True
                     self._reload_divider(c)
@@ -1686,10 +1761,6 @@ class CleanEmulatorModel:
             | ((1 if c.rx_ovf else 0) << 7)
         )
 
-    def _crc_mask(self, width_sel: int) -> int:
-        w = CRC_WIDTHS.get(width_sel, 16)
-        return (1 << w) - 1
-
     def _crc_feed_bits(self, c: CoreState, val: int, count: int, is_rx: bool) -> None:
         ctrl = c.plse_crc_ctrl
         if not ((ctrl >> 4) & 1):
@@ -1697,22 +1768,19 @@ class CleanEmulatorModel:
         crc_dir = (ctrl >> 7) & 1  # 0=TX, 1=RX
         if crc_dir != (1 if is_rx else 0):
             return
-        w = CRC_WIDTHS.get(ctrl & 0x7, 16)
-        mask = (1 << w) - 1
-        poly = c.plse_crc_poly & mask
+        poly = c.plse_crc_poly & 0xFFFF_FFFF
         reflect = bool((ctrl >> 5) & 1)
-        crc = c.plse_crc_val & mask
-        rpoly = _bitrev_n(poly, w) if reflect else poly
+        crc = c.plse_crc_val & 0xFFFF_FFFF
 
         for i in range(count):
             b = (val >> i) & 1
             if reflect:
                 fb = (crc & 1) ^ b
-                crc = (crc >> 1) ^ (rpoly if fb else 0)
+                crc = ((crc >> 1) & 0x7FFF_FFFF) ^ (poly if fb else 0)
             else:
-                fb = ((crc >> (w - 1)) & 1) ^ b
-                crc = ((crc << 1) & mask) ^ (poly if fb else 0)
-        c.plse_crc_val = crc & mask
+                fb = ((crc >> 31) & 1) ^ b
+                crc = ((crc << 1) & 0xFFFF_FFFF) ^ (poly if fb else 0)
+        c.plse_crc_val = crc & 0xFFFF_FFFF
 
     def _execute_instruction(
         self,
@@ -1819,7 +1887,7 @@ class CleanEmulatorModel:
                     4: c.isr,
                     5: c.osr,
                     6: self._core_status_word(cid, pin_bus),
-                    7: c.plse_crc_val & 0xFFFF,
+                    7: c.crc_val_out & 0xFFFF,
                 }
                 val = src_map[src] & ((1 << cnt) - 1)
                 self._crc_feed_bits(c, val, cnt, is_rx=True)
@@ -1876,7 +1944,9 @@ class CleanEmulatorModel:
                 c.tx_bit_idx = 255 if c.tx_bit_idx == 255 else (c.tx_bit_idx + 1)
                 c.raw_invert_q = do_invert
                 if do_corrupt and ((c.plse_crc_ctrl >> 7) & 1) == 0:
-                    c.plse_crc_val = (c.plse_crc_val ^ 1) & self._crc_mask(c.plse_crc_ctrl & 0x7)
+                    reflect = bool((c.plse_crc_ctrl >> 5) & 1)
+                    flip_mask = 0x0000_0001 if reflect else 0x8000_0000
+                    c.plse_crc_val = (c.plse_crc_val ^ flip_mask) & 0xFFFF_FFFF
             elif dst == 0b001:  # X
                 c.x = val & 0xFFFF
             elif dst == 0b010:  # Y
@@ -1963,8 +2033,8 @@ class CleanEmulatorModel:
                 4: self._core_status_word(cid, pin_bus),
                 5: c.isr,
                 6: c.osr,
-                7: c.plse_crc_val & 0xFFFF,
-                8: (c.plse_crc_val >> 16) & 0xFFFF,
+                7: c.crc_val_out & 0xFFFF,
+                8: (c.crc_val_out >> 16) & 0xFFFF,
                 9: self.timestamp & 0xFFFF,
                 10: pre_prng & 0xFFFF,
             }
@@ -2015,6 +2085,9 @@ class CleanEmulatorModel:
                 res["od_lsb_wr"] = imm5
             elif dst == 0b111:  # PLSE_INLINE
                 c.plse_cfg = (c.plse_cfg & ~0x1F) | imm5
+                if imm5 & 0x01:
+                    c.plse_crc_val = c.plse_crc_init & 0xFFFF_FFFF
+                    c.crc_mismatch = False
                 if imm5 & 0x04:
                     c.raw_invert_q = False
 
@@ -2050,7 +2123,7 @@ class CleanEmulatorModel:
                 2: c.osr,
                 3: c.isr,
                 4: 0,
-                5: c.plse_crc_val & 0xFFFF,
+                5: c.crc_val_out & 0xFFFF,
                 6: self._core_status_word(cid, pin_bus),
                 7: self.timestamp & 0xFFFF,
             }
@@ -2637,8 +2710,11 @@ class CleanEmulatorModel:
     # ------------------------------------------------------------------
     def _compute_assert_active_armed(self) -> int:
         armed_bits = 0
+        chain_r0_r1 = bool((self.assert_ctrl >> 14) & 1)
         for i, r in enumerate(self.assert_rules):
             rule_en = bool((self.assert_ctrl >> i) & 1)
+            if i == 1 and chain_r0_r1 and not (self.assert_sticky_q & 1):
+                rule_en = False
             rtype = r.sel_cfg & 0x7
             if rtype in (0, 1, 2):
                 active = r.armed_q
@@ -2681,13 +2757,16 @@ class CleanEmulatorModel:
         pre_assert_idx: int,
         sw_rst_both: bool,
         assert_status_wr: int | None,
-    ) -> tuple[bool, int]:
+    ) -> tuple[bool, int, bool, bool]:
         rule_fire = 0
         rule_deltas = [0, 0]
+        chain_r0_r1 = bool((pre_assert_ctrl >> 14) & 1)
 
         for i in range(2):
             r = self.assert_rules[i]
             rule_en = bool((pre_assert_ctrl >> i) & 1)
+            if i == 1 and chain_r0_r1 and not (self.assert_sticky_q & 1):
+                rule_en = False
             if not rule_en:
                 r.reset_runtime()
                 continue
@@ -2838,11 +2917,13 @@ class CleanEmulatorModel:
         elif w1c_mask != 0 and ((pre_sticky & ~w1c_mask) == 0):
             self.assert_log_locked_q = False
 
+        halt_cores = (rule_fire & ((pre_assert_ctrl >> 2) & 0x3)) != 0
         freeze_la = (rule_fire & ((pre_assert_ctrl >> 4) & 0x3)) != 0
+        arm_fault = (rule_fire & ((pre_assert_ctrl >> 6) & 0x3)) != 0
         ext_trig_hit = (rule_fire & ((pre_assert_ctrl >> 12) & 0x3)) != 0
         trig_pin_sel = (pre_assert_idx >> 2) & 0xF
         ext_trig_mask = (1 << trig_pin_sel) if (ext_trig_hit and trig_pin_sel <= 5) else 0
-        return (freeze_la, ext_trig_mask)
+        return (freeze_la, ext_trig_mask, halt_cores, arm_fault)
 
     # ------------------------------------------------------------------
     # Crossbar Input Muxing & Registered Output Staging (Section 7.4.4)
@@ -2878,6 +2959,8 @@ class CleanEmulatorModel:
         next_core_irq_flags: int,
         c0_brkpt: bool,
         c1_brkpt: bool,
+        c0_parity_err: bool,
+        c1_parity_err: bool,
         trace_full: bool,
         xbar_ctrl: int,
         xbar_od_mask: int,
@@ -2886,6 +2969,7 @@ class CleanEmulatorModel:
         replay_val: int = 0,
         assert_irq_out: bool = False,
         assert_ext_trig_mask: int = 0,
+        assert_hiz_active: bool = False,
     ) -> None:
         # Section 7.4.4 (SPEC-14): Core 1 overrides Core 0 cleanly per pin
         comb_val = ((c0_out & c0_omask & ~c1_omask) | (c1_out & c1_omask)) & 0xFF_FFFF
@@ -2916,10 +3000,20 @@ class CleanEmulatorModel:
                     next_uio_out |= val_b << i
                     next_uio_oe |= oe_b << i
             proto_out = ((comb_val >> 10) & 0x3F) | (assert_ext_trig_mask & 0x3F)
+            if assert_hiz_active:
+                next_uio_oe = 0
 
         status_irq = (
             1
-            if ((next_core_irq_flags != 0) or c0_brkpt or c1_brkpt or trace_full or assert_irq_out)
+            if (
+                (next_core_irq_flags != 0)
+                or c0_brkpt
+                or c1_brkpt
+                or c0_parity_err
+                or c1_parity_err
+                or trace_full
+                or assert_irq_out
+            )
             else 0
         )
 

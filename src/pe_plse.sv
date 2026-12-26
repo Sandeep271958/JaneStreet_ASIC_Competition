@@ -866,11 +866,14 @@ module pe_plse (
             end
         end
 
-        // S1: Sticky RX frame-end CRC verdict (latch ONLY on crc_en 1->0 in RX mode)
+        // S1: Sticky RX frame-end CRC verdict (latch ONLY on crc_en 1->0 in RX mode).
+        // BUG-38b: Compare pure FFs crc_reg_q vs crc_residue_q; when crc_dir && !crc_reset_pulse
+        // && !crc_rst_inline_w && crc_en_reg && !next_crc_en, next_crc_val === crc_reg_q identically,
+        // keeping the 32-bit comparator off the core -> plse critical path.
         if (!crc_dir || crc_reset_pulse || crc_rst_inline_w) begin
             next_crc_mismatch = 1'b0;
         end else if (crc_en_reg && !next_crc_en) begin
-            next_crc_mismatch = (next_crc_val != crc_residue_q) ? 1'b1 : crc_mismatch_q;
+            next_crc_mismatch = (crc_reg_q != crc_residue_q) ? 1'b1 : crc_mismatch_q;
         end
     end
 
