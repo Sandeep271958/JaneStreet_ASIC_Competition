@@ -503,10 +503,10 @@ class CleanEmulatorModel:
         self.prng_seed = 0xACE1_1337
         self.plse_bit_clks = [1, 1]
 
-        # v3.6 drive-fight & mask-overlap state (Section 7.5)
-        self.prev_uio_oe_q = 0
+        # v3.6 drive-fight & mask-overlap state (Section 7.5, BUG-39a)
         self.prev_uio_out_q = 0
-        self.df_cnt_q = [0] * 8
+        self.df_tick_q = 0
+        self.df_arm_q = 0
         self.ext_drive_fight_q = False
         self.int_mask_overlap_q = False
 
@@ -961,26 +961,21 @@ class CleanEmulatorModel:
             assert_hiz_active=pre_assert_hiz,
         )
 
-        # Section 7.5(7): Per-pin 6-cycle static push-pull drive-fight & internal mask overlap
-        any_df_hit = False
-        for i in range(8):
-            oe_i = (pre_uio_oe >> i) & 1
-            out_i = (pre_uio_out >> i) & 1
-            in_i = (prev_ext_uio_sync1 >> i) & 1
-            od_i = (pre_xbar_od_mask >> i) & 1
-            pin_static = (oe_i == ((self.prev_uio_oe_q >> i) & 1)) and (
-                out_i == ((self.prev_uio_out_q >> i) & 1)
-            )
-            pin_pp_mm = (oe_i == 1) and (od_i == 0) and (out_i != in_i)
-            if pin_static and pin_pp_mm:
-                if self.df_cnt_q[i] >= 5:
-                    any_df_hit = True
-                self.df_cnt_q[i] = min(7, self.df_cnt_q[i] + 1)
-            else:
-                self.df_cnt_q[i] = 0
-        self.prev_uio_oe_q = pre_uio_oe & 0xFF
+        # Section 7.5(7) (BUG-39a): Compact 4-cycle tick-armed static push-pull
+        # drive-fight debounce & internal mask overlap
+        pin_df_cond = (
+            pre_uio_oe
+            & (~pre_xbar_od_mask)
+            & (~(pre_uio_out ^ self.prev_uio_out_q))
+            & (pre_uio_out ^ prev_ext_uio_sync1)
+        ) & 0xFF
+        df_tick_hit = self.df_tick_q == 3
+        df_armed_mm = (self.df_arm_q & pin_df_cond) & 0xFF
+
         self.prev_uio_out_q = pre_uio_out & 0xFF
-        self.ext_drive_fight_q = any_df_hit
+        self.df_tick_q = (self.df_tick_q + 1) & 0x3
+        self.df_arm_q = pin_df_cond if df_tick_hit else df_armed_mm
+        self.ext_drive_fight_q = (df_tick_hit or self.ext_drive_fight_q) and (df_armed_mm != 0)
 
         c0_reg_oe = (pre_c0_oe & (pre_c0_oemask | pre_c0_omask)) & 0xFF
         c1_reg_oe = (pre_c1_oe & (pre_c1_oemask | pre_c1_omask)) & 0xFF

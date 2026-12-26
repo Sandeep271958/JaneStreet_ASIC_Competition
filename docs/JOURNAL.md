@@ -689,3 +689,16 @@
   5. Set `"GRT_ADJUSTMENT": 0.15` in `src/config.json` (1 percentage point; all other PnR/Floorplan S2-wide/SDC/PDN settings untouched).
   6. Updated `docs/ARCHITECTURE.md`, `docs/AI_VERIFICATION_LOG.md`, and `docs/JOURNAL.md`.
 - **Next Gate:** Re-run full local suite (`9/9` Verilator lints, `13/13` golden, `12/12` bubble checks, `4/4` `T2.2b`, `8/8` `T2.3`, `50/50` Verilator diff, `6/6` clean-room), push to `s3/uplse-v36`, confirm `test.yaml` + `docs.yaml` 100% GREEN, then trigger **Phase 1B Attempt #2 (final allowed fix-up GDS run)**.
+
+## 2026-12-27 — Phase 1B Attempt #2 Forensics (`51998730422`) & User-Authorized Attempt #3 (`BUG-39`)
+
+- **Attempt #2 Result (`7fc4ea3`, `s3/uplse-v36`):**
+  - `docs` (`51998218987`): **PASS**; `test` (`51998218966`): **100% PASS** (`golden-and-verilator` incl. 6/6 clean-room `test_t25_clean_room.py`, `formal-symbiyosys` `15/15`+`2/2`+`9/9` Z3, `cocotb-rtl` `50/50`).
+  - `gds` (`51998730422`, `14m43s`): **Fast-failed at `41-openroad-globalrouting` (`GRT-0116`, `1,419` ovf, `Metal3 77.68%`)**.
+  - **Key Win:** `BUG-38` RTL fixes delivered `-213` Yosys cells (`27,327 -> 27,114`), `-481` GPL pins (`101,156 -> 100,675`), `-193` Post-CTS setup endpoints (`1,687 -> 1,494`), `+0.442 ns` WNS (`-6.309 -> -5.867 ns`), `-737.3 ns` TNS (`-3,957.0 -> -3,219.7 ns`), `-64` setup bufs, `-113` upsizes, `-36` hold bufs, and `-497` Pre-GRT instances (`36,402 -> 35,905`).
+  - **Regression Cause:** `GRT_ADJUSTMENT: 0.15` caused GPL routability loop to run **25 iterations** (vs 11 in Attempt #1), inflating target density to `0.5838` (`+105k µm` GPL HPWL, `+112k µm` Post-CTS HPWL).
+- **User-Authorized Attempt #3 (`BUG-39`):**
+  1. Compacted `src/pe_crossbar.sv` external push-pull drive-fight debounce from `42` FFs + `227` comb cells to a 4-cycle tick-armed debounce (`prev_uio_out_q[7:0]`, `df_tick_q[1:0]`, `df_arm_q[7:0]`, `ext_drive_fight_q`, `int_mask_overlap_q` = `20` FFs / `~48` comb cells; **5..8 consecutive static mismatch cycles**, `-22` FFs, `~-180` comb cells, `~-850` pins).
+  2. Reverted `"GRT_ADJUSTMENT": 0.15 -> 0.16` in `src/config.json`.
+  3. Updated `docs/ARCHITECTURE.md` §7.5.7 and `test/sim_golden.py`; syncing `test/clean_golden.py` strictly via isolated `clean_room_verifier` (`3a694b1f-ea67-4afc-a364-abf037a7ac66`).
+- **Next Gate:** Verify full local suite (`9/9` lints, `13/13` golden, `12/12` bubble checks, `4/4` `T2.2b`, `8/8` `T2.3`, `50/50` Verilator diff, `6/6` clean-room), push to `s3/uplse-v36`, confirm `test.yaml` + `docs.yaml` 100% GREEN, then trigger user-authorized Phase 1B Attempt #3 `gds.yaml`.

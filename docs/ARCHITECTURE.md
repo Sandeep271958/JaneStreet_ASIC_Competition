@@ -463,7 +463,19 @@ This section is the normative contract for **U-PLSE v3.6** (`s3/uplse-v36`). Whe
      - `[14]` `chain_r0_to_r1`: gates Rule 1 effective enable with `rule_fired_sticky_q[0]` (`assert_ctrl[1] && (!assert_ctrl[14] || rule_fired_sticky_q[0])`).
      - `[15]` reserved R/W.
 7. **`(d')` External Push-Pull Drive-Fight & Internal Mask-Overlap (`pe_crossbar.sv` -> `c0/c1_err_byte[7]`):**
-   - **Per-Pin External Push-Pull Drive-Fight (6-cycle static debounce):** For each `i in 0..7`, `pin_static[i] = (uio_oe[i] == prev_uio_oe_q[i]) && (uio_out[i] == prev_uio_out_q[i])` and `pin_pp_mm[i] = uio_oe[i] && !xbar_od_mask[i] && (uio_out[i] != uio_in_sync1_q[i])`. Each pin's 3-bit saturating counter `df_cnt_q[i]` increments while `pin_static[i] && pin_pp_mm[i]` and resets to `0` otherwise. `ext_drive_fight_q <= |per_pin_hit` where `per_pin_hit[i] = pin_static[i] && pin_pp_mm[i] && (df_cnt_q[i] >= 3'd5)` (6 consecutive static mismatch cycles). Open-drain pins (`xbar_od_mask[i] == 1`) and transient pad + 2-FF sync delays never false-trip.
+   - **Compact Per-Pin External Push-Pull Drive-Fight (4-cycle tick-armed static debounce, `BUG-39a`):**
+     - **State (async reset to `0`, frozen when `ena == 0`):** `prev_uio_out_q[7:0]`, free-running 2-bit prescaler `df_tick_q[1:0]`, per-pin arm mask `df_arm_q[7:0]`, `ext_drive_fight_q`, and `int_mask_overlap_q`.
+     - **Per-cycle combinational equations (evaluated from pre-edge registered `uio_oe`, `uio_out`, `prev_uio_out_q`, `xbar_od_mask`, `uio_in_sync1_q`, `df_tick_q`, `df_arm_q`, `ext_drive_fight_q`):**
+       - `pin_df_cond = uio_oe & ~xbar_od_mask & ~(uio_out ^ prev_uio_out_q) & (uio_out ^ uio_in_sync1_q)`
+       - `df_tick_hit = (df_tick_q == 2'd3)`
+       - `df_armed_mm = df_arm_q & pin_df_cond`
+     - **Sequential update at `posedge clk` when `ena == 1`:**
+       - `prev_uio_out_q <= uio_out`
+       - `df_tick_q <= (df_tick_q + 2'd1) & 2'h3`
+       - `df_arm_q <= df_tick_hit ? pin_df_cond : df_armed_mm`
+       - `ext_drive_fight_q <= (df_tick_hit || ext_drive_fight_q) && (|df_armed_mm)`
+       - `int_mask_overlap_q <= |(c0_eff_mask[15:10] & c1_eff_mask[15:10]) || |(c0_eff_reg_oe & c1_eff_reg_oe & ~xbar_od_mask)`
+     - Requires **5..8 consecutive static mismatch cycles** (6..9 cycles from a pin change), guaranteeing full immunity to open-drain pins (`xbar_od_mask[i] == 1`), 1..4-cycle transient pad/2-FF sync delays, and fast square-wave toggling, while catching sustained shorts on any single pin independently of other toggling pins.
    - **Internal Dual-Core Mask Overlap:** Registered `int_mask_overlap_q` latches `|(c0_eff_mask[15:10] & c1_eff_mask[15:10]) || |(c0_eff_reg_oe & c1_eff_reg_oe & ~xbar_od_mask)` (from registered `pe_plse` outputs; zero combinational taps into `c*_next_*`).
    - `drive_fight_err = ext_drive_fight_q | int_mask_overlap_q` connects to `c0_err_byte[7]` and `c1_err_byte[7]`, allowing `PHY_ERR_TRAP` + `hiz_on_hit` to auto-release the bus.
 

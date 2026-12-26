@@ -2250,9 +2250,9 @@ class ProtocolEmulatorGolden:
         self._assert_log = 0
         self._assert_halt_cores_q = False
         self._assert_arm_fault_q = False
-        self._prev_uio_oe_q = 0
         self._prev_uio_out_q = 0
-        self._df_cnt_q = [0] * 8
+        self._df_tick_q = 0
+        self._df_arm_q = 0
         self._ext_drive_fight_q = False
         self._int_mask_overlap_q = False
         self.trace_ctrl = 0
@@ -2326,9 +2326,9 @@ class ProtocolEmulatorGolden:
         self._assert_log = 0
         self._assert_halt_cores_q = False
         self._assert_arm_fault_q = False
-        self._prev_uio_oe_q = 0
         self._prev_uio_out_q = 0
-        self._df_cnt_q = [0] * 8
+        self._df_tick_q = 0
+        self._df_arm_q = 0
         self._ext_drive_fight_q = False
         self._int_mask_overlap_q = False
         self.trace_ctrl = 0
@@ -3898,23 +3898,17 @@ class ProtocolEmulatorGolden:
             new_uio_oe = 0
             new_uo &= 0x03
 
-        # (d') Strictly registered per-pin push-pull drive-fight & internal mask-overlap update
-        df_hit = False
-        new_df_cnt = [0] * 8
-        for p in range(8):
-            bit_oe = (self.uio_oe >> p) & 1
-            bit_out = (self.uio_out >> p) & 1
-            bit_in = (sync_uio_in >> p) & 1
-            pin_static = (bit_oe == ((self._prev_uio_oe_q >> p) & 1)) and (
-                bit_out == ((self._prev_uio_out_q >> p) & 1)
-            )
-            pin_pp_mm = (bit_oe == 1) and (((self.xbar_od_mask >> p) & 1) == 0) and (bit_out != bit_in)
-            if pin_static and pin_pp_mm:
-                if self._df_cnt_q[p] >= 5:
-                    df_hit = True
-                new_df_cnt[p] = 7 if self._df_cnt_q[p] == 7 else (self._df_cnt_q[p] + 1)
-            else:
-                new_df_cnt[p] = 0
+        # (d') Strictly registered compact 4-cycle tick-armed per-pin push-pull drive-fight & mask-overlap
+        pin_df_cond = (
+            self.uio_oe
+            & (~self.xbar_od_mask & 0xFF)
+            & (~(self.uio_out ^ self._prev_uio_out_q) & 0xFF)
+            & ((self.uio_out ^ sync_uio_in) & 0xFF)
+        ) & 0xFF
+        df_tick_hit = (self._df_tick_q == 3)
+        df_armed_mm = self._df_arm_q & pin_df_cond
+        new_df_arm = pin_df_cond if df_tick_hit else df_armed_mm
+        df_hit = (df_tick_hit or self._ext_drive_fight_q) and (df_armed_mm != 0)
         next_int_overlap = (
             ((c0_m_reg >> 10) & (c1_m_reg >> 10) & 0x3F) != 0
             or (c0_eff_reg_oe & c1_eff_reg_oe & (~self.xbar_od_mask & 0xFF)) != 0
@@ -4083,9 +4077,9 @@ class ProtocolEmulatorGolden:
         # Commit top-level registers
         self.irq_flags = next_irq_flags
         self.timestamp = (self.timestamp + 1) & 0xFFFF
-        self._prev_uio_oe_q = self.uio_oe
         self._prev_uio_out_q = self.uio_out
-        self._df_cnt_q = new_df_cnt
+        self._df_tick_q = (self._df_tick_q + 1) & 0x3
+        self._df_arm_q = new_df_arm
         self._ext_drive_fight_q = df_hit
         self._int_mask_overlap_q = next_int_overlap
         self.uo_out = new_uo
