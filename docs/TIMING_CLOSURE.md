@@ -386,4 +386,22 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   | **GRT Congestion / Final Routed Wirelength** | **`0/0/0` ovf** (`M2 58.47%`, `M3 71.17%`, `M4 11.91%`, `3,067,783 µm` GRT) / **`2,438,200 µm`** final |
   | **Stdcells / Utilization** | **`35,902`** stdcells (`60.03%` total / `50.16%` stdcell util) |
 
+### 6.20 Phase 1B v3.6 GDS Attempts #1–#5 Forensics (`s3/uplse-v36`, `GRT-0116` Cliff — Gate 2 Pause)
+
+All pre-silicon metrics below are **simulated** (LibreLane / OpenROAD `ihp-sg13cmos5l`, Floorplan S2-wide, `11.0 ns` PnR clock, `16.667 ns` / `60.0 MHz` sign-off SDC). All 5 Phase 1B `gds.yaml` attempts fast-failed at `41-openroad-globalrouting` (`GRT-0116`):
+
+| Metric (Simulated) | `v3.5-t35-green` (`51819115355`, `5f22321`) | Att #1 (`51994007885`, `bb97684`) | Att #2 (`51998730422`, `7fc4ea3`) | Att #3 (`52005465272`, `d7af508`) | Att #4 (`52057083432`, `be27795`) | **Att #5 (`52060911303`, `7a08410`)** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`GRT_ADJUSTMENT`** | `0.16` | `0.16` | `0.15` | `0.16` | `0.16` | `0.16` |
+| **Yosys Cells / FFs / Area** | `26,543` / `2,962` / `372.8k µm²` | `27,324` / `3,076` / `383.1k µm²` | `27,114` / — / — | `27,287` / `3,054` / `382.1k µm²` | `26,847` / `3,003` / `375.6k µm²` | **`26,582` / `2,975` / `373.4k µm²`** |
+| **GPL Pins / `InitPlace` HPWL** | `98,672` / `752.1k µm` | `101,156` / `750.3k µm` | `100,675` / — | `101,202` / — | `99,521` / `775.5k µm` | **`98,779` / `745.3k µm`** |
+| **GPL `Iter-1` Ovf / Iters / Infl / HPWL** | `64.82` / `10` / `+8.81%` / `1,517k` | `46.12` / `11` / `+8.08%` / `1,511k` | — / `25` / — / — | `72.11` / `13` / `+13.07%` / `1,575k` | `92.97` / `16` / `+20.96%` / `1,613k` | **`83.63` / `13` / `+14.65%` / `1,565k`** |
+| **Post-CTS Resizer `WNS0 -> WNSf` / `sbuf` / `rsz`** | `-5.275 -> -0.747` / `201` / `626` | `-6.309 -> -1.011` / `373` / `877` | `-5.867 -> ?` / `309` / `764` | `-5.101 -> ?` / `345` / `784` | `-7.184 -> ?` / `485` / `1,177` | **`-6.521 -> -1.856` / `299` / `822`** |
+| **Pre-GRT `dpl_WL` / `STAMidPNR-2` `WS` (`r2r`)** | `2,095k` / `+2.720` (`+3.867`) | `2,101k` / `+2.701` (`+3.475`) | — | `~2,175k` / — | `2,222k` / `+2.74` (—) | **`2,175k` / `+2.636` (`+2.742`)** |
+| **GRT `Metal3` % / Total Ovf / WL** | **`72.39%` (`71.17%` post) / `0` / `3,131k`** | `73.31%` / `26` (`H=1`) / `3,290k` | `77.68%` / `1,419` / — | `76.38%` / `708` (`H=2`) / — | `77.56%` / `254` (`H=2`) / `3,731k` | **`75.67%` / `110` (`M2:10, M3:100, H=2`) / `3,445k`** |
+
+- **Key Diagnostic Finding:** `7a08410` (`BUG-42` `v3.6-ultra-lean`) matched `v3.5`'s exact footprint (`+39` cells, `+107` pins, `-120` high-fanout pins `fo>=15`, `-6.8k µm` shorter `InitialPlace`). Thus the bottleneck is **not** raw cell count, but the **`72.39%` `Metal3` (`86.2%` raw track) cliff** under `GRT_ADJUSTMENT: 0.16` combined with Nesterov global-placement inflation sensitivity and the remaining `v3.6` cross-module star wiring (`c0/c1_eff_reg_oe[7:0]` 16 wires + 4 `pe_assert` reflex hooks).
+- **Attempt #5 `STAMidPNR-2` (`nom_typ`) Worst Paths:** `(* keep *)`-only STA Fix #1 kept `word_buf` out of the Top-15; worst path was `ena -> u_host_spi.cs_n_sync_raw_q[1] -> sw_rst (_05430_, 110 pins) -> u_core -> uio_out[7]` (`+2.636 ns` MET), and worst reg-to-reg path was `c0_plse_bit_clks[3] -> u_core0.prefetch_pc_unused[6]` (`+2.742 ns`, `-1.124 ns` vs `v3.5`'s `+3.867 ns`).
+- **Status:** Paused at **Gate 2** — see [`docs/gate_packets/gate_2.md`](gate_packets/gate_2.md) for the complete adversarial-review packet (Rollback to `v3.5-t35-green` vs ultra-stripped Attempt #6 vs PnR-only sweep). No 6th GDS run has been triggered.
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
