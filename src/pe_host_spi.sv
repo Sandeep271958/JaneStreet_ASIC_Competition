@@ -458,16 +458,20 @@ module pe_host_spi (
     endfunction
 
     function automatic logic [31:0] read_reg_mux(input logic [5:0] a);
-        logic        is_c0;
-        logic        is_c1;
+        logic        a_le_2;
+        logic        is_core;
+        logic        c_sel;
         logic [4:0]  c_off;
         logic [15:0] lo16;
         logic [15:0] hi16;
-        is_c0 = (a >= REG_C0_DIV_INT) && (a <= REG_C0_RX_FIFO);
-        is_c1 = (a >= REG_C1_DIV_INT) && (a <= REG_C1_RX_FIFO);
-        c_off = a[4:0] - (is_c1 ? REG_C1_DIV_INT[4:0] : REG_C0_DIV_INT[4:0]);
-        lo16  = (is_c0 || is_c1) ? read_core_lo16(is_c1, c_off) : read_glob_lo16(a);
-        hi16  = (is_c0 || is_c1) ? read_core_hi16(is_c1, c_off) : read_glob_hi16(a);
+        a_le_2  = !a[2] && !(a[1] && a[0]);
+        is_core = (a[5:3] == 3'b010) || (a[5:3] == 3'b011) ||
+                  (a[5:3] == 3'b101) || (a[5:3] == 3'b110) ||
+                  (((a[5:3] == 3'b100) || (a[5:3] == 3'b111)) && a_le_2);
+        c_sel   = a[5] && (a[4] || a[3]);
+        c_off   = {a[5] && (a[4] == a[3]), a[4] && (a[5] ^ a[3]), a[2:0]};
+        lo16    = is_core ? read_core_lo16(c_sel, c_off) : read_glob_lo16(a);
+        hi16    = is_core ? read_core_hi16(c_sel, c_off) : read_glob_hi16(a);
         read_reg_mux = {hi16, lo16};
     endfunction
 
@@ -621,7 +625,8 @@ module pe_host_spi (
                 next_miso_bit = sys_status_16[7];
             end
 
-            if (ena && rising_sclk) begin
+            // All synchronous consumers and SRAM .A_MEN gate on ena; omit ena from comb pulse decode.
+            if (rising_sclk) begin
                 if (header_done && bit_cnt == 3'd0 && spi_cmd == 2'b11 && spi_addr[1:0] == 2'b10 &&
                     trace_need_pop && !trace_busy) begin
                     trace_rd_pop = 1'b1;
@@ -681,7 +686,8 @@ module pe_host_spi (
 
         next_miso_shift = tmp_miso;
 
-        if (ena && reg_wr_commit) begin
+        // All downstream consumers gate on ena; omit ena from comb write-strobe decode.
+        if (reg_wr_commit) begin
             case (reg_wr_addr)
                 REG_C0_TX_FIFO:       c0_tx_push = 1'b1;
                 REG_C1_TX_FIFO:       c1_tx_push = 1'b1;

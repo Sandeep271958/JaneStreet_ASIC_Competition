@@ -576,7 +576,10 @@ module pe_core #(
     logic [5:0]  pin_wr_end;
     integer      pb;
 
-    // Shared 16-bit add/sub across JMP (X-1/Y-1), TIME (+imm10 / elapsed), and ALU (ADD/SUB/CMP_EQ)
+    // Dedicated 16-bit timestamp elapsed subtractor for TIME WAIT (off comb_shared_addsub critical path)
+    wire [15:0] ts_elapsed = cfg_timestamp - ts_anchor_q;
+
+    // Shared 16-bit add/sub across JMP (X-1/Y-1), TIME (+imm10), and ALU (ADD/SUB/CMP_EQ)
     logic [15:0] alu_b;
     always_comb begin : comb_alu_b
         case (inst_opnd[2:0])
@@ -600,16 +603,10 @@ module pe_core #(
                 add_b      = 16'd1;
                 add_is_sub = 1'b1;
             end
-            4'b1001: begin // TIME: 2'b11 -> ts_anchor + imm10; 2'b01/10 -> cfg_timestamp - ts_anchor_q
-                if (inst_opnd[11:10] == 2'b11) begin
-                    add_a      = ts_anchor_q;
-                    add_b      = {6'd0, inst_opnd[9:0]};
-                    add_is_sub = 1'b0;
-                end else begin
-                    add_a      = cfg_timestamp;
-                    add_b      = ts_anchor_q;
-                    add_is_sub = 1'b1;
-                end
+            4'b1001: begin // TIME mode 2'b11: ts_anchor + imm10
+                add_a      = ts_anchor_q;
+                add_b      = {6'd0, inst_opnd[9:0]};
+                add_is_sub = 1'b0;
             end
             default: begin // ALU ADD / SUB / CMP_EQ
                 add_a      = rf_src_val;
@@ -1035,7 +1032,7 @@ module pe_core #(
                             2'b00: next_ts_anchor = cfg_timestamp;
                             2'b01,
                             2'b10: begin
-                                if (core_add_sub < (inst_opnd[11] ? {6'd0, inst_opnd[9:0]} : reg_x)) begin
+                                if (ts_elapsed < (inst_opnd[11] ? {6'd0, inst_opnd[9:0]} : reg_x)) begin
                                     next_stalled = 1'b1;
                                 end
                             end

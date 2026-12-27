@@ -771,3 +771,23 @@
   6. `src/pe_host_spi.sv`: Factored `read_core_hi16` / `read_glob_hi16` in `read_reg_mux`.
 - **Local Verification (Simulated):** `13/13` Verilator `-Wall`/`-DFORMAL` (`0` warnings), `13/13` golden, `linecode_verify.py --check-all`, `12/12` `.pasm` `0` bubbles @ `DIV_INT=3`, `4/4` `T2.2b`, `8/8` `T2.3`, **`49/49` native Verilator diff (`225,042` random cycles, `0` mismatches)**, **`6/6` isolated clean-room (`106,100` active cycles, `0` mismatches)**.
 - **Next Gate:** Push `s3/uplse-v36`, confirm `test.yaml` & `docs.yaml` 100% GREEN, then trigger **GDS Attempt #7**.
+
+## 2026-12-28 — Phase 1B Attempt #7 Physical Breakthrough (`52139453358`) & `nom_slow` Setup Closure (`BUG-45`)
+
+- **Attempt #7 Result (`ece646a`, `2h11m`, simulated):** **Cracked the `Metal3` routing wall and passed EVERY physical, routing, electrical, DRC, LVS, antenna, overlap, PDN, and hold check** — beating `v3.5-t35-green` (`51819115355`) across the board:
+  - `25,709` Yosys cells (`365,028 µm²`), `95,554` GPL pins (`<= 98k`), `1,484,558 µm` GPL HPWL (`-32.6k µm` vs `v3.5`), `Metal3 = 70.19%` (`<= 72%`, **`0/0/0` GRT overflows across all 5 passes**), `2,344,464 µm` DRT WL (`-94k µm`), `34,909` final stdcells (`-993` vs `v3.5`).
+  - `0` DRT DRC, `0` KLayout DRC, `0` LVS, `0` Antenna, `0` IllegalOverlap, `0` DisconnectedPins, `0` Hold (`+0.1618 ns` `nom_fast` r2r), `0` Max Slew, `0` Max Cap, `100%` PDN (`PSM-0040`, `0.995 mV` VPWR / `0.407 mV` VGND IR drop).
+  - `nom_typ` setup `+3.598 ns` (`84.3 MHz`), `nom_fast` setup `+6.889 ns` (`126.3 MHz`).
+  - **Sole Failure:** `Checker.SetupViolations` in **`nom_slow_1p08V_125C`** (`-2.071 ns`, `94` violations: `70` `ena -> ...`, `24` r2r `assert_cfg_wdata[26] -> [2]`, `53.7 MHz`).
+- **Root-Cause Diagnosis (Forensic `max.rpt` + Synthesis Netlist Decode):**
+  1. `src/pe_trace.sv` (`51/94` viol): `will_consume_stream` leaked `stx_pop -> stream_tx_ack -> chain_01 -> u_core0 -> core0_sw_rst -> u_host_spi -> ena` into `rpl_do_consume -> add14_res` and `replay_fuzz_step`, pushing `ResizerTimingPostCTS` WNS0 from `-4.616 ns` to `-10.521 ns` and starving Resizer at iter 460.
+  2. `src/pe_host_spi.sv` (`19/94` viol): redundant `ena &&` at the head of `comb_spi` added `3.333 ns` input delay + fanout tree ahead of `core*_sw_rst` and host pulses despite strict `ena` gating in every consumer and SRAM `.A_MEN`.
+  3. `src/pe_host_spi.sv` (`24/94` r2r viol): `read_reg_mux` range comparators + 5-bit subtractor stayed unsized at `_1` due to Resizer starvation.
+  4. `src/pe_core.sv` (`+0.194 ns` top non-SPI path): folding `ts_elapsed` onto `core_add_sub` put operand muxing in series before `TIME WAIT`.
+- **Fixes Applied (`BUG-45`, 100% bit-exact, zero `config.json`/SDC/PDN/floorplan/`pe_fetch.sv` changes):**
+  1. Split `rpl_will_consume` out of `will_consume_stream` in `src/pe_trace.sv` (`128/128` states proved exact).
+  2. Replaced `read_reg_mux` comparators + subtractor with direct 3-bit `a[5:3]` decode in `src/pe_host_spi.sv` (`64/64` addresses proved exact).
+  3. Removed redundant `ena &&` from `comb_spi` (`rising_sclk`, `reg_wr_commit`) in `src/pe_host_spi.sv`.
+  4. Restored dedicated `ts_elapsed = cfg_timestamp - ts_anchor_q` in `src/pe_core.sv`.
+- **Local Verification (Simulated):** `14/14` Verilator `-Wall`/`-DFORMAL` (`0` warnings), `13/13` golden, `linecode_verify.py --check-all`, `12/12` `.pasm` `0` bubbles @ `DIV_INT=3`, `4/4` `T2.2b`, `8/8` `T2.3`, **`49/49` native Verilator diff (`225,042` random cycles, `0` mismatches)**, **`6/6` isolated clean-room (`106,100` active cycles / `1,132,180` edges, `0` mismatches)**.
+- **Next Gate:** Push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` (`golden-and-verilator`, `formal-symbiyosys`, `cocotb-rtl`) 100% GREEN, then launch **GDS Attempt #8**.

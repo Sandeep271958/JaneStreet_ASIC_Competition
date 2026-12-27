@@ -230,9 +230,9 @@ module pe_trace (
 
     // Unified prefetch/skid stream handshakes (2-word skid FIFO serves STREAM_TX directly)
     wire   eng_pref_active    = rpl_active || stx_active;
-    wire   eng_want_consume   = (mode == MODE_REPLAY) ? rpl_need_next : stx_pop;
     wire   stream_has_data    = (skid_occ_q != 2'd0) || (rd_dst_skid_s1_q && eng_pref_active);
-    wire   will_consume_stream = eng_want_consume && stream_has_data;
+    wire   rpl_will_consume   = rpl_need_next && stream_has_data;
+    wire   will_consume_stream = rpl_will_consume || stx_pop;
     wire [31:0] consumed_word = (skid_occ_q != 2'd0) ? skid_buf_q[0] : sram_dout;
 
     wire   skid_pop           = will_consume_stream && (skid_occ_q != 2'd0);
@@ -242,7 +242,7 @@ module pe_trace (
     wire   eng_can_launch     = eng_pref_active && !pref_done_q && !eng_finishing && (inflight_cnt < 3'd2);
 
     // Advance external PRNG on each fuzzed REPLAY record consumption (T3.4d)
-    assign replay_fuzz_step   = rpl_active && replay_fuzz_en && will_consume_stream;
+    assign replay_fuzz_step   = rpl_active && replay_fuzz_en && rpl_will_consume;
 
     // STREAM_RX handshake
     assign stream_rx_req      = srx_active;
@@ -257,7 +257,7 @@ module pe_trace (
                                   (c1_mark_evt ? 2'b10 :
                                   ((trig_fires || pin_chg) ? 2'b00 : 2'b11));
     wire        cap_do_write    = cap_active && !stop_cmd && (la_triggered_q || la_wrap_en || trig_fires) && cap_event;
-    wire        rpl_do_consume  = rpl_active && !rpl_finishing && will_consume_stream;
+    wire        rpl_do_consume  = rpl_active && !rpl_finishing && rpl_will_consume;
     wire        stx_do_word     = stx_active && (skid_occ_q != 2'd0) && stream_tx_ack && stx_last_half;
     wire        srx_do_word     = srx_active && stream_rx_ack && (half_sel_q || (eng_idx_is_last && odd_last));
 
@@ -563,7 +563,7 @@ module pe_trace (
                         la_full_q       <= 1'b1;
                         replay_drv_en_q <= 1'b0;
                         rpl_active_q    <= 1'b0;
-                    end else if (will_consume_stream) begin
+                    end else if (rpl_will_consume) begin
                         replay_drv_en_q <= 1'b1;
                         aux16_q         <= {rpl_raw_oe, rpl_fuzz_val};
                         cnt14_q         <= rpl_fuzz_delta;
