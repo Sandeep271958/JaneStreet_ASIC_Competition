@@ -108,8 +108,6 @@ module tt_um_sandeep271958_uplse (
     wire [31:0] assert_cfg_wdata, assert_sel_cfg_rdata, assert_thresh_rdata, assert_log;
     wire [15:0] assert_status_wdata, assert_status;
     wire        assert_freeze_la, assert_irq_out;
-    wire        assert_halt_cores, assert_arm_fault, assert_hiz_active;
-    wire        xbar_drive_fight;
     wire [5:0]  assert_ext_trig_mask;
     wire [15:0] assert_bus;
     wire        prng_seed_wr_en;
@@ -246,7 +244,6 @@ module tt_um_sandeep271958_uplse (
         .assert_status_wdata     (assert_status_wdata),
         .assert_sel_cfg_rdata    (assert_sel_cfg_rdata),
         .assert_thresh_rdata     (assert_thresh_rdata),
-        .assert_halt_cores       (assert_halt_cores),
         .assert_status           (assert_status),
         .assert_log              (assert_log),
         .prng_seed_wr_en         (prng_seed_wr_en),
@@ -387,10 +384,8 @@ module tt_um_sandeep271958_uplse (
     wire [23:0] c1_next_out_mask, c1_next_out_val, c1_next_oe_mask, c1_next_oe_val;
 
     wire [23:0] c0_eff_reg_mask, c0_eff_reg_val;
-    wire [7:0]  c0_eff_reg_oe;
     wire [23:0] c0_eff_next_mask, c0_eff_next_val, c0_eff_next_oe_mask, c0_eff_next_oe_val;
     wire [23:0] c1_eff_reg_mask, c1_eff_reg_val;
-    wire [7:0]  c1_eff_reg_oe;
     wire [23:0] c1_eff_next_mask, c1_eff_next_val, c1_eff_next_oe_mask, c1_eff_next_oe_val;
 
     wire        c0_clk_en, c1_clk_en;
@@ -546,7 +541,6 @@ module tt_um_sandeep271958_uplse (
         .cfg_pat_match        (c0_plse_pat_match),
         .cfg_fault_cfg        (c0_fault_cfg),
         .fault_cfg_wr_pulse   (c0_fault_cfg_wr_pulse),
-        .ext_fault_arm        (assert_arm_fault),
         .fsm_wr_en            (c0_fsm_wr_en),
         .fsm_addr             (c0_fsm_wr_addr),
         .fsm_wr_data          (c0_fsm_wr_data),
@@ -588,7 +582,6 @@ module tt_um_sandeep271958_uplse (
         .crc_mismatch_out     (c0_crc_mismatch),
         .cdr_resync_pulse_out (c0_cdr_resync_pulse),
         .tx_pin_reg_out       (c0_tx_pin_reg),
-        .eff_reg_oe_val       (c0_eff_reg_oe),
         .eff_reg_out_mask     (c0_eff_reg_mask),
         .eff_reg_out_val      (c0_eff_reg_val),
         .eff_next_out_mask    (c0_eff_next_mask),
@@ -714,7 +707,6 @@ module tt_um_sandeep271958_uplse (
         .cfg_pat_match        (c1_plse_pat_match),
         .cfg_fault_cfg        (c1_fault_cfg),
         .fault_cfg_wr_pulse   (c1_fault_cfg_wr_pulse),
-        .ext_fault_arm        (assert_arm_fault),
         .fsm_wr_en            (c1_fsm_wr_en),
         .fsm_addr             (c1_fsm_wr_addr),
         .fsm_wr_data          (c1_fsm_wr_data),
@@ -756,7 +748,6 @@ module tt_um_sandeep271958_uplse (
         .crc_mismatch_out     (c1_crc_mismatch),
         .cdr_resync_pulse_out (c1_cdr_resync_pulse),
         .tx_pin_reg_out       (c1_tx_pin_reg),
-        .eff_reg_oe_val       (c1_eff_reg_oe),
         .eff_reg_out_mask     (c1_eff_reg_mask),
         .eff_reg_out_val      (c1_eff_reg_val),
         .eff_next_out_mask    (c1_eff_next_mask),
@@ -866,9 +857,9 @@ module tt_um_sandeep271958_uplse (
         .prng_val   (prng_val)
     );
 
-    wire [7:0] c0_err_byte = {xbar_drive_fight, c0_crc_mismatch, c0_fetch_stall, c0_rx_ovf,
+    wire [7:0] c0_err_byte = {1'b0, c0_crc_mismatch, c0_fetch_stall, c0_rx_ovf,
                               c0_sram_parity_err, c0_line_err, c0_stuff_err, c0_brkpt_hit};
-    wire [7:0] c1_err_byte = {xbar_drive_fight, c1_crc_mismatch, c1_fetch_stall, c1_rx_ovf,
+    wire [7:0] c1_err_byte = {1'b0, c1_crc_mismatch, c1_fetch_stall, c1_rx_ovf,
                               c1_sram_parity_err, c1_line_err, c1_stuff_err, c1_brkpt_hit};
 
     pe_assert u_pe_assert (
@@ -892,9 +883,6 @@ module tt_um_sandeep271958_uplse (
         .c1_eff_reg_val       (c1_eff_reg_val[15:0]),
         .c0_err_byte          (c0_err_byte),
         .c1_err_byte          (c1_err_byte),
-        .assert_halt_cores    (assert_halt_cores),
-        .assert_arm_fault     (assert_arm_fault),
-        .assert_hiz_active    (assert_hiz_active),
         .assert_freeze_la     (assert_freeze_la),
         .assert_irq_out       (assert_irq_out),
         .assert_ext_trig_mask (assert_ext_trig_mask)
@@ -911,17 +899,14 @@ module tt_um_sandeep271958_uplse (
         .xbar_od_mask         (xbar_od_mask),
         .irq_flags            (next_core_irq_flags),
         .alert_irq            (c0_brkpt_hit | c1_brkpt_hit | c0_sram_parity_err | c1_sram_parity_err | trace_full | assert_irq_out),
-        .assert_hiz_active    (assert_hiz_active),
         .assert_ext_trig_mask (assert_ext_trig_mask),
         .spi_miso_out         (spi_miso_out),
         .ui_in                (ui_in),
         .uio_in               (uio_in),
         .c0_eff_mask          (c0_eff_reg_mask),
         .c0_eff_val           (c0_eff_reg_val),
-        .c0_eff_oe_val        (c0_eff_reg_oe),
         .c1_eff_mask          (c1_eff_reg_mask),
         .c1_eff_val           (c1_eff_reg_val),
-        .c1_eff_oe_val        (c1_eff_reg_oe),
         .c0_next_out_mask     (c0_eff_next_mask),
         .c0_next_out_val      (c0_eff_next_val),
         .c0_next_oe_mask      (c0_eff_next_oe_mask),
@@ -938,7 +923,6 @@ module tt_um_sandeep271958_uplse (
         .ext_trig_sync        (ext_trig_sync),
         .trace_bus            (trace_bus),
         .assert_bus           (assert_bus),
-        .drive_fight_err      (xbar_drive_fight),
         .uo_out               (uo_out),
         .uio_out              (uio_out),
         .uio_oe               (uio_oe)

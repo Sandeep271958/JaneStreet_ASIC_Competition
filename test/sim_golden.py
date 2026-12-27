@@ -2209,18 +2209,6 @@ class CoreModel:
 
         return out_mask, out_val, oe_val
 
-    def get_effective_reg_oe(self) -> int:
-        base_oe = (self.pin_oe_val & (self.pin_oe_mask | self.pin_out_mask)) & 0xFF
-        if self.plse.is_shaping_active() and (self.plse.active_tx or self.plse.force_raw):
-            p = self.out_base
-            ovr = 0
-            if 0 <= p < 8:
-                ovr |= 1 << p
-            if self.plse.diff_out and 0 <= (p + 1) < 8:
-                ovr |= 1 << (p + 1)
-            return (base_oe | ovr) if self.plse.tx_oe else (base_oe & ~ovr)
-        return base_oe
-
 
 # ---------------------------------------------------------------------------
 # Full System Golden Model (Dual Core v3.1 + 3x SRAM + Crossbar + Host SPI)
@@ -2259,9 +2247,6 @@ class ProtocolEmulatorGolden:
         self._assert_viol_cnt = 0
         self._assert_log_locked = False
         self._assert_log = 0
-        self._assert_halt_cores_q = False
-        self._assert_arm_fault_q = False
-        self._int_mask_overlap_q = False
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -2331,9 +2316,6 @@ class ProtocolEmulatorGolden:
         self._assert_viol_cnt = 0
         self._assert_log_locked = False
         self._assert_log = 0
-        self._assert_halt_cores_q = False
-        self._assert_arm_fault_q = False
-        self._int_mask_overlap_q = False
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -3050,12 +3032,7 @@ class ProtocolEmulatorGolden:
         n_mp = [0] * 2
 
         for i in range(2):
-            if i == 0:
-                r_en = bool(self.assert_ctrl & 0x1)
-            else:
-                r_en = bool((self.assert_ctrl >> 1) & 0x1) and (
-                    (not bool((self.assert_ctrl >> 14) & 0x1)) or bool(self._assert_sticky & 0x1)
-                )
+            r_en = bool((self.assert_ctrl >> i) & 0x1)
             cfg = self._assert_sel_cfg[i]
             thr = self._assert_thresh[i]
             r_type = cfg & 0x7
@@ -3174,8 +3151,6 @@ class ProtocolEmulatorGolden:
                 n_cnt[i] = cnt_p1
 
         freeze_la = bool(rule_fire & ((self.assert_ctrl >> 4) & 0x3))
-        next_halt_cores = bool(rule_fire & ((self.assert_ctrl >> 2) & 0x3))
-        next_arm_fault = bool(rule_fire & ((self.assert_ctrl >> 6) & 0x3))
         ext_trig_mask = (
             (1 << trig_pin_sel)
             if (bool(rule_fire & ((self.assert_ctrl >> 12) & 0x3)) and trig_pin_sel <= 5)
@@ -3183,8 +3158,6 @@ class ProtocolEmulatorGolden:
         )
 
         # Sequential updates
-        self._assert_halt_cores_q = next_halt_cores
-        self._assert_arm_fault_q = next_arm_fault
         for i in range(2):
             if sel_cfg_wr_en and idx_sel == i:
                 self._assert_sel_cfg[i] = cfg_wdata & 0xFFFF_FFF7
@@ -3261,7 +3234,7 @@ class ProtocolEmulatorGolden:
         elif addr == RegAddr.STREAM_LEN:
             self.stream_len = v16 & 0x07FF
         elif addr == RegAddr.ASSERT_CTRL:
-            self.assert_ctrl = v16
+            self.assert_ctrl = v16 & 0x3333
         elif addr == RegAddr.ASSERT_IDX:
             self.assert_idx = v8 & 0x3D
         elif addr == RegAddr.ASSERT_SEL_CFG:
@@ -3356,7 +3329,7 @@ class ProtocolEmulatorGolden:
         if addr == RegAddr.STREAM_LEN:
             return self.stream_len & 0x07FF
         if addr == RegAddr.ASSERT_CTRL:
-            return self.assert_ctrl & 0xFFFF
+            return self.assert_ctrl & 0x3333
         if addr == RegAddr.ASSERT_STATUS:
             return self._assert_status_16()
         if addr == RegAddr.ASSERT_SEL_CFG:
@@ -3663,10 +3636,8 @@ class ProtocolEmulatorGolden:
 
         c0_m_reg, c0_v_reg, c0_oe_reg = self.cores[0].get_effective_outputs()
         c0_oe_mask_reg = self.cores[0].pin_oe_mask
-        c0_eff_reg_oe = self.cores[0].get_effective_reg_oe()
         c1_m_reg, c1_v_reg, c1_oe_reg = self.cores[1].get_effective_outputs()
         c1_oe_mask_reg = self.cores[1].pin_oe_mask
-        c1_eff_reg_oe = self.cores[1].get_effective_reg_oe()
 
         c1_in_bus = ((ext_bus & ~c0_m_reg) | (c0_v_reg & c0_m_reg)) if (self.xbar_ctrl & 0x01) else ext_bus
         c0_in_bus = ((ext_bus & ~c1_m_reg) | (c1_v_reg & c1_m_reg)) if (self.xbar_ctrl & 0x02) else ext_bus
@@ -3688,14 +3659,10 @@ class ProtocolEmulatorGolden:
         pre_trace_busy = self._trace_busy()
         pre_trace_bus = (((self.uo_out >> 2) & 0x3F) << 10) | (((sync_ui_in >> 4) & 0x3) << 8) | (sync_uio_in & 0xFF)
         pre_assert_bus = pre_trace_bus
-        pre_drive_fight = 1 if self._int_mask_overlap_q else 0
-        pre_c0_err_byte = (pre_drive_fight << 7) | ((self._core_dbg_status_16(0) >> 9) & 0x7F)
-        pre_c1_err_byte = (pre_drive_fight << 7) | ((self._core_dbg_status_16(1) >> 9) & 0x7F)
+        pre_c0_err_byte = (self._core_dbg_status_16(0) >> 9) & 0x7F
+        pre_c1_err_byte = (self._core_dbg_status_16(1) >> 9) & 0x7F
         pre_prng_val = self.prng_val & 0xFFFF_FFFF
         pre_assert_irq_out = bool(self._assert_sticky & ((self.assert_ctrl >> 8) & 0x3))
-        pre_assert_halt_cores = self._assert_halt_cores_q
-        pre_assert_arm_fault = self._assert_arm_fault_q
-        pre_assert_hiz_active = bool(self._assert_sticky & ((self.assert_ctrl >> 10) & 0x3))
 
         trace_mode_now = self.wire_mem_cfg & 0x3
         trace_core_sel_now = (self.wire_mem_cfg >> 2) & 0x1
@@ -3721,12 +3688,6 @@ class ProtocolEmulatorGolden:
             ((self._trace_stx_word_q >> 16) if self._trace_stx_hi_half_q else self._trace_stx_word_q) & 0xFFFF
         )
         stream_rx_req_pre = trace_base_act_pre and (trace_mode_now == 3)
-
-        # Apply registered reflex ext_fault_arm (independent of core_clk_en)
-        if pre_assert_arm_fault:
-            for c_obj in self.cores:
-                c_obj.plse.fault_armed = True
-                c_obj.plse.tx_bit_idx = 0
 
         # Step both cores (commit chain_rx / stream_tx / stream_rx handshakes consistently with `pe_fifo`)
         c0_peer_tx_in = (c1_v_reg >> self.cores[1].out_base) & 1 if self.cores[1].out_base < 24 else 0
@@ -3880,18 +3841,9 @@ class ProtocolEmulatorGolden:
                     new_uio_oe &= ~(1 << p)
                 new_uio_out &= ~(1 << p)
 
-        if pre_assert_hiz_active:
-            new_uio_oe = 0
-
         if self.xbar_ctrl & 0x08:  # BYPASS_PADS
             new_uio_oe = 0
             new_uo &= 0x03
-
-        # (d') Strictly registered internal dual-core mask-overlap detector
-        next_int_overlap = (
-            ((c0_m_reg >> 10) & (c1_m_reg >> 10) & 0x3F) != 0
-            or (c0_eff_reg_oe & c1_eff_reg_oe & (~self.xbar_od_mask & 0xFF)) != 0
-        )
 
         # Advance Tri-Modal `pe_trace` + `u_sram_trace`
         replay_fuzz_step = self._step_pe_trace(
@@ -4021,10 +3973,6 @@ class ProtocolEmulatorGolden:
                 else:
                     self._spi_bit_cnt = (self._spi_bit_cnt + 1) & 0x7
 
-        if pre_assert_halt_cores:
-            self.core_en[0] = False
-            self.core_en[1] = False
-
         if comb["reg_wr_commit"]:
             rwa = comb["reg_wr_addr"]
             rwd = comb["reg_wr_data"]
@@ -4054,7 +4002,6 @@ class ProtocolEmulatorGolden:
         # Commit top-level registers
         self.irq_flags = next_irq_flags
         self.timestamp = (self.timestamp + 1) & 0xFFFF
-        self._int_mask_overlap_q = next_int_overlap
         self.uo_out = new_uo
         self.uio_out = new_uio_out
         self.uio_oe = new_uio_oe

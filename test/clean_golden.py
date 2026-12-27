@@ -505,16 +505,11 @@ class CleanEmulatorModel:
         self.assert_viol_cnt_q = 0
         self.assert_log = 0
         self.assert_log_locked_q = False
-        self.assert_halt_cores_q = False
-        self.assert_arm_fault_q = False
         self.assert_idx = 0x3C
         for rule in self.assert_rules:
             rule.reset_all()
         self.prng_seed = 0xACE1_1337
         self.plse_bit_clks = [1, 1]
-
-        # v3.6-lean (BUG-40): internal-only dual-core mask-overlap state (Section 7.5 item 7)
-        self.int_mask_overlap_q = False
 
         # Global 16-bit timestamp
         self.timestamp = 0
@@ -636,9 +631,8 @@ class CleanEmulatorModel:
         pre_c0_oe, pre_c0_oemask = c0_pre.oe_pins, c0_pre.oe_mask
         pre_c1_out, pre_c1_omask = c1_pre.eff_out_pins(), c1_pre.out_mask
         pre_c1_oe, pre_c1_oemask = c1_pre.oe_pins, c1_pre.oe_mask
-        pre_drive_fight_err = 1 if self.int_mask_overlap_q else 0
-        pre_c0_err_byte = ((c0_pre.dbg_status(self.c0_en) >> 9) & 0x7F) | (pre_drive_fight_err << 7)
-        pre_c1_err_byte = ((c1_pre.dbg_status(self.c1_en) >> 9) & 0x7F) | (pre_drive_fight_err << 7)
+        pre_c0_err_byte = (c0_pre.dbg_status(self.c0_en) >> 9) & 0x7F
+        pre_c1_err_byte = (c1_pre.dbg_status(self.c1_en) >> 9) & 0x7F
         pre_irq_flags = self.irq_flags
         pre_c0_brkpt = c0_pre.brkpt_hit
         pre_c1_brkpt = c1_pre.brkpt_hit
@@ -674,9 +668,6 @@ class CleanEmulatorModel:
         pre_assert_ctrl = self.assert_ctrl
         pre_assert_idx = self.assert_idx
         pre_assert_irq = ((self.assert_sticky_q & ((pre_assert_ctrl >> 8) & 0x3)) != 0)
-        pre_assert_hiz = ((self.assert_sticky_q & ((pre_assert_ctrl >> 10) & 0x3)) != 0)
-        pre_assert_halt_cores = self.assert_halt_cores_q
-        pre_assert_arm_fault = self.assert_arm_fault_q
 
         # Pre-edge u_sram_trace registered boundary
         prev_tr_ren = self.trace_sram_ren_q
@@ -819,12 +810,6 @@ class CleanEmulatorModel:
                 core.brkpt_hit = False
                 core.dbg_step_allow = True
 
-            # Section 7.5(6): Registered assert_arm_fault_q drives ext_fault_arm on
-            # both cores independently of core_clk_en (no effect when fault_mode == 0).
-            if pre_assert_arm_fault and ((core.fault_cfg >> 5) & 0x3) != 0:
-                core.fault_armed = True
-                core.tx_bit_idx = 0
-
         # Apply IRQ flag updates (core set/clr + combinational host W1C on Cycle T)
         next_core_irq_flags = (pre_irq_flags | irq_sets) & ~irq_clrs
         self.irq_flags = next_core_irq_flags & ~(host_irq_clr & 0xFF)
@@ -845,7 +830,7 @@ class CleanEmulatorModel:
             | (prev_ext_uio_sync1 & 0xFF)
         )
         assert_bus = trace_bus
-        assert_freeze_la, assert_ext_trig_mask, next_halt_cores, next_arm_fault = self._step_pe_assert(
+        assert_freeze_la, assert_ext_trig_mask = self._step_pe_assert(
             assert_bus=assert_bus,
             c0_eff_reg_val=pre_c0_out & 0xFFFF,
             c1_eff_reg_val=pre_c1_out & 0xFFFF,
@@ -856,8 +841,6 @@ class CleanEmulatorModel:
             sw_rst_both=sw_rst[0] and sw_rst[1],
             assert_status_wr=host_events["assert_status_wr"],
         )
-        self.assert_halt_cores_q = next_halt_cores
-        self.assert_arm_fault_q = next_arm_fault
 
         # --------------------------------------------------------------
         # Tri-Modal 2 KB Wire Memory (pe_trace) + FIFO Arbiter (T3.4b)
@@ -962,27 +945,12 @@ class CleanEmulatorModel:
             replay_val=pre_replay_val,
             assert_irq_out=pre_assert_irq,
             assert_ext_trig_mask=assert_ext_trig_mask,
-            assert_hiz_active=pre_assert_hiz,
-        )
-
-        # Section 7.5(7) (BUG-40): Lean internal-only dual-core mask overlap
-        c0_reg_oe = (pre_c0_oe & (pre_c0_oemask | pre_c0_omask)) & 0xFF
-        c1_reg_oe = (pre_c1_oe & (pre_c1_oemask | pre_c1_omask)) & 0xFF
-        self.int_mask_overlap_q = bool(
-            ((pre_c0_omask & pre_c1_omask) & 0xFC00)
-            or ((c0_reg_oe & c1_reg_oe) & (~pre_xbar_od_mask & 0xFF))
         )
 
         # Section 6.3: Advance 32-bit Galois PRNG 1 step if any consumer fired
         # (placed before reg_wr so a PRNG_SEED write takes priority over step_en).
         if prng_steps[0] or prng_steps[1] or replay_fuzz_step:
             self._step_prng()
-
-        # Section 7.5(6): Registered assert_halt_cores_q clears core0_en/core1_en
-        # on the next clock edge; same-cycle Host SPI REG_SYS_CTRL write takes precedence.
-        if pre_assert_halt_cores:
-            self.c0_en = False
-            self.c1_en = False
 
         # --------------------------------------------------------------
         # Section 7.4.2 (SPEC-17): Commit registered Host SPI CSR writes
@@ -1222,7 +1190,7 @@ class CleanEmulatorModel:
         if addr == 0x23:
             return self.stream_len & 0x07FF
         if addr == 0x24:
-            return self.assert_ctrl & 0xFFFF
+            return self.assert_ctrl & 0x3333
         if addr == 0x25:
             return self._read_assert_status()
         if addr == 0x26:
@@ -1372,7 +1340,7 @@ class CleanEmulatorModel:
         elif addr == 0x23:
             self.stream_len = val & 0x07FF
         elif addr == 0x24:
-            self.assert_ctrl = val & 0xFFFF
+            self.assert_ctrl = val & 0x3333
         elif addr == 0x26:
             self.assert_rules[self.assert_idx & 0x1].sel_cfg = val & 0xFFFF_FFF7
         elif addr == 0x27:
@@ -2703,11 +2671,8 @@ class CleanEmulatorModel:
     # ------------------------------------------------------------------
     def _compute_assert_active_armed(self) -> int:
         armed_bits = 0
-        chain_r0_r1 = bool((self.assert_ctrl >> 14) & 1)
         for i, r in enumerate(self.assert_rules):
             rule_en = bool((self.assert_ctrl >> i) & 1)
-            if i == 1 and chain_r0_r1 and not (self.assert_sticky_q & 1):
-                rule_en = False
             rtype = r.sel_cfg & 0x7
             if rtype in (0, 1, 2):
                 active = r.armed_q
@@ -2750,16 +2715,13 @@ class CleanEmulatorModel:
         pre_assert_idx: int,
         sw_rst_both: bool,
         assert_status_wr: int | None,
-    ) -> tuple[bool, int, bool, bool]:
+    ) -> tuple[bool, int]:
         rule_fire = 0
         rule_deltas = [0, 0]
-        chain_r0_r1 = bool((pre_assert_ctrl >> 14) & 1)
 
         for i in range(2):
             r = self.assert_rules[i]
             rule_en = bool((pre_assert_ctrl >> i) & 1)
-            if i == 1 and chain_r0_r1 and not (self.assert_sticky_q & 1):
-                rule_en = False
             if not rule_en:
                 r.reset_runtime()
                 continue
@@ -2910,13 +2872,11 @@ class CleanEmulatorModel:
         elif w1c_mask != 0 and ((pre_sticky & ~w1c_mask) == 0):
             self.assert_log_locked_q = False
 
-        halt_cores = (rule_fire & ((pre_assert_ctrl >> 2) & 0x3)) != 0
         freeze_la = (rule_fire & ((pre_assert_ctrl >> 4) & 0x3)) != 0
-        arm_fault = (rule_fire & ((pre_assert_ctrl >> 6) & 0x3)) != 0
         ext_trig_hit = (rule_fire & ((pre_assert_ctrl >> 12) & 0x3)) != 0
         trig_pin_sel = (pre_assert_idx >> 2) & 0xF
         ext_trig_mask = (1 << trig_pin_sel) if (ext_trig_hit and trig_pin_sel <= 5) else 0
-        return (freeze_la, ext_trig_mask, halt_cores, arm_fault)
+        return (freeze_la, ext_trig_mask)
 
     # ------------------------------------------------------------------
     # Crossbar Input Muxing & Registered Output Staging (Section 7.4.4)
@@ -2962,7 +2922,6 @@ class CleanEmulatorModel:
         replay_val: int = 0,
         assert_irq_out: bool = False,
         assert_ext_trig_mask: int = 0,
-        assert_hiz_active: bool = False,
     ) -> None:
         # Section 7.4.4 (SPEC-14): Core 1 overrides Core 0 cleanly per pin
         comb_val = ((c0_out & c0_omask & ~c1_omask) | (c1_out & c1_omask)) & 0xFF_FFFF
@@ -2993,8 +2952,6 @@ class CleanEmulatorModel:
                     next_uio_out |= val_b << i
                     next_uio_oe |= oe_b << i
             proto_out = ((comb_val >> 10) & 0x3F) | (assert_ext_trig_mask & 0x3F)
-            if assert_hiz_active:
-                next_uio_oe = 0
 
         status_irq = (
             1

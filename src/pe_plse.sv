@@ -40,7 +40,6 @@ module pe_plse (
     input  wire [15:0] cfg_pat_match,     // [15:8]=match_val, [7:0]=mask over uio[7:0]
     input  wire [15:0] cfg_fault_cfg,     // [15:8]=bit_idx, [7]=arm, [6:5]=fault_mode (00=none,01=invert_1_bit,10=skip_stuff,11=corrupt_crc)
     input  wire        fault_cfg_wr_pulse,
-    input  wire        ext_fault_arm,
 
     // Loadable 4-state TX/RX Mealy FSM LUT port (`PLSE_FSM_PORT`)
     input  wire        fsm_wr_en,
@@ -96,7 +95,6 @@ module pe_plse (
 
     // Effective outputs after U-PLSE shaping (registered for loopback, next-state for pad FFs)
     output wire         tx_pin_reg_out,
-    output wire  [7:0]  eff_reg_oe_val,
     output logic [23:0] eff_reg_out_mask,
     output logic [23:0] eff_reg_out_val,
     output logic [23:0] eff_next_out_mask,
@@ -396,8 +394,7 @@ module pe_plse (
     // Precompute fault index comparison directly from FF state
     wire fault_idx_hit_pre_w = fault_cfg_wr_pulse
                                ? (cfg_fault_cfg[7] && (fault_bit_idx == 8'd0))
-                               : (ext_fault_arm ? (fault_bit_idx == 8'd0)
-                                                : (fault_armed_q && (tx_bit_idx_q == fault_bit_idx)));
+                               : (fault_armed_q && (tx_bit_idx_q == fault_bit_idx));
 
     // Pure-FF / cfg_bit_clks hold handshake + shared bit_phase increment/compare
     wire [15:0] bit_phase_p1 = bit_phase_cnt + 16'd1;
@@ -497,8 +494,8 @@ module pe_plse (
         logic        fsm_tx_bit;
         logic        skip_stuff_eff;
 
-        cur_tx_bit_idx   = (fault_cfg_wr_pulse || ext_fault_arm) ? 8'd0 : tx_bit_idx_q;
-        cur_fault_armed  = fault_cfg_wr_pulse ? cfg_fault_cfg[7] : (ext_fault_arm ? 1'b1 : fault_armed_q);
+        cur_tx_bit_idx   = fault_cfg_wr_pulse ? 8'd0             : tx_bit_idx_q;
+        cur_fault_armed  = fault_cfg_wr_pulse ? cfg_fault_cfg[7] : fault_armed_q;
         cur_flip_pending = fault_cfg_wr_pulse ? 1'b0             : fault_flip_pending_q;
         cur_skip_pending = (fault_cfg_wr_pulse || plse_cfg_wr_pulse) ? 1'b0 : skip_stuff_pending_q;
 
@@ -888,17 +885,11 @@ module pe_plse (
     // Separate always_comb blocks for registered loopback vs next-state pad FFs (avoids false loops)
     wire [23:0] plse_mask_24    = (out_base < 5'd24) ? (24'd1 << out_base) : 24'd0;
     wire [23:0] plse_mask_p1_24 = {plse_mask_24[22:0], 1'b0};
-    wire [7:0]  core_reg_oe_8   = core_oe_val[7:0] & (core_oe_mask[7:0] | core_out_mask[7:0]);
-    wire [7:0]  ovr_oe_reg_8    = plse_mask_24[7:0] | (diff_out ? plse_mask_p1_24[7:0] : 8'd0);
 
     // Direct 1-bit registered loopback output on out_base (avoids 24-bit barrel-shift + 24:1 mux across chip)
     assign tx_pin_reg_out = (shaping_active && (active_tx || force_raw))
                           ? tx_p
                           : ((out_base < 5'd24) ? (raw_invert_q ^ core_out_val[out_base]) : 1'b0);
-
-    assign eff_reg_oe_val = (shaping_active && (active_tx || force_raw))
-                          ? (tx_oe ? (core_reg_oe_8 | ovr_oe_reg_8) : (core_reg_oe_8 & ~ovr_oe_reg_8))
-                          : core_reg_oe_8;
 
     always_comb begin : comb_eff_reg_pins
         logic [23:0] ovr_mask;
@@ -1079,8 +1070,8 @@ module pe_plse (
         cfg_plse_cfg[15:14],
         cfg_crc_ctrl[6],
         cfg_fault_cfg[4:0],
-        core_oe_mask[23:8],
-        core_oe_val[23:8]
+        core_oe_mask,
+        core_oe_val
     };
 
 `ifdef FORMAL

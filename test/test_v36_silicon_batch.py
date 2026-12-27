@@ -13,12 +13,9 @@ Tests differentially against `sim_golden.ProtocolEmulatorGolden`:
      asserts `SYS_STATUS[15]` & `STATUS_IRQ`, resists `dbg_step`, and clears cleanly on `sw_rst`.
   3. `test_v36_wrap_write_interlock`: F4 runtime `WRAP_TARGET`/`WRAP_END` writes are ignored while
      `core*_en == 1` and accepted when `core*_en == 0` on both cores.
-  4. `test_v36_drive_fight_and_hiz_reflex`: (d') open-drain shared-bus immunity (`XBAR_OD_MASK`),
-     push-pull dual-core `uio[0]` OE contention -> `c0_err_byte[7]` -> `PHY_ERR_TRAP` -> `hiz_on_hit`
-     releasing `uio_oe = 0` + W1C recovery, and internal Core 0/1 `uo_out[2]` mask overlap.
-  5. `test_v36_registered_reflex_hooks_and_assert_bus`: S3 `assert_bus == trace_bus` (`PROTO_IN[1:0]`
-     observed, `HOST_MISO`/`STATUS_IRQ` absent), `halt_cores_on_hit` clearing `SYS_CTRL[1:0]` with clean
-     resume, `arm_fault_on_hit` arming TX fault at `DIV_INT=6`, and `chain_r0_to_r1` gating Rule 1.
+  4. `test_v36_unified_assert_bus_and_ctrl_mask`: S3 `assert_bus == trace_bus` (`PROTO_IN[1:0]`
+     observed on `[9:8]`, `HOST_MISO`/`STATUS_IRQ` absent), `ASSERT_CTRL` mask `0x3333` (`v3.6-min`
+     `BUG-43`), `PHY_ERR_TRAP` on `c0_err_byte[6]` (`crc_mismatch`) + `c0_err_byte[7] == 0`.
 """
 
 from __future__ import annotations
@@ -379,103 +376,18 @@ async def run_test_v36_wrap_write_interlock(adapter: DutAdapter) -> None:
     assert v == 0x0003
 
 
-async def run_test_v36_drive_fight_and_hiz_reflex(adapter: DutAdapter) -> None:
-    """(d') Open-drain shared-bus immunity, dual-core push-pull uio[0] contention -> hiz_on_hit, & uo_out overlap."""
+async def run_test_v36_unified_assert_bus_and_ctrl_mask(adapter: DutAdapter) -> None:
+    """S3 & v3.6-min (BUG-43): Unified assert_bus==trace_bus, ASSERT_CTRL 0x3333 mask, & err_byte[7]==0."""
     golden = ProtocolEmulatorGolden()
     cyc = await _reset_both(adapter, golden)
 
-    # Rule 0: PHY_ERR_TRAP on c0_err_byte[7] (drive_fight_err), hiz_on_hit (bit 10) + irq_on_hit (bit 8)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3C, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(3, opt=0, mask=0x80), 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0501, 2, cyc)  # en[0] | irq[8] | hiz[10]
-
-    # 1. Open-drain shared-bus immunity: both Core 0 and Core 1 drive uio[0] low w/ XBAR_OD_MASK=0x01 -> no trip
-    prog_od = pasm.assemble(
-        """
-        .origin 0
-            SET PINDIRS, 1
-            SET PINS, 0
-        .wrap_target
-            NOP
-        .wrap
-        """
-    )
-    cyc = await _spi_load_program(adapter, golden, prog_od.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_load_program(adapter, golden, prog_od.to_contiguous_words(), 1, 0, cyc)
-    for base_addr, wt_addr, we_addr, pw_addr in (
-        (RegAddr.CORE0_PIN_BASE, RegAddr.CORE0_WRAP_TARGET, RegAddr.CORE0_WRAP_END, RegAddr.CORE0_PIN_WIDTH),
-        (RegAddr.CORE1_PIN_BASE, RegAddr.CORE1_WRAP_TARGET, RegAddr.CORE1_WRAP_END, RegAddr.CORE1_PIN_WIDTH),
-    ):
-        cyc = await _spi_write_reg(adapter, golden, base_addr, 0, 2, cyc)
-        cyc = await _spi_write_reg(adapter, golden, pw_addr, 0x11, 1, cyc)
-        cyc = await _spi_write_reg(adapter, golden, wt_addr, pack_wrap_target(prog_od.wrap_target), 2, cyc)
-        cyc = await _spi_write_reg(adapter, golden, we_addr, pack_wrap_end(prog_od.wrap_end), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x01, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 16, ui_in=0x01, uio_in=0x00)
-    st_od, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st_od & 0x01) == 0, f"Shared open-drain bus false-tripped overlap! ASSERT_STATUS=0x{st_od:04X}"
-
-    # 2. Push-pull dual-core uio[0] OE contention (XBAR_OD_MASK=0x00) -> hiz_on_hit sets uio_oe=0 + W1C recovery
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
-    prog_pp = pasm.assemble(
-        """
-        .origin 0
-            SET PINDIRS, 1
-            SET PINS, 1
-        .wrap_target
-            NOP
-        .wrap
-        """
-    )
-    cyc = await _spi_load_program(adapter, golden, prog_pp.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_load_program(adapter, golden, prog_pp.to_contiguous_words(), 1, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x00, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 12, ui_in=0x01, uio_in=0x00)
-    _, _, oe_hiz = adapter.read_outputs()
-    assert oe_hiz == 0x00, f"Expected hiz_on_hit to force uio_oe=0x00, got 0x{oe_hiz:02X}"
-    st_df, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st_df & 0x01) == 1 and (st_df >> 8) == 1, (
-        f"Dual-core push-pull contention failed (expected 1 violation)! st=0x{st_df:04X}"
-    )
-
-    # Stop both cores, W1C clear ASSERT_STATUS, re-enable ONLY Core 0 -> uio_oe[0] recovers cleanly
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF01, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 8, ui_in=0x01, uio_in=0x00)
-    _, _, oe_rec = adapter.read_outputs()
-    assert (oe_rec & 0x01) == 0x01, f"Expected uio_oe[0] restored after W1C clear, got 0x{oe_rec:02X}"
-
-    # 3. Internal dual-core uo_out mask overlap (both cores drive uo_out[2] / pin 10)
+    # 1. Verify ASSERT_CTRL enforces 0x3333 mask (reflex hook bits removed in v3.6-min)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0xFFFF, 2, cyc)
+    ctrl_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_CTRL, 2, cyc)
+    assert ctrl_rb == 0x3333, f"Expected ASSERT_CTRL mask 0x3333 in v3.6-min, got 0x{ctrl_rb:04X}"
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF01, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
-    p_ov = pasm.assemble(".origin 0\n SET PINS, 1\n JMP 1").to_contiguous_words()
-    cyc = await _spi_load_program(adapter, golden, p_ov, 0, 0, cyc)
-    cyc = await _spi_load_program(adapter, golden, p_ov, 1, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, (0 << 10) | (10 << 5) | 10, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, (0 << 10) | (10 << 5) | 10, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x11, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_WIDTH, 0x11, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(0), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(1), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(0), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(1), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0001, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 12)
-    st_ov, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st_ov & 0x01) == 1, f"Internal dual-core uo_out overlap failed to trip err_byte[7]! st=0x{st_ov:04X}"
 
-
-async def run_test_v36_registered_reflex_hooks_and_assert_bus(adapter: DutAdapter) -> None:
-    """(b) & S3: Unified assert_bus==trace_bus, halt_cores_on_hit, arm_fault_on_hit, chain_r0_to_r1."""
-    golden = ProtocolEmulatorGolden()
-    cyc = await _reset_both(adapter, golden)
-
-    # 1. Verify S3: assert_bus[9:8] == PROTO_IN[1:0] (ui_in[5:4]), NOT MISO/STATUS_IRQ
+    # 2. Verify S3: assert_bus[9:8] == PROTO_IN[1:0] (ui_in[5:4]), NOT MISO/STATUS_IRQ
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3C, 1, cyc)  # rule 0
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(0, opt=0x8, mask=0x03, val=0x03), 4, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_THRESH, 1, 4, cyc)
@@ -488,117 +400,56 @@ async def run_test_v36_registered_reflex_hooks_and_assert_bus(adapter: DutAdapte
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
     cyc = await _step_n(adapter, golden, cyc, 12, ui_in=0x01)
     st, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st & 0x01) == 0
+    assert (st & 0x01) == 0, f"STATUS_IRQ leaked onto assert_bus[9:8]! ASSERT_STATUS=0x{st:04X}"
     # Now assert PROTO_IN[1:0] == 11 (ui_in[5:4]=2'b11 -> 0x30) -> MUST trip!
     cyc = await _step_n(adapter, golden, cyc, 6, ui_in=0x31)
     st, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st & 0x01) == 1
+    assert (st & 0x01) == 1, f"PROTO_IN[1:0] failed to trip assert_bus[9:8]! ASSERT_STATUS=0x{st:04X}"
+
+    # 3. Verify c0_err_byte[7] stays 0 even on dual-core push-pull overlap (v3.6-min removed overlap detector)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.IRQ_FLAGS, 0xFF, 1, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF03, 2, cyc)
-
-    # 2. chain_r0_to_r1 (bit 14): Rule 1 watches uio_in[1], Rule 0 watches uio_in[0]
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3C, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(0, opt=0, mask=0x01, val=0x01), 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_THRESH, 1, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3D, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(0, opt=0, mask=0x02, val=0x02), 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_THRESH, 1, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, (1 << 14) | 0x0003, 2, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 6, ui_in=0x01, uio_in=0x02)  # Rule 1 alone -> blocked!
-    st, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st & 0x03) == 0
-    cyc = await _step_n(adapter, golden, cyc, 6, ui_in=0x01, uio_in=0x01)  # Rule 0 fires -> unlocks Rule 1!
-    st, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st & 0x03) == 1
-    cyc = await _step_n(adapter, golden, cyc, 6, ui_in=0x01, uio_in=0x02)  # Rule 1 now fires!
-    st, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st & 0x03) == 3
-
-    # 3. halt_cores_on_hit (bit 2) & arm_fault_on_hit (bit 6) at DIV_INT=6
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF03, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3C, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(0, opt=0, mask=0x04, val=0x04), 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_THRESH, 1, 4, cyc)
-    # Test halt_cores_on_hit clears SYS_CTRL[1:0] cleanly (load both cores for shared-SRAM Cocotb/GLS)
-    p_cnt = pasm.assemble(".origin 0\n SET X, 0\n.wrap_target\n NOP\n.wrap")
-    cyc = await _spi_load_program(adapter, golden, p_cnt.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_load_program(adapter, golden, p_cnt.to_contiguous_words(), 1, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 6, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 6, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(p_cnt.wrap_target), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(p_cnt.wrap_end), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(p_cnt.wrap_target), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(p_cnt.wrap_end), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0005, 2, cyc)  # en[0] | halt_cores[2]
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(3, opt=0, mask=0x80), 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0001, 2, cyc)
+    p_pp = pasm.assemble(".origin 0\n SET PINDIRS, 1\n SET PINS, 1\n.wrap_target\n NOP\n.wrap")
+    cyc = await _spi_load_program(adapter, golden, p_pp.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_load_program(adapter, golden, p_pp.to_contiguous_words(), 1, 0, cyc)
+    for base_addr, wt_addr, we_addr, pw_addr in (
+        (RegAddr.CORE0_PIN_BASE, RegAddr.CORE0_WRAP_TARGET, RegAddr.CORE0_WRAP_END, RegAddr.CORE0_PIN_WIDTH),
+        (RegAddr.CORE1_PIN_BASE, RegAddr.CORE1_WRAP_TARGET, RegAddr.CORE1_WRAP_END, RegAddr.CORE1_PIN_WIDTH),
+    ):
+        cyc = await _spi_write_reg(adapter, golden, base_addr, 0, 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, pw_addr, 0x11, 1, cyc)
+        cyc = await _spi_write_reg(adapter, golden, wt_addr, pack_wrap_target(p_pp.wrap_target), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, we_addr, pack_wrap_end(p_pp.wrap_end), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x00, 1, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 6, ui_in=0x01, uio_in=0x04)
-    sys_ctrl_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.SYS_CTRL, 1, cyc)
-    assert (sys_ctrl_rb & 0x03) == 0, f"Expected halt_cores_on_hit to clear SYS_CTRL[1:0], got 0x{sys_ctrl_rb:02X}"
+    cyc = await _step_n(adapter, golden, cyc, 12, ui_in=0x01, uio_in=0x00)
+    st_ov, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
+    assert (st_ov & 0x01) == 0, f"Expected c0_err_byte[7] == 0 in v3.6-min, got ASSERT_STATUS=0x{st_ov:04X}"
 
-    # Test arm_fault_on_hit (bit 6) arms C0 invert_1_bit (bit_idx=0) ONLY once (bit 0 flips, bit 1 clean),
-    # while Core 1 opts out via FAULT_CFG fault_mode == 2'b00 (closes P1-4).
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF03, 2, cyc)
+    # 4. Verify PHY_ERR_TRAP on c0_err_byte[6] (crc_mismatch) with irq_on_hit + ext_trig_on_hit works cleanly
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
-    p_tx2 = pasm.assemble(
-        """
-        .origin 0
-            SET  PINDIRS, 1
-            WAIT 1 EXT_TRIG
-            PULL BLOCK
-            OUT  PINS, 1
-            OUT  PINS, 1
-        done: JMP done
-        """
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF03, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0x3C, 1, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(3, opt=0, mask=0x40), 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0101, 2, cyc)  # en[0] | irq[8]
+    _, _, cyc = await _run_rx_crc_frame(
+        adapter, golden, cyc, width=15, poly=0x0000_4599, init=0, reflect=False, xor_out=0,
+        residue_sel=0, msg=b"\x12\x34", corrupt_bit=True,
     )
-    cyc = await _spi_load_program(adapter, golden, p_tx2.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_load_program(adapter, golden, p_tx2.to_contiguous_words(), 1, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 0, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, 1, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x11, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_WIDTH, 0x11, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 6, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 6, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(0), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(len(p_tx2.addr_map) - 1), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(0), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(len(p_tx2.addr_map) - 1), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False), 2, cyc)
-    # C0: disarmed invert_1_bit at bit_idx=0 (0x0020); C1: opt-out fault_mode=00 (0x0000)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_FAULT_CFG, 0x0020, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_FAULT_CFG, 0x0000, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0x0000, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_TX_FIFO, 0x0000, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0041, 2, cyc)  # en[0] | arm_fault[6]
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 18, ui_in=0x01, uio_in=0x04)  # trigger Rule 0 -> arm_fault!
-    # Release EXT_TRIG and capture bit 0 then bit 1 (DIV_INT=6 -> 6 cyc/bit)
-    seen_c0_bits = []
-    seen_c1_bits = []
-    for _ in range(36):
-        await _step_both(adapter, golden, cyc, ui_in=0x09, uio_in=0x00)
-        cyc += 1
-        _, uo_now, oe_now = adapter.read_outputs()
-        if (oe_now & 0x01) and (golden.cores[0].pc == 4 and golden.cores[0].div_cnt == 5):
-            seen_c0_bits.append(uo_now & 0x01)
-            seen_c1_bits.append((uo_now >> 1) & 0x01)
-        elif (oe_now & 0x01) and (golden.cores[0].pc == 5 and golden.cores[0].div_cnt == 5):
-            seen_c0_bits.append(uo_now & 0x01)
-            seen_c1_bits.append((uo_now >> 1) & 0x01)
-    assert seen_c0_bits[:2] == [1, 0], f"Expected C0 bit0=1 (inverted) & bit1=0 (no re-trigger), got {seen_c0_bits}"
-    assert seen_c1_bits[:2] == [0, 0], f"Expected C1 fault_mode=00 opt-out [0, 0], got {seen_c1_bits}"
+    st_crc, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
+    assert (st_crc & 0x01) == 1, f"PHY_ERR_TRAP failed on c0_err_byte[6] (crc_mismatch)! st=0x{st_crc:04X}"
 
 
 NATIVE_VERILATOR_TESTS = [
     ("test_v36_crc_residue_universal", run_test_v36_crc_residue_universal),
     ("test_v36_sram_parity_failsafe", run_test_v36_sram_parity_failsafe),
     ("test_v36_wrap_write_interlock", run_test_v36_wrap_write_interlock),
-    ("test_v36_drive_fight_and_hiz_reflex", run_test_v36_drive_fight_and_hiz_reflex),
-    ("test_v36_registered_reflex_hooks_and_assert_bus", run_test_v36_registered_reflex_hooks_and_assert_bus),
+    ("test_v36_unified_assert_bus_and_ctrl_mask", run_test_v36_unified_assert_bus_and_ctrl_mask),
 ]
 
 
@@ -617,9 +468,5 @@ if HAS_COCOTB:
         await run_test_v36_wrap_write_interlock(await start_cocotb_dut(dut))
 
     @cocotb.test()
-    async def test_v36_drive_fight_and_hiz_reflex(dut) -> None:
-        await run_test_v36_drive_fight_and_hiz_reflex(await start_cocotb_dut(dut))
-
-    @cocotb.test()
-    async def test_v36_registered_reflex_hooks_and_assert_bus(dut) -> None:
-        await run_test_v36_registered_reflex_hooks_and_assert_bus(await start_cocotb_dut(dut))
+    async def test_v36_unified_assert_bus_and_ctrl_mask(dut) -> None:
+        await run_test_v36_unified_assert_bus_and_ctrl_mask(await start_cocotb_dut(dut))

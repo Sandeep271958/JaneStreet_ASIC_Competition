@@ -77,7 +77,7 @@ async def run_test_t34c_regs_forbid_and_pulse_window(adapter: DutAdapter) -> Non
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_IDX, 0xFF, 1, cyc)
     assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_IDX, 1, cyc))[0] == 0x3D
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0xFFFF, 2, cyc)
-    assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_CTRL, 2, cyc))[0] == 0xFFFF
+    assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_CTRL, 2, cyc))[0] == 0x3333
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, 0xABCD_123F, 4, cyc)
     assert (await _spi_read_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, 4, cyc))[0] == 0xABCD_1237

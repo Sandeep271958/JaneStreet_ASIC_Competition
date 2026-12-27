@@ -96,7 +96,6 @@ module pe_host_spi (
     output logic [15:0] assert_status_wdata,
     input  wire  [31:0] assert_sel_cfg_rdata,
     input  wire  [31:0] assert_thresh_rdata,
-    input  wire        assert_halt_cores,
     input  wire [15:0] assert_status,
     input  wire [31:0] assert_log,
     output logic       prng_seed_wr_en,
@@ -924,12 +923,6 @@ module pe_host_spi (
                 end
             end
 
-            // Registered assert reflex halt (Host SPI REG_SYS_CTRL write below takes precedence)
-            if (assert_halt_cores) begin
-                core0_en <= 1'b0;
-                core1_en <= 1'b0;
-            end
-
             // Register write execution
             if (reg_wr_commit) begin
                 case (reg_wr_addr)
@@ -962,7 +955,7 @@ module pe_host_spi (
                         end
                     end
                     REG_STREAM_LEN:      stream_len       <= reg_wr_data_16 & 16'h07FF;
-                    REG_ASSERT_CTRL:     assert_ctrl      <= reg_wr_data_16;
+                    REG_ASSERT_CTRL:     assert_ctrl      <= reg_wr_data_16 & 16'h3333;
                     REG_ASSERT_IDX:      assert_idx_raw_q <= (reg_wr_data_8[5:0] & 6'h3D) ^ DEF_ASSERT_IDX;
                     REG_CORE0_MEM_ADDR:  c0_mem_addr      <= reg_wr_data_16[8:0];
                     REG_CORE1_MEM_ADDR:  c1_mem_addr      <= reg_wr_data_16[8:0];

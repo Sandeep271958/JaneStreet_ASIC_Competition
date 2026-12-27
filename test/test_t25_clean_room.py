@@ -858,7 +858,7 @@ async def run_test_6_clean_room_t34c_t34d_assert_prng(dut: VerilatorDut) -> None
     cyc = await spi_write(dut, clean, REG_ASSERT_IDX, 0xFF, 1, cyc)
     assert (await spi_read(dut, clean, REG_ASSERT_IDX, 1, cyc))[0] == 0x3D
     cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0xFFFF, 2, cyc)
-    assert (await spi_read(dut, clean, REG_ASSERT_CTRL, 2, cyc))[0] == 0xFFFF
+    assert (await spi_read(dut, clean, REG_ASSERT_CTRL, 2, cyc))[0] == 0x3333
     cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x0000, 2, cyc)
 
     # Phase A — Rule 0: FORBID_STATE uio[3:0]==0x0C >=2 clks; Rule 1: PULSE_WINDOW active-high uio_in[0], min=3, max=5
