@@ -12,10 +12,9 @@ Tests differentially against `sim_golden.ProtocolEmulatorGolden`:
      asserts `SYS_STATUS[15]` & `STATUS_IRQ`, resists `dbg_step`, and clears cleanly on `sw_rst`.
   3. `test_v36_wrap_write_interlock`: F4 runtime `WRAP_TARGET`/`WRAP_END` writes are ignored while
      `core*_en == 1` and accepted when `core*_en == 0` on both cores.
-  4. `test_v36_drive_fight_and_hiz_reflex`: (d') open-drain immunity (`XBAR_OD_MASK`), push-pull 3-cycle
-     transient blanking, sustained >= 6-cycle static push-pull short (with another pin toggling) ->
-     `c0_err_byte[7]` -> `PHY_ERR_TRAP` -> `hiz_on_hit` releasing `uio_oe = 0` until W1C clear, plus
-     internal Core 0/1 push-pull & `uo_out` mask overlap.
+  4. `test_v36_drive_fight_and_hiz_reflex`: (d') open-drain shared-bus immunity (`XBAR_OD_MASK`),
+     push-pull dual-core `uio[0]` OE contention -> `c0_err_byte[7]` -> `PHY_ERR_TRAP` -> `hiz_on_hit`
+     releasing `uio_oe = 0` + W1C recovery, and internal Core 0/1 `uo_out[2]` mask overlap.
   5. `test_v36_registered_reflex_hooks_and_assert_bus`: S3 `assert_bus == trace_bus` (`PROTO_IN[1:0]`
      observed, `HOST_MISO`/`STATUS_IRQ` absent), `halt_cores_on_hit` clearing `SYS_CTRL[1:0]` with clean
      resume, `arm_fault_on_hit` arming TX fault at `DIV_INT=6`, and `chain_r0_to_r1` gating Rule 1.
@@ -202,6 +201,26 @@ async def run_test_v36_crc_residue_universal(adapter: DutAdapter) -> None:
     got_inv, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
     assert got_inv == ((~exp_raw) & 0xFFFF_FFFF), f"TX crc_xorout_inv mismatch: got 0x{got_inv:08X}, exp 0x{(~exp_raw) & 0xFFFFFFFF:08X}"
 
+    # 1b. Verify single shared 32-bit CRC_RESIDUE (`0x1C` write <-> `0x34` read and vice versa)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 0x1234_5678, 4, cyc)
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE1_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=False, direction=1, rd_residue_sel=True), 1, cyc
+    )
+    rb_c1, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE1_CRC_VAL, 4, cyc)
+    assert rb_c1 == 0x1234_5678, f"Shared CRC_RESIDUE C0->C1 mismatch: got 0x{rb_c1:08X}"
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_CRC_VAL, 0xDEAD_C0DE, 4, cyc)
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=False, direction=1, rd_residue_sel=True), 1, cyc
+    )
+    rb_c0, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
+    assert rb_c0 == 0xDEAD_C0DE, f"Shared CRC_RESIDUE C1->C0 mismatch: got 0x{rb_c0:08X}"
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=False, direction=0, rd_residue_sel=False), 1, cyc
+    )
+    cyc = await _spi_write_reg(
+        adapter, golden, RegAddr.CORE1_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=False, direction=0, rd_residue_sel=False), 1, cyc
+    )
+
     # 2. RX CRC_RESIDUE pass & 1-bit corrupt fail across standard protocols (incl. CAN-FD 17/21!)
     protocols = [
         ("CAN-15",      15, 0x0000_4599, 0x0000_0000, False, 0x0000_0000, 0x0000_0000, b"\x12\x34"),
@@ -325,7 +344,7 @@ async def run_test_v36_wrap_write_interlock(adapter: DutAdapter) -> None:
 
 
 async def run_test_v36_drive_fight_and_hiz_reflex(adapter: DutAdapter) -> None:
-    """(d') Open-drain immunity, transient blanking, sustained push-pull short -> hiz_on_hit, & overlap."""
+    """(d') Open-drain shared-bus immunity, dual-core push-pull uio[0] contention -> hiz_on_hit, & uo_out overlap."""
     golden = ProtocolEmulatorGolden()
     cyc = await _reset_both(adapter, golden)
 
@@ -334,62 +353,66 @@ async def run_test_v36_drive_fight_and_hiz_reflex(adapter: DutAdapter) -> None:
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_SEL_CFG, _sel_cfg(3, opt=0, mask=0x80), 4, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0501, 2, cyc)  # en[0] | irq[8] | hiz[10]
 
-    # Core 0 drives uio[0] = 1 (push-pull or open-drain test) and toggles uio[1]
-    prog_c0 = pasm.assemble(
+    # 1. Open-drain shared-bus immunity: both Core 0 and Core 1 drive uio[0] low w/ XBAR_OD_MASK=0x01 -> no trip
+    prog_od = pasm.assemble(
         """
         .origin 0
-            SET PINDIRS, 0x03
+            SET PINDIRS, 1
+            SET PINS, 0
         .wrap_target
-            SET PINS, 0x01
-            SET PINS, 0x03
+            NOP
         .wrap
         """
     )
-    cyc = await _spi_load_program(adapter, golden, prog_c0.to_contiguous_words(), 0, 0, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 0, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x22, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 2, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(prog_c0.wrap_target), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(prog_c0.wrap_end), 2, cyc)
-
-    # 1. Open-drain immunity: uio[0] masked in XBAR_OD_MASK never trips drive-fight even pulled low 15 cycles
+    cyc = await _spi_load_program(adapter, golden, prog_od.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_load_program(adapter, golden, prog_od.to_contiguous_words(), 1, 0, cyc)
+    for base_addr, wt_addr, we_addr, pw_addr in (
+        (RegAddr.CORE0_PIN_BASE, RegAddr.CORE0_WRAP_TARGET, RegAddr.CORE0_WRAP_END, RegAddr.CORE0_PIN_WIDTH),
+        (RegAddr.CORE1_PIN_BASE, RegAddr.CORE1_WRAP_TARGET, RegAddr.CORE1_WRAP_END, RegAddr.CORE1_PIN_WIDTH),
+    ):
+        cyc = await _spi_write_reg(adapter, golden, base_addr, 0, 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, pw_addr, 0x11, 1, cyc)
+        cyc = await _spi_write_reg(adapter, golden, wt_addr, pack_wrap_target(prog_od.wrap_target), 2, cyc)
+        cyc = await _spi_write_reg(adapter, golden, we_addr, pack_wrap_end(prog_od.wrap_end), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x01, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 20, ui_in=0x01, uio_in=0x00)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, 1, cyc)
+    cyc = await _step_n(adapter, golden, cyc, 16, ui_in=0x01, uio_in=0x00)
     st_od, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
-    assert (st_od & 0x01) == 0, f"Open-drain pin false-tripped drive-fight! ASSERT_STATUS=0x{st_od:04X}"
+    assert (st_od & 0x01) == 0, f"Shared open-drain bus false-tripped overlap! ASSERT_STATUS=0x{st_od:04X}"
 
-    # 2. Push-pull 3-cycle transient mismatch must be blanked (no false trip).
-    #    Pause Core 0 via sw_rst while changing XBAR_OD_MASK over Host SPI (SPI drives uio_in=0x00).
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x00, 1, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 10, ui_in=0x01, uio_in=0x03)
-    cyc = await _step_n(adapter, golden, cyc, 3, ui_in=0x01, uio_in=0x02)  # short uio[0] low for 3 cycles
-    cyc = await _step_n(adapter, golden, cyc, 8, ui_in=0x01, uio_in=0x03)
-    uo_tr, _, oe_tr = adapter.read_outputs()
-    assert ((uo_tr >> 1) & 1) == 0 and (oe_tr & 0x03) == 0x03 and (golden._assert_status_16() & 0x01) == 0, (
-        f"3-cycle transient false-tripped drive-fight! uo=0x{uo_tr:02X} oe=0x{oe_tr:02X} st=0x{golden._assert_status_16():04X}"
+    # 2. Push-pull dual-core uio[0] OE contention (XBAR_OD_MASK=0x00) -> hiz_on_hit sets uio_oe=0 + W1C recovery
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
+    prog_pp = pasm.assemble(
+        """
+        .origin 0
+            SET PINDIRS, 1
+            SET PINS, 1
+        .wrap_target
+            NOP
+        .wrap
+        """
     )
-
-    # 3. Sustained push-pull short on uio[0] (while uio[1] keeps toggling!) -> trips & hiz_on_hit sets uio_oe=0
-    cyc = await _step_n(adapter, golden, cyc, 16, ui_in=0x01, uio_in=0x02)
+    cyc = await _spi_load_program(adapter, golden, prog_pp.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_load_program(adapter, golden, prog_pp.to_contiguous_words(), 1, 0, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.XBAR_OD_MASK, 0x00, 1, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, 1, cyc)
+    cyc = await _step_n(adapter, golden, cyc, 12, ui_in=0x01, uio_in=0x00)
     _, _, oe_hiz = adapter.read_outputs()
     assert oe_hiz == 0x00, f"Expected hiz_on_hit to force uio_oe=0x00, got 0x{oe_hiz:02X}"
     st_df, cyc = await _spi_read_reg(adapter, golden, RegAddr.ASSERT_STATUS, 2, cyc)
     assert (st_df & 0x01) == 1 and (st_df >> 8) == 1, (
-        f"Sustained push-pull short failed (expected 1 violation)! st=0x{st_df:04X}"
+        f"Dual-core push-pull contention failed (expected 1 violation)! st=0x{st_df:04X}"
     )
 
-    # Clearing ASSERT_STATUS[0] while Core 0 is paused (so SPI trailing idle w/ uio_in=0 does not re-trip) releases Hi-Z
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
+    # Stop both cores, W1C clear ASSERT_STATUS, re-enable ONLY Core 0 -> uio_oe[0] recovers cleanly
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF01, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
-    cyc = await _step_n(adapter, golden, cyc, 6, ui_in=0x01, uio_in=0x03)
+    cyc = await _step_n(adapter, golden, cyc, 8, ui_in=0x01, uio_in=0x00)
     _, _, oe_rec = adapter.read_outputs()
-    assert (oe_rec & 0x03) == 0x03, f"Expected uio_oe restored after W1C clear, got 0x{oe_rec:02X}"
+    assert (oe_rec & 0x01) == 0x01, f"Expected uio_oe[0] restored after W1C clear, got 0x{oe_rec:02X}"
 
-    # 4. Internal dual-core uo_out mask overlap (both cores drive uo_out[2] / pin 10)
+    # 3. Internal dual-core uo_out mask overlap (both cores drive uo_out[2] / pin 10)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF01, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)

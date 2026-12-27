@@ -91,7 +91,6 @@ class CoreState:
     plse_crc_init: int = 0xFFFF_0000
     plse_crc_ctrl: int = 0x00
     plse_crc_val: int = 0xFFFF_0000
-    crc_residue: int = 0x0000_0000
     plse_filt: int = 0
     plse_pat_match: int = 0
     fault_cfg: int = 0
@@ -177,7 +176,6 @@ class CoreState:
         self.plse_crc_init = 0xFFFF_0000
         self.plse_crc_ctrl = 0x00
         self.plse_crc_val = 0xFFFF_0000
-        self.crc_residue = 0x0000_0000
         self.plse_filt = 0
         self.plse_pat_match = 0
         self.fault_cfg = 0
@@ -502,12 +500,10 @@ class CleanEmulatorModel:
             rule.reset_all()
         self.prng_seed = 0xACE1_1337
         self.plse_bit_clks = [1, 1]
+        # v3.6-lean (BUG-40): single shared 32-bit CRC residue register (persists across sw_rst)
+        self.plse_crc_residue = 0x0000_0000
 
-        # v3.6 drive-fight & mask-overlap state (Section 7.5, BUG-39a)
-        self.prev_uio_out_q = 0
-        self.df_tick_q = 0
-        self.df_arm_q = 0
-        self.ext_drive_fight_q = False
+        # v3.6-lean (BUG-40): internal-only dual-core mask-overlap state (Section 7.5 item 7)
         self.int_mask_overlap_q = False
 
         # Global 16-bit timestamp
@@ -630,7 +626,7 @@ class CleanEmulatorModel:
         pre_c0_oe, pre_c0_oemask = c0_pre.oe_pins, c0_pre.oe_mask
         pre_c1_out, pre_c1_omask = c1_pre.eff_out_pins(), c1_pre.out_mask
         pre_c1_oe, pre_c1_oemask = c1_pre.oe_pins, c1_pre.oe_mask
-        pre_drive_fight_err = 1 if (self.ext_drive_fight_q or self.int_mask_overlap_q) else 0
+        pre_drive_fight_err = 1 if self.int_mask_overlap_q else 0
         pre_c0_err_byte = ((c0_pre.dbg_status(self.c0_en) >> 9) & 0x7F) | (pre_drive_fight_err << 7)
         pre_c1_err_byte = ((c1_pre.dbg_status(self.c1_en) >> 9) & 0x7F) | (pre_drive_fight_err << 7)
         pre_irq_flags = self.irq_flags
@@ -639,8 +635,6 @@ class CleanEmulatorModel:
         pre_c0_parity_err = c0_pre.sram_parity_err
         pre_c1_parity_err = c1_pre.sram_parity_err
         pre_uo_out = self.uo_out
-        pre_uio_out = self.uio_out
-        pre_uio_oe = self.uio_oe
         pre_trace_ctrl = self.trace_ctrl
         pre_wire_mem_cfg = self.wire_mem_cfg
         pre_stream_len = self.stream_len
@@ -961,22 +955,7 @@ class CleanEmulatorModel:
             assert_hiz_active=pre_assert_hiz,
         )
 
-        # Section 7.5(7) (BUG-39a): Compact 4-cycle tick-armed static push-pull
-        # drive-fight debounce & internal mask overlap
-        pin_df_cond = (
-            pre_uio_oe
-            & (~pre_xbar_od_mask)
-            & (~(pre_uio_out ^ self.prev_uio_out_q))
-            & (pre_uio_out ^ prev_ext_uio_sync1)
-        ) & 0xFF
-        df_tick_hit = self.df_tick_q == 3
-        df_armed_mm = (self.df_arm_q & pin_df_cond) & 0xFF
-
-        self.prev_uio_out_q = pre_uio_out & 0xFF
-        self.df_tick_q = (self.df_tick_q + 1) & 0x3
-        self.df_arm_q = pin_df_cond if df_tick_hit else df_armed_mm
-        self.ext_drive_fight_q = (df_tick_hit or self.ext_drive_fight_q) and (df_armed_mm != 0)
-
+        # Section 7.5(7) (BUG-40): Lean internal-only dual-core mask overlap
         c0_reg_oe = (pre_c0_oe & (pre_c0_oemask | pre_c0_omask)) & 0xFF
         c1_reg_oe = (pre_c1_oe & (pre_c1_oemask | pre_c1_omask)) & 0xFF
         self.int_mask_overlap_q = bool(
@@ -1285,7 +1264,7 @@ class CleanEmulatorModel:
             return c.plse_crc_ctrl & 0xBC
         if off == 0x0C:
             if (c.plse_crc_ctrl >> 2) & 1:  # rd_residue_sel
-                return c.crc_residue & 0xFFFF_FFFF
+                return self.plse_crc_residue & 0xFFFF_FFFF
             return c.crc_val_out
         if off == 0x0D:
             return c.plse_filt & 0xFF
@@ -1449,10 +1428,10 @@ class CleanEmulatorModel:
             elif next_dir == 0:
                 c.crc_mismatch = False
             elif prev_en == 1 and next_en == 0:
-                if (c.plse_crc_val & 0xFFFF_FFFF) != (c.crc_residue & 0xFFFF_FFFF):
+                if (c.plse_crc_val & 0xFFFF_FFFF) != (self.plse_crc_residue & 0xFFFF_FFFF):
                     c.crc_mismatch = True
         elif off == 0x0C:
-            c.crc_residue = val & 0xFFFF_FFFF
+            self.plse_crc_residue = val & 0xFFFF_FFFF
         elif off == 0x0D:
             c.plse_filt = val & 0xFF
         elif off == 0x0E:

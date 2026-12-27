@@ -141,20 +141,11 @@ module pe_crossbar (
         end
     end
 
-    // (d') Strictly registered compact per-pin push-pull drive-fight (5..8-cycle
-    //      4-cycle tick-armed static debounce) & internal dual-core mask-overlap detector
-    logic [7:0] prev_uio_out_q;
-    logic [1:0] df_tick_q;
-    logic [7:0] df_arm_q;
-    logic       ext_drive_fight_q;
-    logic       int_mask_overlap_q;
+    // (d') Strictly registered internal dual-core mask-overlap detector
+    logic int_mask_overlap_q;
+    wire  uo_mask_overlap = |(c0_eff_mask[15:10] & c1_eff_mask[15:10]);
 
-    wire [7:0] pin_df_cond = uio_oe & ~xbar_od_mask &
-                             ~(uio_out ^ prev_uio_out_q) & (uio_out ^ uio_in_sync1_q);
-    wire       df_tick_hit = (df_tick_q == 2'd3);
-    wire [7:0] df_armed_mm = df_arm_q & pin_df_cond;
-
-    assign drive_fight_err = ext_drive_fight_q | int_mask_overlap_q;
+    assign drive_fight_err = int_mask_overlap_q;
 
     wire _unused_xbar = &{xbar_ctrl[7:4], xbar_ctrl[2], comb_val[23:16], comb_val[8], comb_oe[23:8]};
 
@@ -165,20 +156,12 @@ module pe_crossbar (
             uo_out_r           <= 7'h00;
             uio_out            <= 8'h00;
             uio_oe             <= 8'h00;
-            prev_uio_out_q     <= 8'h00;
-            df_tick_q          <= 2'd0;
-            df_arm_q           <= 8'h00;
-            ext_drive_fight_q  <= 1'b0;
             int_mask_overlap_q <= 1'b0;
         end else if (ena) begin
             uo_out_r           <= next_uo_out_hi;
             uio_out            <= next_uio_out;
             uio_oe             <= next_uio_oe;
-            prev_uio_out_q     <= uio_out;
-            df_tick_q          <= df_tick_q + 2'd1;
-            df_arm_q           <= df_tick_hit ? pin_df_cond : df_armed_mm;
-            ext_drive_fight_q  <= (df_tick_hit || ext_drive_fight_q) && (|df_armed_mm);
-            int_mask_overlap_q <= |(c0_eff_mask[15:10] & c1_eff_mask[15:10]) ||
+            int_mask_overlap_q <= uo_mask_overlap ||
                                   |(c0_eff_oe_val & c1_eff_oe_val & ~xbar_od_mask);
         end
     end
@@ -191,7 +174,8 @@ module pe_crossbar (
         .xbar_ctrl         (xbar_ctrl),
         .xbar_od_mask      (xbar_od_mask),
         .assert_hiz_active (assert_hiz_active),
-        .ext_drive_fight_q (ext_drive_fight_q),
+        .uo_mask_overlap   (uo_mask_overlap),
+        .drive_fight_err   (drive_fight_err),
         .uo_out            (uo_out),
         .uio_out           (uio_out),
         .uio_oe            (uio_oe)

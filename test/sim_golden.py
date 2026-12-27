@@ -505,8 +505,6 @@ class PlseModel:
 
     @property
     def crc_val_out(self) -> int:
-        if self.crc_rd_residue_sel:
-            return self.crc_residue & 0xFFFF_FFFF
         if self.crc_dir == 0 and self.crc_xorout_inv:
             return (~self.crc_reg) & 0xFFFF_FFFF
         return self.crc_reg & 0xFFFF_FFFF
@@ -2250,11 +2248,8 @@ class ProtocolEmulatorGolden:
         self._assert_log = 0
         self._assert_halt_cores_q = False
         self._assert_arm_fault_q = False
-        self._prev_uio_out_q = 0
-        self._df_tick_q = 0
-        self._df_arm_q = 0
-        self._ext_drive_fight_q = False
         self._int_mask_overlap_q = False
+        self.plse_crc_residue = 0
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -2326,11 +2321,8 @@ class ProtocolEmulatorGolden:
         self._assert_log = 0
         self._assert_halt_cores_q = False
         self._assert_arm_fault_q = False
-        self._prev_uio_out_q = 0
-        self._df_tick_q = 0
-        self._df_arm_q = 0
-        self._ext_drive_fight_q = False
         self._int_mask_overlap_q = False
+        self.plse_crc_residue = 0
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -3315,7 +3307,9 @@ class ProtocolEmulatorGolden:
             elif off == 0x0B:
                 c.plse.set_crc_ctrl(v8)
             elif off == 0x0C:
-                c.plse.crc_residue = v32
+                self.plse_crc_residue = v32
+                c0.plse.crc_residue = v32
+                c1.plse.crc_residue = v32
             elif off == 0x0D:
                 c.plse.set_filt_ctrl(v8)
             elif off == 0x0E:
@@ -3418,6 +3412,8 @@ class ProtocolEmulatorGolden:
             if off == 0x0B:
                 return c.plse.crc_ctrl_raw & 0xBC
             if off == 0x0C:
+                if c.plse.crc_rd_residue_sel:
+                    return self.plse_crc_residue & 0xFFFF_FFFF
                 return c.plse.crc_val_out & 0xFFFF_FFFF
             if off == 0x0D:
                 return c.plse.get_filt_ctrl()
@@ -3623,12 +3619,6 @@ class ProtocolEmulatorGolden:
             elif rwa == RegAddr.PRNG_SEED:
                 comb["prng_seed_wr_en"] = True
                 comb["prng_seed_wdata"] = rwd & 0xFFFF_FFFF
-            elif rwa == RegAddr.CORE0_CRC_VAL:
-                comb["c0_crc_res_wr_en"] = True
-                comb["crc_res_wdata"] = rwd & 0xFFFF_FFFF
-            elif rwa == RegAddr.CORE1_CRC_VAL:
-                comb["c1_crc_res_wr_en"] = True
-                comb["crc_res_wdata"] = rwd & 0xFFFF_FFFF
 
         comb["miso_bit_out"] = self._spi_miso_bit
         comb["next_miso_bit"] = next_miso_bit
@@ -3693,7 +3683,7 @@ class ProtocolEmulatorGolden:
         pre_trace_busy = self._trace_busy()
         pre_trace_bus = (((self.uo_out >> 2) & 0x3F) << 10) | (((sync_ui_in >> 4) & 0x3) << 8) | (sync_uio_in & 0xFF)
         pre_assert_bus = pre_trace_bus
-        pre_drive_fight = 1 if (self._ext_drive_fight_q or self._int_mask_overlap_q) else 0
+        pre_drive_fight = 1 if self._int_mask_overlap_q else 0
         pre_c0_err_byte = (pre_drive_fight << 7) | ((self._core_dbg_status_16(0) >> 9) & 0x7F)
         pre_c1_err_byte = (pre_drive_fight << 7) | ((self._core_dbg_status_16(1) >> 9) & 0x7F)
         pre_prng_val = self.prng_val & 0xFFFF_FFFF
@@ -3732,12 +3722,6 @@ class ProtocolEmulatorGolden:
             for c_obj in self.cores:
                 c_obj.plse.fault_armed = True
                 c_obj.plse.tx_bit_idx = 0
-
-        # Apply registered CRC_RESIDUE writes (`0x1C` / `0x34`)
-        if comb.get("c0_crc_res_wr_en", False):
-            self.cores[0].plse.crc_residue = comb["crc_res_wdata"] & 0xFFFF_FFFF
-        if comb.get("c1_crc_res_wr_en", False):
-            self.cores[1].plse.crc_residue = comb["crc_res_wdata"] & 0xFFFF_FFFF
 
         # Step both cores (commit chain_rx / stream_tx / stream_rx handshakes consistently with `pe_fifo`)
         c0_peer_tx_in = (c1_v_reg >> self.cores[1].out_base) & 1 if self.cores[1].out_base < 24 else 0
@@ -3898,17 +3882,7 @@ class ProtocolEmulatorGolden:
             new_uio_oe = 0
             new_uo &= 0x03
 
-        # (d') Strictly registered compact 4-cycle tick-armed per-pin push-pull drive-fight & mask-overlap
-        pin_df_cond = (
-            self.uio_oe
-            & (~self.xbar_od_mask & 0xFF)
-            & (~(self.uio_out ^ self._prev_uio_out_q) & 0xFF)
-            & ((self.uio_out ^ sync_uio_in) & 0xFF)
-        ) & 0xFF
-        df_tick_hit = (self._df_tick_q == 3)
-        df_armed_mm = self._df_arm_q & pin_df_cond
-        new_df_arm = pin_df_cond if df_tick_hit else df_armed_mm
-        df_hit = (df_tick_hit or self._ext_drive_fight_q) and (df_armed_mm != 0)
+        # (d') Strictly registered internal dual-core mask-overlap detector
         next_int_overlap = (
             ((c0_m_reg >> 10) & (c1_m_reg >> 10) & 0x3F) != 0
             or (c0_eff_reg_oe & c1_eff_reg_oe & (~self.xbar_od_mask & 0xFF)) != 0
@@ -4058,8 +4032,6 @@ class ProtocolEmulatorGolden:
             elif rwa not in (
                 RegAddr.CORE0_TX_FIFO,
                 RegAddr.CORE1_TX_FIFO,
-                RegAddr.CORE0_CRC_VAL,
-                RegAddr.CORE1_CRC_VAL,
                 RegAddr.IRQ_FLAGS,
                 RegAddr.ASSERT_STATUS,
                 RegAddr.ASSERT_SEL_CFG,
@@ -4077,10 +4049,6 @@ class ProtocolEmulatorGolden:
         # Commit top-level registers
         self.irq_flags = next_irq_flags
         self.timestamp = (self.timestamp + 1) & 0xFFFF
-        self._prev_uio_out_q = self.uio_out
-        self._df_tick_q = (self._df_tick_q + 1) & 0x3
-        self._df_arm_q = new_df_arm
-        self._ext_drive_fight_q = df_hit
         self._int_mask_overlap_q = next_int_overlap
         self.uo_out = new_uo
         self.uio_out = new_uio_out

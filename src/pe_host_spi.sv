@@ -110,8 +110,7 @@ module pe_host_spi (
     output logic        c1_imem_wr_en,
     output logic [8:0]  c1_imem_wr_addr,
     output logic [31:0] c1_imem_wr_data,
-    output logic        c0_crc_res_wr_en,
-    output logic        c1_crc_res_wr_en,
+    output logic [31:0] plse_crc_residue,
 
     // U-PLSE 4-state FSM LUT port
     output logic        c0_fsm_wr_en,
@@ -397,7 +396,9 @@ module pe_host_spi (
             5'h09: read_core_lo16 = c_sel ? c1_plse_poly[15:0] : c0_plse_poly[15:0];
             5'h0A: read_core_lo16 = c_sel ? c1_plse_init[15:0] : c0_plse_init[15:0];
             5'h0B: read_core_lo16 = {8'd0, (c_sel ? c1_plse_ctrl : c0_plse_ctrl) & 8'hBC};
-            5'h0C: read_core_lo16 = c_sel ? c1_crc_val[15:0] : c0_crc_val[15:0];
+            5'h0C: read_core_lo16 = (c_sel ? c1_plse_ctrl[2] : c0_plse_ctrl[2])
+                                  ? plse_crc_residue[15:0]
+                                  : (c_sel ? c1_crc_val[15:0] : c0_crc_val[15:0]);
             5'h0D: read_core_lo16 = {8'd0, c_sel ? c1_plse_filt : c0_plse_filt};
             5'h0E: read_core_lo16 = c_sel ? c1_plse_pat_match : c0_plse_pat_match;
             5'h0F: read_core_lo16 = {10'd0, c_sel ? c1_fsm_rdata : c0_fsm_rdata};
@@ -449,10 +450,10 @@ module pe_host_spi (
             REG_PRNG_SEED:      read_hi16 = prng_val[31:16];
             REG_C0_CRC_POLY:    read_hi16 = c0_plse_poly[31:16];
             REG_C0_CRC_INIT:    read_hi16 = c0_plse_init[31:16];
-            REG_C0_CRC_VAL:     read_hi16 = c0_crc_val[31:16];
+            REG_C0_CRC_VAL:     read_hi16 = c0_plse_ctrl[2] ? plse_crc_residue[31:16] : c0_crc_val[31:16];
             REG_C1_CRC_POLY:    read_hi16 = c1_plse_poly[31:16];
             REG_C1_CRC_INIT:    read_hi16 = c1_plse_init[31:16];
-            REG_C1_CRC_VAL:     read_hi16 = c1_crc_val[31:16];
+            REG_C1_CRC_VAL:     read_hi16 = c1_plse_ctrl[2] ? plse_crc_residue[31:16] : c1_crc_val[31:16];
             default:            read_hi16 = 16'd0;
         endcase
     endfunction
@@ -539,10 +540,6 @@ module pe_host_spi (
     wire sclk_s = sclk_sync_q[1];
     wire mosi_s = mosi_sync_q[1];
 
-    // STA Fix #1: Shannon-expand read_reg_mux around late mosi_s (2:1 mux at word_buf/D)
-    wire [31:0] read_reg_evn = read_reg_mux({mosi_shift[4:0], 1'b0});
-    wire [31:0] read_reg_odd = read_reg_mux({mosi_shift[4:0], 1'b1});
-
     wire rising_sclk  = !prev_sclk && sclk_s;
     wire falling_sclk = prev_sclk && !sclk_s;
 
@@ -581,8 +578,6 @@ module pe_host_spi (
         c1_imem_wr_en   = 1'b0;
         c1_imem_wr_addr = c1_mem_addr;
         c1_imem_wr_data = wr_data_32;
-        c0_crc_res_wr_en = 1'b0;
-        c1_crc_res_wr_en = 1'b0;
 
         c0_fsm_wr_en    = 1'b0;
         c0_fsm_wr_addr  = c0_mem_addr[4:0];
@@ -691,8 +686,6 @@ module pe_host_spi (
                 REG_C1_TX_FIFO:       c1_tx_push = 1'b1;
                 REG_C0_FSM_PORT:      c0_fsm_wr_en = 1'b1;
                 REG_C1_FSM_PORT:      c1_fsm_wr_en = 1'b1;
-                REG_C0_CRC_VAL:       c0_crc_res_wr_en = 1'b1;
-                REG_C1_CRC_VAL:       c1_crc_res_wr_en = 1'b1;
                 REG_SYS_CTRL: begin
                     core0_sw_rst = wr_data_8[2];
                     core1_sw_rst = wr_data_8[3];
@@ -771,6 +764,7 @@ module pe_host_spi (
             c0_plse_cfg_wr_pulse    <= 1'b0;
             c0_plse_poly_raw_q      <= 32'd0;
             c0_plse_init_raw_q      <= 32'd0;
+            plse_crc_residue        <= 32'd0;
             c0_plse_ctrl            <= 8'h00;
             c0_plse_ctrl_wr_pulse   <= 1'b0;
             c0_plse_crc_reset_pulse <= 1'b0;
@@ -862,7 +856,7 @@ module pe_host_spi (
                             spi_cmd     <= mosi_byte[7:6];
                             spi_addr    <= mosi_byte[5:0];
                             if (mosi_byte[7:6] == 2'b00) begin
-                                word_buf <= mosi_s ? read_reg_odd : read_reg_evn;
+                                word_buf <= read_reg_mux(mosi_byte[5:0]);
                                 if (mosi_byte[5:0] == REG_TRACE_DATA && !trace_busy) begin
                                     trace_rd_addr <= trace_rd_addr_p1;
                                 end else if (mosi_byte[5:0] == REG_C0_FSM_PORT) begin
@@ -994,6 +988,8 @@ module pe_host_spi (
                         c0_plse_init_raw_q      <= reg_wr_data_32 ^ DEF_PLSE_INIT;
                         c0_plse_crc_reset_pulse <= 1'b1;
                     end
+                    REG_C0_CRC_VAL,
+                    REG_C1_CRC_VAL:      plse_crc_residue <= reg_wr_data_32;
                     REG_C0_CRC_CTRL: begin
                         c0_plse_ctrl            <= reg_wr_data_8 & 8'hBC;
                         c0_plse_ctrl_wr_pulse   <= 1'b1;

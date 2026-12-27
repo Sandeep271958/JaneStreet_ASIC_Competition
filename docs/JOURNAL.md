@@ -702,3 +702,17 @@
   2. Reverted `"GRT_ADJUSTMENT": 0.15 -> 0.16` in `src/config.json`.
   3. Updated `docs/ARCHITECTURE.md` §7.5.7 and `test/sim_golden.py`; syncing `test/clean_golden.py` strictly via isolated `clean_room_verifier` (`3a694b1f-ea67-4afc-a364-abf037a7ac66`).
 - **Next Gate:** Verify full local suite (`9/9` lints, `13/13` golden, `12/12` bubble checks, `4/4` `T2.2b`, `8/8` `T2.3`, `50/50` Verilator diff, `6/6` clean-room), push to `s3/uplse-v36`, confirm `test.yaml` + `docs.yaml` 100% GREEN, then trigger user-authorized Phase 1B Attempt #3 `gds.yaml`.
+
+## 2026-12-27 — Phase 1B Attempt #3 Forensics (`52005465272`) & User-Authorized `v3.6-lean` Attempt #4 (`BUG-40`)
+
+- **Attempt #3 Result (`d7af508`, `s3/uplse-v36`):**
+  - `docs` (`52004760852`): **PASS**; `test` (`52004760714`): **100% PASS** (`golden-and-verilator` incl. `6/6` clean-room, `formal-symbiyosys`, `cocotb-rtl` `50/50`).
+  - `gds` (`52005465272`, `13m03s`): **Fast-failed at `41-openroad-globalrouting` (`GRT-0116`, `708` ovf, `Metal3 76.38%`, `H=2`)**.
+  - **Simulated Forensics vs `v3.5-t35-green` (`51819115355`):** Post-CTS timing **beat** `v3.5` (`WNS0 = -5.101 ns` vs `-5.275 ns`; `TNS0 = -2,175 ns` vs `-1,903 ns`), FFs dropped `-22` (`3,076 -> 3,054`), and GPL converged in `13` iters (`1,575k µm` HPWL) with `GRT_ADJUSTMENT: 0.16`. However, `27,290` Yosys cells (`+747` vs `v3.5`) and `101,202` GPL pins (`+2,530` vs `v3.5`, `36,070` Pre-GRT instances) still overflowed Metal3.
+- **User-Authorized `v3.6-lean` Attempt #4 (`BUG-40`):**
+  1. **`src/pe_host_spi.sv`:** Kept `(* keep *)` on `cs_n_sync_raw_q`/`sclk_sync_q`/`mosi_sync_q` (eliminates cross-chip merge & 8-buffer daisy chain at 0-cell cost); removed Shannon `read_reg_evn`/`read_reg_odd` duplication (`~-200–250` comb cells / `~-750` pins).
+  2. **Single shared 32-bit `plse_crc_residue` (`pe_host_spi.sv`, `pe_plse.sv`, `tt_um_sandeep271958_uplse.v`):** Replaced dual per-core `crc_residue_q` with one shared register written via `0x1C` or `0x34` and muxed on Host SPI readback via `c0/c1_plse_ctrl[2]` (`MOV OSR, CRC_LO/HI` always reads live `crc_val_out`; `-32` FFs, `~-130` comb cells, `-32` cross-module wires).
+  3. **`src/pe_crossbar.sv` & `formal/assertions.sv`:** Dropped external push-pull debounce, keeping strictly registered internal dual-core `int_mask_overlap_q` (`-19` FFs, `~-120` comb cells, `~-550` pins; updated formal Invariant `5d`).
+  4. **Kept `src/config.json` (`GRT_ADJUSTMENT: 0.16`), Floorplan S2-wide, PDN, SDCs, `pe_fetch.sv`, and all SRAM BIST ties 100% untouched.**
+  5. Updated `docs/ARCHITECTURE.md`, `test/sim_golden.py`, `test/test_v36_silicon_batch.py`; syncing `test/clean_golden.py` strictly via isolated `clean_room_verifier` (`3a694b1f-ea67-4afc-a364-abf037a7ac66`).
+- **Next Gate:** Verify full local suite (`9/9` lints, `13/13` golden, `12/12` bubble checks, `4/4` `T2.2b`, `8/8` `T2.3`, `50/50` Verilator diff, `6/6` clean-room), push to `s3/uplse-v36`, confirm `test.yaml` + `docs.yaml` 100% GREEN, then trigger user-authorized Phase 1B Attempt #4 `gds.yaml`.

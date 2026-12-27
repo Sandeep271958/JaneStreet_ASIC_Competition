@@ -284,7 +284,8 @@ module pe_crossbar_formal (
     input wire [7:0] xbar_ctrl,
     input wire [7:0] xbar_od_mask,
     input wire       assert_hiz_active,
-    input wire       ext_drive_fight_q,
+    input wire       uo_mask_overlap,
+    input wire       drive_fight_err,
     input wire [7:0] uo_out,
     input wire [7:0] uio_out,
     input wire [7:0] uio_oe
@@ -302,13 +303,13 @@ module pe_crossbar_formal (
             assert (uo_out[7:1] == 7'd0);
             assert (uio_out == 8'h00);
             assert (uio_oe == 8'h00);
-            assert (!ext_drive_fight_q);
+            assert (!drive_fight_err);
         end else if (past_valid) begin
             if ($past(!rst_n)) begin
                 assert (uo_out[7:1] == 7'd0);
                 assert (uio_out == 8'h00);
                 assert (uio_oe == 8'h00);
-                assert (!ext_drive_fight_q);
+                assert (!drive_fight_err);
             end else if ($past(ena)) begin
                 // Invariant 5a: Generic open-drain mask never actively drives masked uio pins high
                 if ($past(!xbar_ctrl[3])) begin
@@ -323,9 +324,9 @@ module pe_crossbar_formal (
                 if ($past(assert_hiz_active)) begin
                     assert (uio_oe == 8'h00);
                 end
-                // Invariant 5d: All-open-drain mask never asserts external push-pull drive-fight
-                if ($past(xbar_od_mask == 8'hFF)) begin
-                    assert (!ext_drive_fight_q);
+                // Invariant 5d: All-open-drain mask never asserts uio dual-core contention when uo_out masks don't overlap
+                if ($past((xbar_od_mask == 8'hFF) && !uo_mask_overlap)) begin
+                    assert (!drive_fight_err);
                 end
             end
         end
@@ -333,7 +334,7 @@ module pe_crossbar_formal (
         cover ((xbar_od_mask != 8'h00) && ((~uio_oe & xbar_od_mask) != 8'h00));
         cover (xbar_ctrl[0] || xbar_ctrl[1]);
         cover (assert_hiz_active && (uio_oe == 8'h00));
-        cover (ext_drive_fight_q);
+        cover (drive_fight_err);
     end
 
     wire _unused_f_xbar = &{xbar_ctrl[7:4], xbar_ctrl[2], uo_out[0]};

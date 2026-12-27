@@ -36,8 +36,7 @@ module pe_plse (
     input  wire [7:0]  cfg_crc_ctrl,      // [7]=dir (0=TX,1=RX), [6]=reset(W1P), [5]=reflect, [4]=en, [3]=xorout_inv, [2]=rd_residue_sel
     input  wire        crc_ctrl_wr_pulse,
     input  wire        crc_reset_pulse,
-    input  wire        crc_residue_wr_en,
-    input  wire [31:0] crc_residue_wdata,
+    input  wire [31:0] cfg_crc_residue,
     input  wire [7:0]  cfg_filt_ctrl,     // [7:4]=rx_pin_sel, [3]=pat_en, [2:1]=depth, [0]=deglitch_en
     input  wire [15:0] cfg_pat_match,     // [15:8]=match_val, [7:0]=mask over uio[7:0]
     input  wire [15:0] cfg_fault_cfg,     // [15:8]=bit_idx, [7]=arm, [6:5]=fault_mode (00=none,01=invert_1_bit,10=skip_stuff,11=corrupt_crc)
@@ -123,7 +122,6 @@ module pe_plse (
     wire [1:0] cdr_edge_mode = cfg_plse_cfg[11:10];
     wire [1:0] rx_init_st    = cfg_plse_cfg[13:12];
 
-    wire       crc_rd_res_sel = cfg_crc_ctrl[2];
     wire       crc_xorout_inv = cfg_crc_ctrl[3];
     wire       crc_reflect    = cfg_crc_ctrl[5];
     wire       crc_dir        = cfg_crc_ctrl[7];
@@ -313,7 +311,6 @@ module pe_plse (
     // 4. Shaper, TX Bit-Stuffer, 4-State TX/RX FSM, CDR, RX Destuffer & Host-Aligned CRC
     // -----------------------------------------------------------------------
     logic [31:0] crc_reg_q;
-    logic [31:0] crc_residue_q;
     logic        crc_mismatch_q;
     logic        crc_en_reg;
     logic        rx_crc_inv_q;
@@ -373,9 +370,8 @@ module pe_plse (
     logic        next_skip_stuff_pending;
     logic        next_raw_invert;
 
-    // Host-aligned universal 1-32b CRC output (TX optional all-ones invert, read-muxed w/ residue)
-    wire [31:0] crc_eff_val_w = (!crc_dir && crc_xorout_inv) ? ~crc_reg_q : crc_reg_q;
-    assign crc_val_out        = crc_rd_res_sel ? crc_residue_q : crc_eff_val_w;
+    // Host-aligned universal 1-32b CRC output (TX optional all-ones invert; residue muxed in pe_host_spi)
+    assign crc_val_out = (!crc_dir && crc_xorout_inv) ? ~crc_reg_q : crc_reg_q;
 
     // Single unified 32-bit host-aligned CRC Shannon step unit
     wire [31:0] crc_base_w   = crc_reset_pulse ? cfg_crc_init : crc_reg_q;
@@ -867,13 +863,13 @@ module pe_plse (
         end
 
         // S1: Sticky RX frame-end CRC verdict (latch ONLY on crc_en 1->0 in RX mode).
-        // BUG-38b: Compare pure FFs crc_reg_q vs crc_residue_q; when crc_dir && !crc_reset_pulse
-        // && !crc_rst_inline_w && crc_en_reg && !next_crc_en, next_crc_val === crc_reg_q identically,
-        // keeping the 32-bit comparator off the core -> plse critical path.
+        // BUG-38b / BUG-40: Compare pure FFs crc_reg_q vs shared cfg_crc_residue; when crc_dir
+        // && !crc_reset_pulse && !crc_rst_inline_w && crc_en_reg && !next_crc_en, next_crc_val === crc_reg_q
+        // identically, keeping the 32-bit comparator off the core -> plse critical path.
         if (!crc_dir || crc_reset_pulse || crc_rst_inline_w) begin
             next_crc_mismatch = 1'b0;
         end else if (crc_en_reg && !next_crc_en) begin
-            next_crc_mismatch = (crc_reg_q != crc_residue_q) ? 1'b1 : crc_mismatch_q;
+            next_crc_mismatch = (crc_reg_q != cfg_crc_residue) ? 1'b1 : crc_mismatch_q;
         end
     end
 
@@ -933,7 +929,6 @@ module pe_plse (
     integer fi;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            crc_residue_q        <= 32'd0;
             crc_mismatch_q       <= 1'b0;
             crc_en_reg           <= 1'b0;
             rx_crc_inv_q         <= 1'b0;
@@ -1006,9 +1001,6 @@ module pe_plse (
             for (fi = 0; fi < 8; fi = fi + 1) filt_hist_low[fi]  <= 4'd0;
             for (fi = 0; fi < 5; fi = fi + 1) filt_hist_high[fi] <= 4'd0;
         end else if (ena) begin
-            if (crc_residue_wr_en) begin
-                crc_residue_q <= crc_residue_wdata;
-            end
             crc_mismatch_q       <= next_crc_mismatch;
             crc_en_reg           <= next_crc_en;
             rx_crc_inv_q         <= next_rx_crc_inv;
@@ -1074,7 +1066,7 @@ module pe_plse (
     wire _unused_plse = &{
         cfg_plse_cfg[15:14],
         cfg_crc_ctrl[6],
-        cfg_crc_ctrl[1:0],
+        cfg_crc_ctrl[2:0],
         cfg_fault_cfg[4:0],
         core_oe_mask[23:8],
         core_oe_val[23:8]
