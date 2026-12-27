@@ -244,6 +244,12 @@ module pe_trace (
     // Advance external PRNG on each fuzzed REPLAY record consumption (T3.4d)
     assign replay_fuzz_step   = rpl_active && replay_fuzz_en && will_consume_stream;
 
+    // STREAM_RX handshake
+    assign stream_rx_req      = srx_active;
+    assign stream_rx_core_sel = stream_core_sel;
+    wire        stream_rx_ack = stream_core_sel ? c1_stream_rx_ack : c0_stream_rx_ack;
+    wire [15:0] srx_rdata     = stream_core_sel ? c1_rx_rdata      : c0_rx_rdata;
+
     // Hoisted mutually-exclusive action qualifiers & shared 14-bit add/sub unit
     wire        pin_chg         = (!seen_baseline_q) || (trace_bus != aux16_q);
     wire        cap_event       = trig_fires || marker_any || pin_chg || (cnt14_q == 14'h3FFF);
@@ -276,12 +282,6 @@ module pe_trace (
                                                   cap_active;
     wire [13:0] add14_res      = add14_a + (add14_inc ? 14'd1 : 14'h3FFF);
     wire [13:0] rpl_fuzz_delta = rpl_fuzz_do_step ? add14_res : rpl_raw_delta;
-
-    // STREAM_RX handshake
-    assign stream_rx_req      = srx_active;
-    assign stream_rx_core_sel = stream_core_sel;
-    wire        stream_rx_ack = stream_core_sel ? c1_stream_rx_ack : c0_stream_rx_ack;
-    wire [15:0] srx_rdata     = stream_core_sel ? c1_rx_rdata      : c0_rx_rdata;
 
     wire _unused_trace = &{
         wire_mem_cfg[7:5],
