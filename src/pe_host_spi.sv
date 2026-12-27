@@ -437,33 +437,38 @@ module pe_host_spi (
         endcase
     endfunction
 
-    function automatic logic [15:0] read_hi16(input logic [5:0] a);
+    function automatic logic [15:0] read_core_hi16(input logic c_sel, input logic [4:0] off);
+        case (off)
+            5'h09:   read_core_hi16 = c_sel ? c1_plse_poly[31:16] : c0_plse_poly[31:16];
+            5'h0A:   read_core_hi16 = c_sel ? c1_plse_init[31:16] : c0_plse_init[31:16];
+            5'h0C:   read_core_hi16 = c_sel ? c1_crc_val[31:16]   : c0_crc_val[31:16];
+            default: read_core_hi16 = 16'd0;
+        endcase
+    endfunction
+
+    function automatic logic [15:0] read_glob_hi16(input logic [5:0] a);
         case (a)
-            REG_TRACE_DATA:     read_hi16 = trace_rd_data[31:16];
-            REG_ASSERT_SEL_CFG: read_hi16 = assert_sel_cfg_rdata[31:16];
-            REG_ASSERT_THRESH:  read_hi16 = assert_thresh_rdata[31:16];
-            REG_ASSERT_LOG:     read_hi16 = assert_log[31:16];
-            REG_PRNG_SEED:      read_hi16 = prng_val[31:16];
-            REG_C0_CRC_POLY:    read_hi16 = c0_plse_poly[31:16];
-            REG_C0_CRC_INIT:    read_hi16 = c0_plse_init[31:16];
-            REG_C0_CRC_VAL:     read_hi16 = c0_crc_val[31:16];
-            REG_C1_CRC_POLY:    read_hi16 = c1_plse_poly[31:16];
-            REG_C1_CRC_INIT:    read_hi16 = c1_plse_init[31:16];
-            REG_C1_CRC_VAL:     read_hi16 = c1_crc_val[31:16];
-            default:            read_hi16 = 16'd0;
+            REG_TRACE_DATA:     read_glob_hi16 = trace_rd_data[31:16];
+            REG_ASSERT_SEL_CFG: read_glob_hi16 = assert_sel_cfg_rdata[31:16];
+            REG_ASSERT_THRESH:  read_glob_hi16 = assert_thresh_rdata[31:16];
+            REG_ASSERT_LOG:     read_glob_hi16 = assert_log[31:16];
+            REG_PRNG_SEED:      read_glob_hi16 = prng_val[31:16];
+            default:            read_glob_hi16 = 16'd0;
         endcase
     endfunction
 
     function automatic logic [31:0] read_reg_mux(input logic [5:0] a);
-        logic       is_c0;
-        logic       is_c1;
+        logic        is_c0;
+        logic        is_c1;
         logic [4:0]  c_off;
         logic [15:0] lo16;
+        logic [15:0] hi16;
         is_c0 = (a >= REG_C0_DIV_INT) && (a <= REG_C0_RX_FIFO);
         is_c1 = (a >= REG_C1_DIV_INT) && (a <= REG_C1_RX_FIFO);
         c_off = a[4:0] - (is_c1 ? REG_C1_DIV_INT[4:0] : REG_C0_DIV_INT[4:0]);
         lo16  = (is_c0 || is_c1) ? read_core_lo16(is_c1, c_off) : read_glob_lo16(a);
-        read_reg_mux = {read_hi16(a), lo16};
+        hi16  = (is_c0 || is_c1) ? read_core_hi16(is_c1, c_off) : read_glob_hi16(a);
+        read_reg_mux = {hi16, lo16};
     endfunction
 
     // SPI shift/state registers + 2-FF CDC synchronizers (keep prevents merge w/ pe_crossbar)

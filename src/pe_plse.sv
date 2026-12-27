@@ -138,7 +138,6 @@ module pe_plse (
 
     // Preserve bit[15:1] directly when non-zero; only clamp bit[0] to 1 when cfg_bit_clks == 0
     wire [15:0] eff_bit_clks   = {cfg_bit_clks[15:1], cfg_bit_clks[0] | (cfg_bit_clks[15:1] == 15'd0)};
-    wire [15:0] bit_end_thresh = eff_bit_clks - 16'd1;
     wire        tx_half_m1_en  = |cfg_bit_clks[15:1];
 
     // -----------------------------------------------------------------------
@@ -388,7 +387,6 @@ module pe_plse (
     wire        crc_fb0_w    = crc_reflect ? crc_base_w[0] : crc_base_w[31];
     wire [31:0] crc_shf_w    = crc_reflect ? {1'b0, crc_base_w[31:1]} : {crc_base_w[30:0], 1'b0};
     wire [31:0] crc_peff_w   = cfg_crc_poly;
-    wire [31:0] crc_corrupt_bit_w = crc_reflect ? 32'h0000_0001 : 32'h8000_0000;
     wire        crc_rst_inline_w  = core_en && core_clk_en && !plse_hold && inline_ctrl_valid && inline_ctrl_val[0];
 
     // Precompute fault index comparison directly from FF state
@@ -396,10 +394,11 @@ module pe_plse (
                                ? (cfg_fault_cfg[7] && (fault_bit_idx == 8'd0))
                                : (fault_armed_q && (tx_bit_idx_q == fault_bit_idx));
 
-    // Pure-FF / cfg_bit_clks hold handshake + shared bit_phase increment/compare
-    wire [15:0] bit_phase_p1 = bit_phase_cnt + 16'd1;
-    wire        bit_lt_end   = (bit_phase_cnt < bit_end_thresh);
-    wire        bit_at_end   = active_tx && !bit_lt_end;
+    // Pure-FF / cfg_bit_clks hold handshake + shared bit_phase increment/compare (no bit_end_thresh subtractor)
+    wire [16:0] bit_phase_p1_17 = {1'b0, bit_phase_cnt} + 17'd1;
+    wire [15:0] bit_phase_p1    = bit_phase_p1_17[15:0];
+    wire        bit_lt_end      = !bit_phase_p1_17[16] && (bit_phase_p1 < eff_bit_clks);
+    wire        bit_at_end      = active_tx && !bit_lt_end;
     wire        stuff_launch = core_en && bit_at_end && stuffed_pending;
     wire        stuff_done   = core_en && bit_at_end && stuff_hold_active && !stuffed_pending;
 
@@ -447,6 +446,10 @@ module pe_plse (
                                                     (rx_edge_raw && ( in_mid_win || rx_is_idle));
     assign cdr_resync_pulse_out = core_en && cfg_cdr_en && cdr_edge_qual;
 
+    // Shared 16-bit RX phase incrementer (rx_mid_pt + 1 vs rx_phase_cnt + 1)
+    wire        rx_cdr_mid_load = cdr_resync_pulse_out && half_bit_en && (cdr_edge_mode != 2'b11);
+    wire [15:0] rx_inc_p1       = (rx_cdr_mid_load ? rx_mid_pt : rx_phase_cnt) + 16'd1;
+
     wire        eff_rx_h1  = (rx_phase_cnt == rx_q1_pt)  ? rx_wire_filt : rx_h1_q;
     wire        eff_rx_mid = (cfg_cdr_en && !half_bit_en)
                              ? rx_wire_filt
@@ -493,6 +496,10 @@ module pe_plse (
         logic        fault_skip_arm_now;
         logic        fsm_tx_bit;
         logic        skip_stuff_eff;
+        logic        tx_data_bit_v;
+        logic        crc_step_en_v;
+        logic        crc_corrupt_en_v;
+        logic [31:0] crc_pre_corrupt_v;
 
         cur_tx_bit_idx   = fault_cfg_wr_pulse ? 8'd0             : tx_bit_idx_q;
         cur_fault_armed  = fault_cfg_wr_pulse ? cfg_fault_cfg[7] : fault_armed_q;
@@ -579,7 +586,6 @@ module pe_plse (
             next_rx_crc_inv = 1'b0;
         end
         if (crc_reset_pulse) begin
-            next_crc_val    = cfg_crc_init;
             next_rx_crc_inv = 1'b0;
         end
 
@@ -615,23 +621,16 @@ module pe_plse (
                 end
 
                 if (cdr_resync_pulse_out) begin
-                    if (half_bit_en && (cdr_edge_mode != 2'b11)) begin
-                        next_rx_phase_cnt = rx_mid_pt + 16'd1;
-                    end else begin
-                        next_rx_phase_cnt = 16'd1;
-                    end
+                    next_rx_phase_cnt = rx_cdr_mid_load ? rx_inc_p1 : 16'd1;
                 end else if (rx_sample_en_eff) begin
                     next_rx_phase_cnt = 16'd0;
                 end else begin
-                    next_rx_phase_cnt = (!rx_is_idle) ? (rx_phase_cnt + 16'd1) : rx_phase_cnt;
+                    next_rx_phase_cnt = (!rx_is_idle) ? rx_inc_p1 : rx_phase_cnt;
                 end
             end
 
             // Process inline PLSE control BEFORE RX CRC step when SET PLSE executes on a cycle
             if (core_clk_en && !plse_hold && inline_ctrl_valid) begin
-                if (inline_ctrl_val[0]) begin
-                    next_crc_val  = cfg_crc_init;
-                end
                 next_crc_en     = inline_ctrl_val[1];
                 next_rx_crc_inv = inline_ctrl_val[4];
                 if (inline_ctrl_val[2]) begin
@@ -781,34 +780,14 @@ module pe_plse (
             end
 
             // Single unified 32-bit CRC step unit (shared across RX, unshaped TX, and shaped TX)
-            crc_in_bit = crc_dir ? (rx_pre_bit ^ next_rx_crc_inv) : (accept_en ? accept_bit : tx_bit_val);
+            crc_in_bit = crc_dir ? (rx_pre_bit ^ next_rx_crc_inv) : tx_bit_val;
             crc_step_w = crc_shf_w ^ ((crc_fb0_w ^ crc_in_bit) ? crc_peff_w : 32'd0);
-
-            if (rx_crc_sample_en_w && next_crc_en && crc_dir) begin
-                next_crc_val = crc_step_w;
-            end else if (core_clk_en && !plse_hold && tx_bit_valid && !shaping_active) begin
-                if (next_crc_en && !crc_dir) begin
-                    next_crc_val = crc_step_w;
-                end
-                if (fault_do_corrupt && !crc_dir) begin
-                    next_crc_val = next_crc_val ^ crc_corrupt_bit_w;
-                end
-            end
 
             // 5. Execute accept_tx_bit (from OUT PINS or stuffed-bit injector)
             if (accept_en) begin
                 next_force_raw     = 1'b0;
                 next_active_tx     = 1'b1;
                 next_bit_phase_cnt = 16'd0;
-
-                if (!accept_is_stuffed) begin
-                    if (next_crc_en && !crc_dir) begin
-                        next_crc_val = crc_step_w;
-                    end
-                    if (fault_do_corrupt && !crc_dir) begin
-                        next_crc_val = next_crc_val ^ crc_corrupt_bit_w;
-                    end
-                end
 
                 // Apply 1-bit wire inversion fault cleanly after CRC tap & bit-stuffer phase
                 fsm_tx_bit = accept_is_stuffed ? accept_bit : (accept_bit ^ fault_do_invert);
@@ -870,6 +849,19 @@ module pe_plse (
                 end
             end
         end
+
+        // Unified next_crc_val selection + 2-bit-only TX corrupt XOR (bit-exact)
+        tx_data_bit_v     = core_en && core_clk_en && !plse_hold && tx_bit_valid;
+        crc_step_en_v     = (core_en && rx_crc_sample_en_w && next_crc_en && crc_dir) ||
+                            (tx_data_bit_v && next_crc_en && !crc_dir);
+        crc_pre_corrupt_v = crc_step_en_v ? crc_step_w :
+                            ((crc_reset_pulse || crc_rst_inline_w) ? cfg_crc_init : crc_reg_q);
+        crc_corrupt_en_v  = tx_data_bit_v && fault_do_corrupt && !crc_dir;
+        next_crc_val      = {
+            crc_pre_corrupt_v[31] ^ (crc_corrupt_en_v && !crc_reflect),
+            crc_pre_corrupt_v[30:1],
+            crc_pre_corrupt_v[0]  ^ (crc_corrupt_en_v && crc_reflect)
+        };
 
         // S1: Sticky RX frame-end CRC verdict (latch ONLY on crc_en 1->0 in RX mode).
         // BUG-38b / BUG-41 / BUG-42: Compare pure FFs crc_reg_q (pre-reset final value) vs per-core

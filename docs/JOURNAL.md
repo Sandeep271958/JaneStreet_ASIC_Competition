@@ -754,3 +754,20 @@
   - Retained the 5 highest-value net-negative/zero-overhead upgrades: `(* keep *)` Host SPI STA Fix #1, host-aligned 1–32b CRC + per-core 3b residue preset LUT + `crc_xorout_inv` + `BUG-41`, `S2` SRAM parity fail-safe + `STATUS_IRQ`, `S3` unified `assert_bus = trace_bus`, and `F4` runtime `WRAP_*` write interlock.
   - Updated `docs/ARCHITECTURE.md`, `formal/assertions.sv`, `test/sim_golden.py`, `test/test_t34c_assert.py`, `test/test_v36_silicon_batch.py`, and synced `test/clean_golden.py` strictly via isolated `clean_room_verifier`.
 - **Next Gate:** Verify full local suite (`13/13` lints, `13/13` golden, `12/12` bubble checks, `4/4` `T2.2b`, `8/8` `T2.3`, `49/49` Verilator diff, `6/6` clean-room), push `s3/uplse-v36`, confirm `test.yaml` + `docs.yaml` 100% GREEN, then launch final time-boxed **GDS Attempt #6**.
+
+## 2026-12-27 — Phase 1B Attempt #6 Forensics (`52118616214`) & Bit-Exact RTL Compaction (`BUG-44`)
+
+- **Attempt #6 Result (`7e93398`, `v3.6-min`, simulated):**
+  - `docs` (`52117847608`): **PASS**; `test` (`52117847596`): **100% PASS** (`golden-and-verilator`, `cocotb-rtl`, `formal-symbiyosys`).
+  - `gds` (`52118616214`, `10m04s`): **Fast-failed at `41-openroad-globalrouting` (`GRT-0116`) by only `3` single `Metal3` gcell edges (`Metal2=0`, `Metal4=0`, `Metal3=73.58%`, `Max H=1`)**, down from `110` overflows in Attempt #5!
+  - **Simulated Delta vs `v3.5-t35-green` (`51819115355`):** `26,403` Yosys cells (`-140`), `97,995` GPL pins (`-677`, under `98k`!), `35,107` pre-GRT instances (`-108`), `715,864 µm²` (`-808 µm²`), `WNS0 -4.616 ns` (`+0.659 ns` faster), `207` violating EP (`-126`), `word_buf` eliminated from Top-15.
+- **DEF + Netlist X-Ray Root Cause:** Both `v3.5` (`72.39%`) and Attempt #6 (`73.58%`) sit right on the `72.5%` `Metal3` cliff concentrated at `u_sram_trace`'s south pin face (`x=1270..1450, y=490..510`), with redundant arithmetic/reset muxes inflating cell counts and `c0/c1_sw_rst` fanout on the `#1` `ena -> sw_rst -> uio_oe[3]` timing path.
+- **Fixes Applied (`BUG-44`, 100% bit-exact, zero `config.json`/SDC/PDN/Floorplan/`pe_fetch.sv` changes):**
+  1. `src/pe_fifo.sv`: Removed redundant sync `sw_rst` clear loop on `mem[0:DEPTH-1]` (async `!rst_n` intact; `-256` muxes, `-128` sinks each on `c0/c1_sw_rst`).
+  2. `src/pe_core.sv`: Collapsed CDR clamp (`8,388,608` cases proved exact), shared `div_sub_out`, folded `ts_elapsed` into `core_add_sub`, replaced `width_to_mask16` + 24b/8b barrel shifters with thermometer decoder + shared `pin_wr_val_24`, dropped sync `sw_rst` clear on `exec_instr`.
+  3. `src/pe_plse.sv`: Eliminated `bit_end_thresh` subtractor, shared `rx_inc_p1`, collapsed duplicate `next_crc_val` & 32b `crc_corrupt_bit_w` into 2-bit TX XOR.
+  4. `src/pe_trace.sv`: Hoisted mutually-exclusive qualifiers, unified `cnt14_step`/`rpl_delta_step`/`post_rem_q-1` into one 14b add/sub, consolidated `wr_ptr_p1` & `pref_addr_p1`.
+  5. `src/pe_assert.sv`: Moved saturation past Rule 0/1 priority mux.
+  6. `src/pe_host_spi.sv`: Factored `read_core_hi16` / `read_glob_hi16` in `read_reg_mux`.
+- **Local Verification (Simulated):** `13/13` Verilator `-Wall`/`-DFORMAL` (`0` warnings), `13/13` golden, `linecode_verify.py --check-all`, `12/12` `.pasm` `0` bubbles @ `DIV_INT=3`, `4/4` `T2.2b`, `8/8` `T2.3`, **`49/49` native Verilator diff (`225,042` random cycles, `0` mismatches)**, **`6/6` isolated clean-room (`106,100` active cycles, `0` mismatches)**.
+- **Next Gate:** Push `s3/uplse-v36`, confirm `test.yaml` & `docs.yaml` 100% GREEN, then trigger **GDS Attempt #7**.
