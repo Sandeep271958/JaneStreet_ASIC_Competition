@@ -110,7 +110,6 @@ module pe_host_spi (
     output logic        c1_imem_wr_en,
     output logic [8:0]  c1_imem_wr_addr,
     output logic [31:0] c1_imem_wr_data,
-    output logic [31:0] plse_crc_residue,
 
     // U-PLSE 4-state FSM LUT port
     output logic        c0_fsm_wr_en,
@@ -395,10 +394,8 @@ module pe_host_spi (
             5'h08: read_core_lo16 = c_sel ? c1_plse_cfg      : c0_plse_cfg;
             5'h09: read_core_lo16 = c_sel ? c1_plse_poly[15:0] : c0_plse_poly[15:0];
             5'h0A: read_core_lo16 = c_sel ? c1_plse_init[15:0] : c0_plse_init[15:0];
-            5'h0B: read_core_lo16 = {8'd0, (c_sel ? c1_plse_ctrl : c0_plse_ctrl) & 8'hBC};
-            5'h0C: read_core_lo16 = (c_sel ? c1_plse_ctrl[2] : c0_plse_ctrl[2])
-                                  ? plse_crc_residue[15:0]
-                                  : (c_sel ? c1_crc_val[15:0] : c0_crc_val[15:0]);
+            5'h0B: read_core_lo16 = {8'd0, (c_sel ? c1_plse_ctrl : c0_plse_ctrl) & 8'hBF};
+            5'h0C: read_core_lo16 = c_sel ? c1_crc_val[15:0] : c0_crc_val[15:0];
             5'h0D: read_core_lo16 = {8'd0, c_sel ? c1_plse_filt : c0_plse_filt};
             5'h0E: read_core_lo16 = c_sel ? c1_plse_pat_match : c0_plse_pat_match;
             5'h0F: read_core_lo16 = {10'd0, c_sel ? c1_fsm_rdata : c0_fsm_rdata};
@@ -450,10 +447,10 @@ module pe_host_spi (
             REG_PRNG_SEED:      read_hi16 = prng_val[31:16];
             REG_C0_CRC_POLY:    read_hi16 = c0_plse_poly[31:16];
             REG_C0_CRC_INIT:    read_hi16 = c0_plse_init[31:16];
-            REG_C0_CRC_VAL:     read_hi16 = c0_plse_ctrl[2] ? plse_crc_residue[31:16] : c0_crc_val[31:16];
+            REG_C0_CRC_VAL:     read_hi16 = c0_crc_val[31:16];
             REG_C1_CRC_POLY:    read_hi16 = c1_plse_poly[31:16];
             REG_C1_CRC_INIT:    read_hi16 = c1_plse_init[31:16];
-            REG_C1_CRC_VAL:     read_hi16 = c1_plse_ctrl[2] ? plse_crc_residue[31:16] : c1_crc_val[31:16];
+            REG_C1_CRC_VAL:     read_hi16 = c1_crc_val[31:16];
             default:            read_hi16 = 16'd0;
         endcase
     endfunction
@@ -764,7 +761,6 @@ module pe_host_spi (
             c0_plse_cfg_wr_pulse    <= 1'b0;
             c0_plse_poly_raw_q      <= 32'd0;
             c0_plse_init_raw_q      <= 32'd0;
-            plse_crc_residue        <= 32'd0;
             c0_plse_ctrl            <= 8'h00;
             c0_plse_ctrl_wr_pulse   <= 1'b0;
             c0_plse_crc_reset_pulse <= 1'b0;
@@ -988,10 +984,8 @@ module pe_host_spi (
                         c0_plse_init_raw_q      <= reg_wr_data_32 ^ DEF_PLSE_INIT;
                         c0_plse_crc_reset_pulse <= 1'b1;
                     end
-                    REG_C0_CRC_VAL,
-                    REG_C1_CRC_VAL:      plse_crc_residue <= reg_wr_data_32;
                     REG_C0_CRC_CTRL: begin
-                        c0_plse_ctrl            <= reg_wr_data_8 & 8'hBC;
+                        c0_plse_ctrl            <= reg_wr_data_8 & 8'hBF;
                         c0_plse_ctrl_wr_pulse   <= 1'b1;
                         c0_plse_crc_reset_pulse <= reg_wr_data_8[6];
                     end
@@ -1021,7 +1015,7 @@ module pe_host_spi (
                         c1_plse_crc_reset_pulse <= 1'b1;
                     end
                     REG_C1_CRC_CTRL: begin
-                        c1_plse_ctrl            <= reg_wr_data_8 & 8'hBC;
+                        c1_plse_ctrl            <= reg_wr_data_8 & 8'hBF;
                         c1_plse_ctrl_wr_pulse   <= 1'b1;
                         c1_plse_crc_reset_pulse <= reg_wr_data_8[6];
                     end

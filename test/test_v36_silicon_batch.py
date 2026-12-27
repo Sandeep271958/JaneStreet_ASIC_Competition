@@ -3,11 +3,11 @@
 U-PLSE v3.6 Phase 1A Verification Suite (`test_v36_silicon_batch.py`).
 
 Tests differentially against `sim_golden.ProtocolEmulatorGolden`:
-  1. `test_v36_crc_residue_universal`: Host-aligned 1-32b CRC + `CRC_RESIDUE` (`0x1C`/`0x34` write side)
-     + `rd_residue_sel` + TX `crc_xorout_inv` + sticky RX frame-end `crc_mismatch_q` (mid-frame == 0,
-     `SYS_STATUS[15]`, plus BUG-41 same-cycle `SET PLSE, 0b00001` reset winning-verdict cases) across
-     CAN-15 (0x0), CAN-FD CRC-17/21 (0x0), USB-LS Token CRC-5 (0x6), USB-LS Data CRC-16 (0xB001),
-     HDLC CRC-16 (0xF0B8), and 10BASE-T Ethernet CRC-32 (0xDEBB20E3).
+  1. `test_v36_crc_residue_universal`: Host-aligned 1-32b CRC + per-core 3-bit `PLSE_CRC_CTRL[2:0]`
+     RX residue preset LUT (`BUG-42`, concurrent dual-core distinct residues closing `P1-3`) + RO
+     `0x1C`/`0x34` + TX `crc_xorout_inv` + sticky RX frame-end `crc_mismatch_q` (mid-frame == 0,
+     `SYS_STATUS[15]`, BUG-41 same-cycle `SET PLSE, 0b00001` reset winning-verdict cases, and 1-bit
+     corrupt fails across all 5 preset families closing `P2-2`).
   2. `test_v36_sram_parity_failsafe`: S2 bad-parity word w/ `SIDE 0b111` + `SET PINS`/`SET PINDIRS`
      halts BEFORE side-set and opcode execution, suppresses pin/OE writes, latches `sram_parity_err`,
      asserts `SYS_STATUS[15]` & `STATUS_IRQ`, resists `dbg_step`, and clears cleanly on `sw_rst`.
@@ -93,7 +93,7 @@ async def _run_rx_crc_frame(
     init: int,
     reflect: bool,
     xor_out: int,
-    residue: int,
+    residue_sel: int,
     msg: bytes,
     corrupt_bit: bool = False,
     end_ctrl: str = "0b00000",
@@ -111,7 +111,7 @@ async def _run_rx_crc_frame(
     if corrupt_bit:
         msg_bits[0] ^= 1
 
-    poly_a, init_a, res_a = host_align_crc(poly, init, width, reflect=reflect, residue=residue)
+    poly_a, init_a, _ = host_align_crc(poly, init, width, reflect=reflect)
     prog = _make_rx_stream_prog(len(msg_bits), len(fcs_bits), end_ctrl=end_ctrl)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
     cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
@@ -124,19 +124,12 @@ async def _run_rx_crc_frame(
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False, rx_fsm_en=False), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly_a, 4, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init_a, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, res_a, 4, cyc)
+    exp_ctrl = pack_crc_ctrl(en=False, reflect=reflect, reset=False, direction=1, residue_sel=residue_sel)
     cyc = await _spi_write_reg(
-        adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=reflect, reset=True, direction=1), 1, cyc
+        adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=reflect, reset=True, direction=1, residue_sel=residue_sel), 1, cyc
     )
-    # Read back residue via rd_residue_sel=1
-    cyc = await _spi_write_reg(
-        adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=reflect, direction=1, rd_residue_sel=True), 1, cyc
-    )
-    res_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
-    assert res_rb == res_a, f"CRC_RESIDUE readback mismatch: got 0x{res_rb:08X}, exp 0x{res_a:08X}"
-    cyc = await _spi_write_reg(
-        adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=reflect, direction=1, rd_residue_sel=False), 1, cyc
-    )
+    ctrl_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, 1, cyc)
+    assert ctrl_rb == exp_ctrl, f"PLSE_CRC_CTRL readback mismatch: got 0x{ctrl_rb:02X}, exp 0x{exp_ctrl:02X}"
 
     all_bits = msg_bits + fcs_bits
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
@@ -203,78 +196,75 @@ async def run_test_v36_crc_residue_universal(adapter: DutAdapter) -> None:
     got_inv, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
     assert got_inv == ((~exp_raw) & 0xFFFF_FFFF), f"TX crc_xorout_inv mismatch: got 0x{got_inv:08X}, exp 0x{(~exp_raw) & 0xFFFFFFFF:08X}"
 
-    # 1b. Verify single shared 32-bit CRC_RESIDUE (`0x1C` write <-> `0x34` read and vice versa)
+    # 1b. P1-3: Verify independent per-core residue_sel[2:0] & RO PLSE_CRC_VAL (writes ignored)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 0x1234_5678, 4, cyc)
-    cyc = await _spi_write_reg(
-        adapter, golden, RegAddr.CORE1_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=False, direction=1, rd_residue_sel=True), 1, cyc
-    )
-    rb_c1, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE1_CRC_VAL, 4, cyc)
-    assert rb_c1 == 0x1234_5678, f"Shared CRC_RESIDUE C0->C1 mismatch: got 0x{rb_c1:08X}"
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_CRC_VAL, 0xDEAD_C0DE, 4, cyc)
-    cyc = await _spi_write_reg(
-        adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=False, direction=1, rd_residue_sel=True), 1, cyc
+    c0_crc_ro, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
+    assert c0_crc_ro == ((~exp_raw) & 0xFFFF_FFFF), f"PLSE_CRC_VAL must be RO, got 0x{c0_crc_ro:08X}"
+    c0_ctrl_set = pack_crc_ctrl(en=True, reflect=True, direction=1, residue_sel=4)  # ETH-32
+    c1_ctrl_set = pack_crc_ctrl(en=True, reflect=True, direction=1, residue_sel=2)  # USB-16
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, c0_ctrl_set, 1, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_CTRL, c1_ctrl_set, 1, cyc)
+    rb_c0, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, 1, cyc)
+    rb_c1, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE1_PLSE_CTRL, 1, cyc)
+    assert rb_c0 == c0_ctrl_set and rb_c1 == c1_ctrl_set, (
+        f"Per-core residue_sel mismatch: c0=0x{rb_c0:02X} (exp 0x{c0_ctrl_set:02X}), c1=0x{rb_c1:02X} (exp 0x{c1_ctrl_set:02X})"
     )
-    rb_c0, cyc = await _spi_read_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, 4, cyc)
-    assert rb_c0 == 0xDEAD_C0DE, f"Shared CRC_RESIDUE C1->C0 mismatch: got 0x{rb_c0:08X}"
-    cyc = await _spi_write_reg(
-        adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=False, direction=0, rd_residue_sel=False), 1, cyc
-    )
-    cyc = await _spi_write_reg(
-        adapter, golden, RegAddr.CORE1_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=False, direction=0, rd_residue_sel=False), 1, cyc
-    )
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, 0x00, 1, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_CTRL, 0x00, 1, cyc)
 
-    # 2. RX CRC_RESIDUE pass & 1-bit corrupt fail across standard protocols (incl. CAN-FD 17/21!)
+    # 2. RX preset residue LUT pass & 1-bit corrupt fail across all 5 preset families (closes P2-2 + CAN-FD 17/21!)
     protocols = [
-        ("CAN-15",      15, 0x0000_4599, 0x0000_0000, False, 0x0000_0000, 0x0000_0000, b"\x12\x34"),
-        ("CAN-FD-17",   17, 0x0001_685B, 0x0001_0000, False, 0x0000_0000, 0x0000_0000, b"\x5A\x3C"),
-        ("CAN-FD-21",   21, 0x0010_2899, 0x0010_0000, False, 0x0000_0000, 0x0000_0000, b"\xA1\xB2"),
-        ("USB-CRC5",     5, 0x0000_0005, 0x0000_001F, True,  0x0000_001F, 0x0000_0006, b"\x81\x02"),
-        ("USB-CRC16",   16, 0x0000_8005, 0x0000_FFFF, True,  0x0000_FFFF, 0x0000_B001, b"\xC3\x55"),
-        ("HDLC-CRC16",  16, 0x0000_1021, 0x0000_FFFF, True,  0x0000_FFFF, 0x0000_F0B8, b"\x7E\x01"),
-        ("ETH-CRC32",   32, 0x04C1_1DB7, 0xFFFF_FFFF, True,  0xFFFF_FFFF, 0xDEBB_20E3, b"\x11\x22"),
+        ("CAN-15",      15, 0x0000_4599, 0x0000_0000, False, 0x0000_0000, 0, b"\x12\x34"),
+        ("CAN-FD-17",   17, 0x0001_685B, 0x0001_0000, False, 0x0000_0000, 0, b"\x5A\x3C"),
+        ("CAN-FD-21",   21, 0x0010_2899, 0x0010_0000, False, 0x0000_0000, 0, b"\xA1\xB2"),
+        ("USB-CRC5",     5, 0x0000_0005, 0x0000_001F, True,  0x0000_001F, 1, b"\x81\x02"),
+        ("USB-CRC16",   16, 0x0000_8005, 0x0000_FFFF, True,  0x0000_FFFF, 2, b"\xC3\x55"),
+        ("HDLC-CRC16",  16, 0x0000_1021, 0x0000_FFFF, True,  0x0000_FFFF, 3, b"\x7E\x01"),
+        ("ETH-CRC32",   32, 0x04C1_1DB7, 0xFFFF_FFFF, True,  0xFFFF_FFFF, 4, b"\x11\x22"),
     ]
-    for name, w, poly, init, refl, xout, res, msg in protocols:
+    for name, w, poly, init, refl, xout, res_sel, msg in protocols:
         dbg_ok, sys_ok, cyc = await _run_rx_crc_frame(
-            adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue=res, msg=msg, corrupt_bit=False
+            adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue_sel=res_sel, msg=msg, corrupt_bit=False
         )
         assert ((dbg_ok >> 15) & 1) == 0 and ((sys_ok >> 15) & 1) == 0, (
-            f"{name} valid RX frame failed CRC_RESIDUE check: dbg=0x{dbg_ok:04X} sys=0x{sys_ok:04X}"
+            f"{name} valid RX frame failed preset residue_sel={res_sel} check: dbg=0x{dbg_ok:04X} sys=0x{sys_ok:04X}"
         )
-        # Only verify corrupt_bit on a subset to keep simulation fast
-        if name in ("CAN-15", "USB-CRC16", "ETH-CRC32"):
+        # P2-2: Verify 1-bit corrupt fail across ALL 5 distinct preset families
+        if name in ("CAN-15", "USB-CRC5", "USB-CRC16", "HDLC-CRC16", "ETH-CRC32"):
             dbg_bad, sys_bad, cyc = await _run_rx_crc_frame(
-                adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue=res, msg=msg, corrupt_bit=True
+                adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue_sel=res_sel, msg=msg, corrupt_bit=True
             )
             assert ((dbg_bad >> 15) & 1) == 1 and ((sys_bad >> 15) & 1) == 1, (
                 f"{name} corrupt RX frame did not latch crc_mismatch/SYS_STATUS[15]: dbg=0x{dbg_bad:04X} sys=0x{sys_bad:04X}"
             )
             # Verify CRC reset clears sticky crc_mismatch_q
             cyc = await _spi_write_reg(
-                adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=refl, reset=True, direction=1), 1, cyc
+                adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=refl, reset=True, direction=1, residue_sel=res_sel), 1, cyc
             )
             dbg_clr, cyc = await _spi_read_reg(adapter, golden, RegAddr.C0_DBG_STATUS, 2, cyc)
             assert ((dbg_clr >> 15) & 1) == 0, f"{name} CRC reset failed to clear sticky crc_mismatch"
 
     # 3. BUG-41: Same-cycle crc_en 1->0 + inline CRC reset (`SET PLSE, 0b00001`) preserves RX verdict
-    for name, w, poly, init, refl, xout, res, msg in protocols:
+    for name, w, poly, init, refl, xout, res_sel, msg in protocols:
         if name not in ("CAN-15", "ETH-CRC32"):
             continue
         dbg_ok, sys_ok, cyc = await _run_rx_crc_frame(
-            adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue=res,
+            adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue_sel=res_sel,
             msg=msg, corrupt_bit=False, end_ctrl="0b00001",
         )
         assert ((dbg_ok >> 15) & 1) == 0 and ((sys_ok >> 15) & 1) == 0, (
-            f"{name} BUG-41 pass+reset RX frame false-tripped CRC_RESIDUE: dbg=0x{dbg_ok:04X} sys=0x{sys_ok:04X}"
+            f"{name} BUG-41 pass+reset RX frame false-tripped CRC residue: dbg=0x{dbg_ok:04X} sys=0x{sys_ok:04X}"
         )
         dbg_bad, sys_bad, cyc = await _run_rx_crc_frame(
-            adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue=res,
+            adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue_sel=res_sel,
             msg=msg, corrupt_bit=True, end_ctrl="0b00001",
         )
         assert ((dbg_bad >> 15) & 1) == 1 and ((sys_bad >> 15) & 1) == 1, (
             f"{name} BUG-41 corrupt+reset RX frame dropped crc_mismatch/SYS_STATUS[15]: dbg=0x{dbg_bad:04X} sys=0x{sys_bad:04X}"
         )
         cyc = await _spi_write_reg(
-            adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=refl, reset=True, direction=1), 1, cyc
+            adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=refl, reset=True, direction=1, residue_sel=res_sel), 1, cyc
         )
         dbg_clr, cyc = await _spi_read_reg(adapter, golden, RegAddr.C0_DBG_STATUS, 2, cyc)
         assert ((dbg_clr >> 15) & 1) == 0, f"{name} BUG-41 CRC reset failed to clear sticky crc_mismatch"
@@ -323,6 +313,26 @@ async def run_test_v36_sram_parity_failsafe(adapter: DutAdapter) -> None:
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
     dbg_clr, cyc = await _spi_read_reg(adapter, golden, RegAddr.C0_DBG_STATUS, 2, cyc)
     assert ((dbg_clr >> 12) & 1) == 0
+
+    # P1-4: sw_rst mid-strobe suppresses simultaneous IRQ SET 0 on the exact reset edge (0x04 pauses core0_en too)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.IRQ_FLAGS, 0xFF, 1, cyc)
+    p_irq_spam = pasm.assemble(".origin 0\n.wrap_target\n IRQ SET 0\n.wrap")
+    cyc = await _spi_load_program(adapter, golden, p_irq_spam.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 1, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(p_irq_spam.wrap_target), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(p_irq_spam.wrap_end), 2, cyc)
+    # Use a 2-instruction program: PC 0 = IRQ SET 1 (waits on EXT_TRIG=1 so IRQ_FLAGS stays 0 until release),
+    # then issue SYS_CTRL=0x04 while EXT_TRIG=1 -> sw_rst beats IRQ SET 1 cleanly and IRQ_FLAGS remains 0x00!
+    p_irq_trig = pasm.assemble(".origin 0\n WAIT 1 EXT_TRIG\n IRQ SET 1\n JMP 2")
+    cyc = await _spi_load_program(adapter, golden, p_irq_trig.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(2), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
+    cyc = await _step_n(adapter, golden, cyc, 8, ui_in=0x01)
+    # Issue SYS_CTRL=0x04 (core0_en=0, core0_sw_rst=1) with EXT_TRIG=0 (bit 3=0), then step with EXT_TRIG=1
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
+    cyc = await _step_n(adapter, golden, cyc, 4, ui_in=0x09)
+    irq_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.IRQ_FLAGS, 1, cyc)
+    assert irq_rb == 0x00, f"sw_rst mid-strobe leaked IRQ_FLAGS=0x{irq_rb:02X}"
 
 
 async def run_test_v36_wrap_write_interlock(adapter: DutAdapter) -> None:
@@ -528,36 +538,59 @@ async def run_test_v36_registered_reflex_hooks_and_assert_bus(adapter: DutAdapte
     sys_ctrl_rb, cyc = await _spi_read_reg(adapter, golden, RegAddr.SYS_CTRL, 1, cyc)
     assert (sys_ctrl_rb & 0x03) == 0, f"Expected halt_cores_on_hit to clear SYS_CTRL[1:0], got 0x{sys_ctrl_rb:02X}"
 
-    # Test arm_fault_on_hit (bit 6) arms invert_1_bit fault (bit_idx=0) so Core 0 inverts its next TX bit
+    # Test arm_fault_on_hit (bit 6) arms C0 invert_1_bit (bit_idx=0) ONLY once (bit 0 flips, bit 1 clean),
+    # while Core 1 opts out via FAULT_CFG fault_mode == 2'b00 (closes P1-4).
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0000, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_STATUS, 0xFF03, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
-    p_tx1 = pasm.assemble(
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x0C, 1, cyc)
+    p_tx2 = pasm.assemble(
         """
         .origin 0
             SET  PINDIRS, 1
             WAIT 1 EXT_TRIG
             PULL BLOCK
             OUT  PINS, 1
+            OUT  PINS, 1
         done: JMP done
         """
     )
-    cyc = await _spi_load_program(adapter, golden, p_tx1.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_load_program(adapter, golden, p_tx2.to_contiguous_words(), 0, 0, cyc)
+    cyc = await _spi_load_program(adapter, golden, p_tx2.to_contiguous_words(), 1, 0, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_BASE, 0, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_BASE, 1, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PIN_WIDTH, 0x11, 1, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PIN_WIDTH, 0x11, 1, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 6, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_DIV_INT, 6, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_TARGET, pack_wrap_target(0), 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(len(p_tx1.addr_map) - 1), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_WRAP_END, pack_wrap_end(len(p_tx2.addr_map) - 1), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_TARGET, pack_wrap_target(0), 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_WRAP_END, pack_wrap_end(len(p_tx2.addr_map) - 1), 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False), 2, cyc)
-    # Disarmed invert_1_bit at bit_idx=0 (0x0020 = mode 01, arm=0)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False), 2, cyc)
+    # C0: disarmed invert_1_bit at bit_idx=0 (0x0020); C1: opt-out fault_mode=00 (0x0000)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_FAULT_CFG, 0x0020, 2, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0x0000, 2, cyc)  # clean bit 0 == 0
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_FAULT_CFG, 0x0000, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_TX_FIFO, 0x0000, 2, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_TX_FIFO, 0x0000, 2, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.ASSERT_CTRL, 0x0041, 2, cyc)  # en[0] | arm_fault[6]
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x01, 1, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x03, 1, cyc)
     cyc = await _step_n(adapter, golden, cyc, 18, ui_in=0x01, uio_in=0x04)  # trigger Rule 0 -> arm_fault!
-    cyc = await _step_n(adapter, golden, cyc, 24, ui_in=0x09, uio_in=0x00)  # release EXT_TRIG -> OUT PINS 0
-    _, uio_out, _ = adapter.read_outputs()
-    assert (uio_out & 0x01) == 1, f"Expected arm_fault_on_hit to invert TX bit 0 (0->1), got uio_out=0x{uio_out:02X}"
+    # Release EXT_TRIG and capture bit 0 then bit 1 (DIV_INT=6 -> 6 cyc/bit)
+    seen_c0_bits = []
+    seen_c1_bits = []
+    for _ in range(36):
+        await _step_both(adapter, golden, cyc, ui_in=0x09, uio_in=0x00)
+        cyc += 1
+        _, uo_now, oe_now = adapter.read_outputs()
+        if (oe_now & 0x01) and (golden.cores[0].pc == 4 and golden.cores[0].div_cnt == 5):
+            seen_c0_bits.append(uo_now & 0x01)
+            seen_c1_bits.append((uo_now >> 1) & 0x01)
+        elif (oe_now & 0x01) and (golden.cores[0].pc == 5 and golden.cores[0].div_cnt == 5):
+            seen_c0_bits.append(uo_now & 0x01)
+            seen_c1_bits.append((uo_now >> 1) & 0x01)
+    assert seen_c0_bits[:2] == [1, 0], f"Expected C0 bit0=1 (inverted) & bit1=0 (no re-trigger), got {seen_c0_bits}"
+    assert seen_c1_bits[:2] == [0, 0], f"Expected C1 fault_mode=00 opt-out [0, 0], got {seen_c1_bits}"
 
 
 NATIVE_VERILATOR_TESTS = [

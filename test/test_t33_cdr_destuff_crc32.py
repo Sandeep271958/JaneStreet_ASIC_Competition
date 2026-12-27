@@ -402,15 +402,14 @@ async def run_test_t33_usb_ls_rx_cdr_destuff_crc16(adapter: DutAdapter) -> None:
             2,
             cyc,
         )
-        p_usb, i_usb, r_usb = host_align_crc(0x8005, 0xFFFF, 16, reflect=True, residue=0xB001)
+        p_usb, i_usb, _ = host_align_crc(0x8005, 0xFFFF, 16, reflect=True, residue=0xB001)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, p_usb, 4, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, i_usb, 4, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, r_usb, 4, cyc)
         cyc = await _spi_write_reg(
             adapter,
             golden,
             RegAddr.CORE0_PLSE_CTRL,
-            pack_crc_ctrl(en=True, reflect=True, reset=True, direction=1),
+            pack_crc_ctrl(en=True, reflect=True, reset=True, direction=1, residue_sel=2),
             1,
             cyc,
         )
@@ -735,10 +734,9 @@ async def run_test_t33_symmetric_tx_rx_crc_all_5_widths(adapter: DutAdapter) -> 
         out_dir = 1 if reflect else 0
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_SHIFT_CTRL, (out_dir << 12) | 16, 2, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False), 2, cyc)
-        poly_a, init_a, res_a = host_align_crc(poly, init, width, reflect=reflect, residue=magic_res)
+        poly_a, init_a, _ = host_align_crc(poly, init, width, reflect=reflect, residue=magic_res)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly_a, 4, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init_a, 4, cyc)
-        cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, res_a, 4, cyc)
         cyc = await _spi_write_reg(
             adapter,
             golden,
@@ -817,13 +815,13 @@ async def run_test_t33_symmetric_tx_rx_crc_all_5_widths(adapter: DutAdapter) -> 
             cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False, rx_fsm_en=False), 2, cyc)
             cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, poly_a, 4, cyc)
             cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, init_a, 4, cyc)
-            exp_res_case = 0 if (use_inv_on_fcs and not corrupt) else (0 if corrupt else res_a)
-            cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_CRC_VAL, exp_res_case, 4, cyc)
+            res_sel_map = {0x0: 0, 0x6: 1, 0xB001: 2, 0xF0B8: 3, 0xDEBB_20E3: 4}
+            res_sel_case = 0 if (use_inv_on_fcs or corrupt) else res_sel_map[magic_res]
             cyc = await _spi_write_reg(
                 adapter,
                 golden,
                 RegAddr.CORE0_PLSE_CTRL,
-                pack_crc_ctrl(en=False, reflect=reflect, reset=True, direction=1),
+                pack_crc_ctrl(en=False, reflect=reflect, reset=True, direction=1, residue_sel=res_sel_case),
                 1,
                 cyc,
             )

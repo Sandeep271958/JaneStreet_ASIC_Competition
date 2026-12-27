@@ -137,7 +137,6 @@ module tt_um_sandeep271958_uplse (
     wire        c0_imem_wr_en, c1_imem_wr_en;
     wire [8:0]  c0_imem_wr_addr, c1_imem_wr_addr;
     wire [31:0] c0_imem_wr_data, c1_imem_wr_data;
-    wire [31:0] plse_crc_residue;
 
     wire        c0_fsm_wr_en, c1_fsm_wr_en;
     wire [4:0]  c0_fsm_wr_addr, c1_fsm_wr_addr;
@@ -259,7 +258,6 @@ module tt_um_sandeep271958_uplse (
         .c1_imem_wr_en           (c1_imem_wr_en),
         .c1_imem_wr_addr         (c1_imem_wr_addr),
         .c1_imem_wr_data         (c1_imem_wr_data),
-        .plse_crc_residue        (plse_crc_residue),
         .c0_fsm_wr_en            (c0_fsm_wr_en),
         .c0_fsm_wr_addr          (c0_fsm_wr_addr),
         .c0_fsm_wr_data          (c0_fsm_wr_data),
@@ -544,7 +542,6 @@ module tt_um_sandeep271958_uplse (
         .cfg_crc_ctrl         (c0_plse_ctrl),
         .crc_ctrl_wr_pulse    (c0_plse_ctrl_wr_pulse),
         .crc_reset_pulse      (c0_plse_crc_rst),
-        .cfg_crc_residue      (plse_crc_residue),
         .cfg_filt_ctrl        (c0_plse_filt),
         .cfg_pat_match        (c0_plse_pat_match),
         .cfg_fault_cfg        (c0_fault_cfg),
@@ -713,7 +710,6 @@ module tt_um_sandeep271958_uplse (
         .cfg_crc_ctrl         (c1_plse_ctrl),
         .crc_ctrl_wr_pulse    (c1_plse_ctrl_wr_pulse),
         .crc_reset_pulse      (c1_plse_crc_rst),
-        .cfg_crc_residue      (plse_crc_residue),
         .cfg_filt_ctrl        (c1_plse_filt),
         .cfg_pat_match        (c1_plse_pat_match),
         .cfg_fault_cfg        (c1_fault_cfg),

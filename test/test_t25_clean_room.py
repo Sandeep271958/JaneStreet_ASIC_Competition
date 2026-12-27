@@ -258,7 +258,7 @@ async def run_test_1_clean_room_spi_and_sram_high(dut: VerilatorDut) -> int:
         (REG_C0_PIN_WIDTH, 0x34, 1, 0x34),
         (REG_C0_CRC_POLY, 0x04C11DB7, 4, 0x04C11DB7),
         (REG_C0_CRC_INIT, 0xFFFFFFFF, 4, 0xFFFFFFFF),
-        (REG_C0_CRC_CTRL, 0xFF, 1, 0xBC),
+        (REG_C0_CRC_CTRL, 0xFF, 1, 0xBF),
         (REG_C0_PAT_MATCH, 0xAA55, 2, 0xAA55),
         (REG_C0_FAULT_CFG, 0x00A5, 2, 0x00A0),
         (REG_C1_DIV_INT, 0x1357, 2, 0x1357),

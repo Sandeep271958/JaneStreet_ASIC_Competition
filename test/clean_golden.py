@@ -47,6 +47,18 @@ WM_REPLAY = 0b01
 WM_STREAM_TX = 0b10
 WM_STREAM_RX = 0b11
 
+# v3.6-ultra-lean (BUG-42): per-core 3-bit CRC residue preset LUT (PLSE_CRC_CTRL[2:0])
+CRC_RESIDUE_PRESETS = (
+    0x0000_0000,  # 000: CAN-15 / CAN-FD / I3C / BLE / custom inverted-FCS
+    0x0000_0006,  # 001: USB-LS Token (CRC-5)
+    0x0000_B001,  # 010: USB-LS Data (CRC-16)
+    0x0000_F0B8,  # 011: HDLC / X.25 / PPP / CCITT (CRC-16)
+    0xDEBB_20E3,  # 100: 10BASE-T Ethernet / IEEE 802.3 (CRC-32)
+    0x0000_0000,  # 101: reserved
+    0x0000_0000,  # 110: reserved
+    0x0000_0000,  # 111: reserved
+)
+
 
 def _bitrev16(val: int) -> int:
     val &= 0xFFFF
@@ -500,8 +512,6 @@ class CleanEmulatorModel:
             rule.reset_all()
         self.prng_seed = 0xACE1_1337
         self.plse_bit_clks = [1, 1]
-        # v3.6-lean (BUG-40): single shared 32-bit CRC residue register (persists across sw_rst)
-        self.plse_crc_residue = 0x0000_0000
 
         # v3.6-lean (BUG-40): internal-only dual-core mask-overlap state (Section 7.5 item 7)
         self.int_mask_overlap_q = False
@@ -1261,10 +1271,8 @@ class CleanEmulatorModel:
         if off == 0x0A:
             return c.plse_crc_init & 0xFFFF_FFFF
         if off == 0x0B:
-            return c.plse_crc_ctrl & 0xBC
+            return c.plse_crc_ctrl & 0xBF
         if off == 0x0C:
-            if (c.plse_crc_ctrl >> 2) & 1:  # rd_residue_sel
-                return self.plse_crc_residue & 0xFFFF_FFFF
             return c.crc_val_out
         if off == 0x0D:
             return c.plse_filt & 0xFF
@@ -1418,21 +1426,20 @@ class CleanEmulatorModel:
         elif off == 0x0B:
             prev_en = (c.plse_crc_ctrl >> 4) & 1
             pre_crc_val = c.plse_crc_val & 0xFFFF_FFFF
-            new_ctrl = val & 0xBC
+            new_ctrl = val & 0xBF
             next_en = (new_ctrl >> 4) & 1
             next_dir = (new_ctrl >> 7) & 1
             crc_rst = bool(new_ctrl & 0x40)
             c.plse_crc_ctrl = new_ctrl
             if crc_rst:  # W1P CRC reset strobe
                 c.plse_crc_val = c.plse_crc_init & 0xFFFF_FFFF
-            # BUG-41: RX frame-end verdict (pre-reset CRC value) wins over same-cycle reset
+            # BUG-41/BUG-42: RX frame-end verdict (pre-reset CRC value vs preset LUT)
+            # wins over same-cycle reset
             if next_dir == 1 and prev_en == 1 and next_en == 0:
-                if pre_crc_val != (self.plse_crc_residue & 0xFFFF_FFFF):
+                if pre_crc_val != CRC_RESIDUE_PRESETS[new_ctrl & 0x7]:
                     c.crc_mismatch = True
             elif next_dir == 0 or crc_rst:
                 c.crc_mismatch = False
-        elif off == 0x0C:
-            self.plse_crc_residue = val & 0xFFFF_FFFF
         elif off == 0x0D:
             c.plse_filt = val & 0xFF
         elif off == 0x0E:
@@ -2067,9 +2074,10 @@ class CleanEmulatorModel:
                 c.plse_cfg = (c.plse_cfg & ~0x1F) | imm5
                 if crc_rst:
                     c.plse_crc_val = c.plse_crc_init & 0xFFFF_FFFF
-                # BUG-41: RX frame-end verdict (pre-reset CRC value) wins over same-cycle reset
+                # BUG-41/BUG-42: RX frame-end verdict (pre-reset CRC value vs preset LUT)
+                # wins over same-cycle reset
                 if crc_dir == 1 and prev_en == 1 and next_en == 0:
-                    if pre_crc_val != (self.plse_crc_residue & 0xFFFF_FFFF):
+                    if pre_crc_val != CRC_RESIDUE_PRESETS[c.plse_crc_ctrl & 0x7]:
                         c.crc_mismatch = True
                 elif crc_dir == 0 or crc_rst:
                     c.crc_mismatch = False

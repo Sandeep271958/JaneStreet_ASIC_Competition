@@ -33,10 +33,9 @@ module pe_plse (
     input  wire        cfg_rx_destuff_en, // SHIFT_CTRL[15]: enable HW RX bit-destuffer
     input  wire [31:0] cfg_crc_poly,
     input  wire [31:0] cfg_crc_init,
-    input  wire [7:0]  cfg_crc_ctrl,      // [7]=dir (0=TX,1=RX), [6]=reset(W1P), [5]=reflect, [4]=en, [3]=xorout_inv, [2]=rd_residue_sel
+    input  wire [7:0]  cfg_crc_ctrl,      // [7]=dir (0=TX,1=RX), [6]=reset(W1P), [5]=reflect, [4]=en, [3]=xorout_inv, [2:0]=residue_sel
     input  wire        crc_ctrl_wr_pulse,
     input  wire        crc_reset_pulse,
-    input  wire [31:0] cfg_crc_residue,
     input  wire [7:0]  cfg_filt_ctrl,     // [7:4]=rx_pin_sel, [3]=pat_en, [2:1]=depth, [0]=deglitch_en
     input  wire [15:0] cfg_pat_match,     // [15:8]=match_val, [7:0]=mask over uio[7:0]
     input  wire [15:0] cfg_fault_cfg,     // [15:8]=bit_idx, [7]=arm, [6:5]=fault_mode (00=none,01=invert_1_bit,10=skip_stuff,11=corrupt_crc)
@@ -122,6 +121,7 @@ module pe_plse (
     wire [1:0] cdr_edge_mode = cfg_plse_cfg[11:10];
     wire [1:0] rx_init_st    = cfg_plse_cfg[13:12];
 
+    wire [2:0] crc_res_sel    = cfg_crc_ctrl[2:0];
     wire       crc_xorout_inv = cfg_crc_ctrl[3];
     wire       crc_reflect    = cfg_crc_ctrl[5];
     wire       crc_dir        = cfg_crc_ctrl[7];
@@ -370,8 +370,20 @@ module pe_plse (
     logic        next_skip_stuff_pending;
     logic        next_raw_invert;
 
-    // Host-aligned universal 1-32b CRC output (TX optional all-ones invert; residue muxed in pe_host_spi)
+    // Host-aligned universal 1-32b CRC output (TX optional all-ones invert)
     assign crc_val_out = (!crc_dir && crc_xorout_inv) ? ~crc_reg_q : crc_reg_q;
+
+    // Per-core 3-bit RX expected residue preset LUT (0 FFs, 0 cross-die wires; BUG-42)
+    logic [31:0] crc_exp_residue_w;
+    always_comb begin : comb_crc_residue_lut
+        case (crc_res_sel)
+            3'b001:  crc_exp_residue_w = 32'h0000_0006; // USB-LS Token CRC-5
+            3'b010:  crc_exp_residue_w = 32'h0000_B001; // USB-LS Data CRC-16
+            3'b011:  crc_exp_residue_w = 32'h0000_F0B8; // HDLC / X.25 / PPP / CCITT CRC-16
+            3'b100:  crc_exp_residue_w = 32'hDEBB_20E3; // 10BASE-T Ethernet / IEEE 802.3 CRC-32
+            default: crc_exp_residue_w = 32'h0000_0000; // CAN-15, CAN-FD 17/21, I3C, BLE, FlexRay, or rx_crc_inv
+        endcase
+    end
 
     // Single unified 32-bit host-aligned CRC Shannon step unit
     wire [31:0] crc_base_w   = crc_reset_pulse ? cfg_crc_init : crc_reg_q;
@@ -863,11 +875,11 @@ module pe_plse (
         end
 
         // S1: Sticky RX frame-end CRC verdict (latch ONLY on crc_en 1->0 in RX mode).
-        // BUG-38b / BUG-40 / BUG-41: Compare pure FFs crc_reg_q (pre-reset final value) vs shared
-        // cfg_crc_residue; frame-end verdict wins over same-cycle CRC reset (SET PLSE[0],
+        // BUG-38b / BUG-41 / BUG-42: Compare pure FFs crc_reg_q (pre-reset final value) vs per-core
+        // constant residue preset LUT; frame-end verdict wins over same-cycle CRC reset (SET PLSE[0],
         // PLSE_CRC_CTRL[6], or PLSE_CRC_INIT write), and clear applies on non-frame-end cycles.
         if (crc_dir && crc_en_reg && !next_crc_en) begin
-            next_crc_mismatch = (crc_reg_q != cfg_crc_residue) ? 1'b1 : crc_mismatch_q;
+            next_crc_mismatch = (crc_reg_q != crc_exp_residue_w) ? 1'b1 : crc_mismatch_q;
         end else if (!crc_dir || crc_reset_pulse || crc_rst_inline_w) begin
             next_crc_mismatch = 1'b0;
         end
@@ -1066,7 +1078,6 @@ module pe_plse (
     wire _unused_plse = &{
         cfg_plse_cfg[15:14],
         cfg_crc_ctrl[6],
-        cfg_crc_ctrl[2:0],
         cfg_fault_cfg[4:0],
         core_oe_mask[23:8],
         core_oe_val[23:8]

@@ -723,3 +723,15 @@
 - **Sole P0 Finding (`BUG-41`):** `src/pe_plse.sv:869-873` cleared `next_crc_mismatch` before checking frame-end `crc_en 1->0`, dropping bad-CRC verdicts on same-cycle `SET PLSE, 0b00001` or Host SPI CRC reset.
 - **Fix Applied:** Evaluated `if (crc_dir && crc_en_reg && !next_crc_en)` first against pre-reset `crc_reg_q` (0 extra FFs, 0 critical-path growth); mirrored in `test/sim_golden.py` and isolated `test/clean_golden.py` (strictly from updated `docs/ARCHITECTURE.md`); added CAN-15 and ETH-CRC32 pass+corrupt `SET PLSE, 0b00001` tests in `test/test_v36_silicon_batch.py`; updated `docs/gate_packets/gate_1.md` §8 and standardized `v3.5-t35-green` SHA refs.
 - **Next Gate:** Re-run local lint + diff + clean-room + negative sanity check, push `s3/uplse-v36` to trigger `test.yaml` ONLY (no `gds.yaml`).
+
+## 2026-12-27 — Phase 1B Attempt #4 Forensics (`52057083432`) & User-Authorized `v3.6-ultra-lean` Attempt #5 (`BUG-42`)
+
+- **Attempt #4 Result (`be27795`, `s3/uplse-v36`):**
+  - `docs` (`52056299884`): **PASS**; `test` (`52056299879`): **100% PASS** (`formal-symbiyosys`, `golden-and-verilator`, `cocotb-rtl`).
+  - `gds` (`52057083432`, `14m31s`): **Fast-failed at `41-openroad-globalrouting` (`GRT-0116`, `254` ovf, `Metal3 77.56%`, `H=2`)**.
+  - **Simulated Forensics vs `v3.5-t35-green` (`51819115355`) & Attempt #1 (`51994007885`):** `v3.6-lean` reduced Yosys cells to `26,847` (`3,003` FFs, `375.6k µm²`, `99,521` pins) and `(* keep *)`-only STA Fix #1 cleared `40-stamidpnr-2` `nom_typ` with **`+2.74 ns` MET** (`word_buf` gone from Top-12). However, the shared 32-bit `plse_crc_residue[31:0]` star bus (`157` cross-die sinks tying `u_host_spi` to both `u_plse0` and `u_plse1`) caused GPL `Iter-1 ovf` to double `46.12 -> 92.97`, forcing `16` routability inflation iters (`+20.96%`, `1,613k` HPWL, `WNS0 = -7.184 ns`, `485` sbuf, `1,177` upsizes).
+- **User-Authorized `v3.6-ultra-lean` Attempt #5 (`BUG-42`):**
+  1. Replaced the cross-die 32-bit `plse_crc_residue` register with a purely local **per-core 3-bit `PLSE_CRC_CTRL[2:0]` RX expected residue preset LUT** (`mask 8'hBF`: `000=0x0, 001=0x6, 010=0xB001, 011=0xF0B8, 100=0xDEBB20E3, 101..111=0x0`; `PLSE_CRC_VAL` `0x1C`/`0x34` RO; custom inverted-FCS CRCs verify to `0x0` via `SET PLSE[4]`). Removes all `157` cross-die sinks, `-32` FFs (`2,971` total), and `~-215` comb cells (~`98k` GPL pins).
+  2. Closed ALL remaining Gate 1 Opus audit items (`P1-3` concurrent dual-core distinct residues, `P1-4` `ext_fault_arm` opt-out/no-re-trigger/`sw_rst` mid-strobe tests, `P2-1` stale `docs/ARCHITECTURE.md` prose, `P2-2` USB-CRC5 & HDLC-CRC16 corrupt fail tests).
+  3. Preserved `BUG-41` priority (`if (crc_dir && crc_en_reg && !next_crc_en)`), `src/config.json` (`GRT_ADJUSTMENT: 0.16`), Floorplan S2-wide, PDN, SDCs, `pe_fetch.sv`, and all SRAM BIST ties untouched.
+- **Next Gate:** Verify full local suite (`13/13` lints, `13/13` golden, `12/12` bubble checks, `4/4` `T2.2b`, `8/8` `T2.3`, `50/50` Verilator diff, `6/6` clean-room), push to `s3/uplse-v36`, confirm `test.yaml` + `docs.yaml` 100% GREEN, then trigger user-authorized Phase 1B Attempt #5 `gds.yaml`.

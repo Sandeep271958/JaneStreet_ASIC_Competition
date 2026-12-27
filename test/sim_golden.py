@@ -269,6 +269,15 @@ def pack_plse_cfg(
     )
 
 
+CRC_RESIDUE_PRESETS = {
+    0: 0x0000_0000,  # CAN-15, CAN-FD 17/21, I3C, BLE, FlexRay, or rx_crc_inv
+    1: 0x0000_0006,  # USB-LS Token CRC-5
+    2: 0x0000_B001,  # USB-LS Data CRC-16
+    3: 0x0000_F0B8,  # HDLC / X.25 / PPP / CCITT CRC-16
+    4: 0xDEBB_20E3,  # 10BASE-T Ethernet / IEEE 802.3 CRC-32
+}
+
+
 def pack_crc_ctrl(
     width: int = 16,
     en: bool = False,
@@ -276,9 +285,9 @@ def pack_crc_ctrl(
     reset: bool = False,
     direction: int = 0,
     xorout_inv: bool = False,
-    rd_residue_sel: bool = False,
+    residue_sel: int = 0,
 ) -> int:
-    """Pack v3.6 PLSE_CRC_CTRL (8b, mask 0xBC): [7]=dir,[6]=rst,[5]=refl,[4]=en,[3]=xorout_inv,[2]=rd_res."""
+    """Pack v3.6-ultra-lean PLSE_CRC_CTRL (8b, mask 0xBF): [7]=dir,[6]=rst,[5]=refl,[4]=en,[3]=xorout_inv,[2:0]=res_sel."""
     _ = width  # v3.6 is width-agnostic (1-32b) via host alignment
     return (
         ((direction & 1) << 7)
@@ -286,7 +295,7 @@ def pack_crc_ctrl(
         | ((1 if reflect else 0) << 5)
         | ((1 if en else 0) << 4)
         | ((1 if xorout_inv else 0) << 3)
-        | ((1 if rd_residue_sel else 0) << 2)
+        | (residue_sel & 0x7)
     )
 
 
@@ -397,14 +406,13 @@ class PlseModel:
 
     crc_poly: int = 0x8005_0000
     crc_init: int = 0xFFFF_0000
-    crc_residue: int = 0x0000_0000
     crc_ctrl_raw: int = 0x00
     crc_en: bool = False
     crc_en_prev: bool = False
     crc_mismatch_q: bool = False
     crc_reflect: bool = False
     crc_xorout_inv: bool = False
-    crc_rd_residue_sel: bool = False
+    crc_residue_sel: int = 0
     crc_dir: int = 0
     rx_crc_inv: bool = False
 
@@ -470,8 +478,6 @@ class PlseModel:
         self.crc_mismatch_q = False
         self.rx_crc_inv = False
         self.crc_reg = self.crc_init & 0xFFFF_FFFF
-        if clear_luts:
-            self.crc_residue = 0
         self.active_tx = False
         self.force_raw = False
         self.tx_p = 0
@@ -502,6 +508,10 @@ class PlseModel:
         self.raw_invert_q = False
         self.filt_hist = [[0] * 5 for _ in range(24)]
         self.filt_out = [0] * 24
+
+    @property
+    def crc_exp_residue(self) -> int:
+        return CRC_RESIDUE_PRESETS.get(self.crc_residue_sel & 0x7, 0x0000_0000)
 
     @property
     def crc_val_out(self) -> int:
@@ -586,8 +596,8 @@ class PlseModel:
         self.set_plse_cfg(pack_plse_cfg(mode, stuff_n, stuff_pol, diff_out))
 
     def set_crc_ctrl(self, val: int) -> None:
-        self.crc_ctrl_raw = val & 0xBC
-        self.crc_rd_residue_sel = bool((val >> 2) & 1)
+        self.crc_ctrl_raw = val & 0xBF
+        self.crc_residue_sel = val & 0x7
         self.crc_xorout_inv = bool((val >> 3) & 1)
         self.crc_en = bool((val >> 4) & 1)
         self.crc_reflect = bool((val >> 5) & 1)
@@ -869,7 +879,7 @@ class PlseModel:
             was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
             cmp_reg = self.crc_reg if pre_crc_reg is None else pre_crc_reg
             if self.crc_dir == 1 and was_en and not self.crc_en:
-                if (cmp_reg & 0xFFFF_FFFF) != (self.crc_residue & 0xFFFF_FFFF):
+                if (cmp_reg & 0xFFFF_FFFF) != self.crc_exp_residue:
                     self.crc_mismatch_q = True
             elif self.crc_dir == 0 or crc_rst_this_cycle:
                 self.crc_mismatch_q = False
@@ -951,7 +961,7 @@ class PlseModel:
         was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
         cmp_reg = self.crc_reg if pre_crc_reg is None else pre_crc_reg
         if self.crc_dir == 1 and was_en and not self.crc_en:
-            if (cmp_reg & 0xFFFF_FFFF) != (self.crc_residue & 0xFFFF_FFFF):
+            if (cmp_reg & 0xFFFF_FFFF) != self.crc_exp_residue:
                 self.crc_mismatch_q = True
         elif self.crc_dir == 0 or crc_rst_this_cycle:
             self.crc_mismatch_q = False
@@ -2252,7 +2262,6 @@ class ProtocolEmulatorGolden:
         self._assert_halt_cores_q = False
         self._assert_arm_fault_q = False
         self._int_mask_overlap_q = False
-        self.plse_crc_residue = 0
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -2325,7 +2334,6 @@ class ProtocolEmulatorGolden:
         self._assert_halt_cores_q = False
         self._assert_arm_fault_q = False
         self._int_mask_overlap_q = False
-        self.plse_crc_residue = 0
         self.trace_ctrl = 0
         self.trace_trig_mask = 0xFFFF
         self.trace_trig_val = 0x0000
@@ -3309,10 +3317,6 @@ class ProtocolEmulatorGolden:
                 c.plse.reset_crc()
             elif off == 0x0B:
                 c.plse.set_crc_ctrl(v8)
-            elif off == 0x0C:
-                self.plse_crc_residue = v32
-                c0.plse.crc_residue = v32
-                c1.plse.crc_residue = v32
             elif off == 0x0D:
                 c.plse.set_filt_ctrl(v8)
             elif off == 0x0E:
@@ -3413,10 +3417,8 @@ class ProtocolEmulatorGolden:
             if off == 0x0A:
                 return c.plse.crc_init
             if off == 0x0B:
-                return c.plse.crc_ctrl_raw & 0xBC
+                return c.plse.crc_ctrl_raw & 0xBF
             if off == 0x0C:
-                if c.plse.crc_rd_residue_sel:
-                    return self.plse_crc_residue & 0xFFFF_FFFF
                 return c.plse.crc_val_out & 0xFFFF_FFFF
             if off == 0x0D:
                 return c.plse.get_filt_ctrl()
