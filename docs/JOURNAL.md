@@ -634,7 +634,7 @@
 - **Fix Applied (`BUG-29`, 2 lines in `src/config.json`):** `DESIGN_REPAIR_MAX_SLEW_PCT: 40 -> 50`, `GRT_DESIGN_REPAIR_MAX_SLEW_PCT: 45 -> 55`. `constraint_pnr.sdc` (`11.0 ns`), `constraint.sdc` (`16.667 ns`), and `check_gds_signoff.py` untouched.
 - **Next Gate:** Validate, push to `origin s3/uplse-v31`, verify `0` GRT overflows at `t = 15m`, and monitor to **100% green** `gds` + `check_gds_signoff.py` + `precheck` + `gl_test` (~`3h05m`).
 
-## 2026-12-26 — Milestone `T3.5` Signed Off **100% GREEN** (Tag `v3.5-t35-green`, Run `51819115355`)
+## 2026-12-26 — Milestone `T3.5` Signed Off **100% GREEN** (Tag `v3.5-t35-green` → `b025bc6` (silicon/RTL commit `5f22321`), Run `51819115355`)
 
 - **All Workflows & Sign-Off Gates PASSED on `5f22321` (`s3/uplse-v31`):**
   - `docs` (`51819115408`, `45s`): **PASS**
@@ -716,3 +716,10 @@
   4. **Kept `src/config.json` (`GRT_ADJUSTMENT: 0.16`), Floorplan S2-wide, PDN, SDCs, `pe_fetch.sv`, and all SRAM BIST ties 100% untouched.**
   5. Updated `docs/ARCHITECTURE.md`, `test/sim_golden.py`, `test/test_v36_silicon_batch.py`; syncing `test/clean_golden.py` strictly via isolated `clean_room_verifier` (`3a694b1f-ea67-4afc-a364-abf037a7ac66`).
 - **Next Gate:** Verify full local suite (`9/9` lints, `13/13` golden, `12/12` bubble checks, `4/4` `T2.2b`, `8/8` `T2.3`, `50/50` Verilator diff, `6/6` clean-room), push to `s3/uplse-v36`, confirm `test.yaml` + `docs.yaml` 100% GREEN, then trigger user-authorized Phase 1B Attempt #4 `gds.yaml`.
+
+## 2026-12-27 — Gate 1 Opus Audit & `BUG-41` Fix (`s3/uplse-v36`)
+
+- **Audit Target:** `HEAD be27795` (`test.yaml` Run `52056299879` already 100% GREEN; note `cocotb-rtl` runs `make SIM=verilator` 2-state, not 4-state Icarus).
+- **Sole P0 Finding (`BUG-41`):** `src/pe_plse.sv:869-873` cleared `next_crc_mismatch` before checking frame-end `crc_en 1->0`, dropping bad-CRC verdicts on same-cycle `SET PLSE, 0b00001` or Host SPI CRC reset.
+- **Fix Applied:** Evaluated `if (crc_dir && crc_en_reg && !next_crc_en)` first against pre-reset `crc_reg_q` (0 extra FFs, 0 critical-path growth); mirrored in `test/sim_golden.py` and isolated `test/clean_golden.py` (strictly from updated `docs/ARCHITECTURE.md`); added CAN-15 and ETH-CRC32 pass+corrupt `SET PLSE, 0b00001` tests in `test/test_v36_silicon_batch.py`; updated `docs/gate_packets/gate_1.md` §8 and standardized `v3.5-t35-green` SHA refs.
+- **Next Gate:** Re-run local lint + diff + clean-room + negative sanity check, push `s3/uplse-v36` to trigger `test.yaml` ONLY (no `gds.yaml`).

@@ -862,16 +862,17 @@ class PlseModel:
         inline_rx_rst: bool = False,
         crc_rst_this_cycle: bool = False,
         pre_crc_en: Optional[bool] = None,
+        pre_crc_reg: Optional[int] = None,
     ) -> None:
         if not core_en:
             self.rx_cdr_armed = False
-            if self.crc_dir == 0 or crc_rst_this_cycle:
+            was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
+            cmp_reg = self.crc_reg if pre_crc_reg is None else pre_crc_reg
+            if self.crc_dir == 1 and was_en and not self.crc_en:
+                if (cmp_reg & 0xFFFF_FFFF) != (self.crc_residue & 0xFFFF_FFFF):
+                    self.crc_mismatch_q = True
+            elif self.crc_dir == 0 or crc_rst_this_cycle:
                 self.crc_mismatch_q = False
-            else:
-                was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
-                if was_en and not self.crc_en:
-                    if (self.crc_reg & 0xFFFF_FFFF) != (self.crc_residue & 0xFFFF_FFFF):
-                        self.crc_mismatch_q = True
             self.crc_en_prev = self.crc_en
             return
         self.prev_rx_wire = rx_wire_filt & 1
@@ -947,13 +948,13 @@ class PlseModel:
             if rx_valid_eff and self.crc_en and self.crc_dir == 1:
                 self.step_crc((rx_pre_bit ^ (1 if self.rx_crc_inv else 0)) & 1)
 
-        if self.crc_dir == 0 or crc_rst_this_cycle:
+        was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
+        cmp_reg = self.crc_reg if pre_crc_reg is None else pre_crc_reg
+        if self.crc_dir == 1 and was_en and not self.crc_en:
+            if (cmp_reg & 0xFFFF_FFFF) != (self.crc_residue & 0xFFFF_FFFF):
+                self.crc_mismatch_q = True
+        elif self.crc_dir == 0 or crc_rst_this_cycle:
             self.crc_mismatch_q = False
-        else:
-            was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
-            if was_en and not self.crc_en:
-                if (self.crc_reg & 0xFFFF_FFFF) != (self.crc_residue & 0xFFFF_FFFF):
-                    self.crc_mismatch_q = True
         self.crc_en_prev = self.crc_en
 
     def filter_inputs(self, raw_bus: int) -> int:
@@ -1599,6 +1600,7 @@ class CoreModel:
 
         # Pre-edge state reads
         pre_crc_en_now = self.plse.crc_en
+        pre_crc_reg_now = self.plse.crc_reg & 0xFFFF_FFFF
         crc_rst_inline_now = False
         filt_in = self.plse.filter_inputs(raw_inputs)
         rx_wire_filt = self.plse.get_rx_wire(filt_in, peer_tx_in)
@@ -2142,6 +2144,7 @@ class CoreModel:
             inline_rx_rst=inline_rx_rst,
             crc_rst_this_cycle=crc_rst_inline_now,
             pre_crc_en=pre_crc_en_now,
+            pre_crc_reg=pre_crc_reg_now,
         )
 
         # Fetch / SRAM update

@@ -1417,6 +1417,7 @@ class CleanEmulatorModel:
             c.crc_mismatch = False
         elif off == 0x0B:
             prev_en = (c.plse_crc_ctrl >> 4) & 1
+            pre_crc_val = c.plse_crc_val & 0xFFFF_FFFF
             new_ctrl = val & 0xBC
             next_en = (new_ctrl >> 4) & 1
             next_dir = (new_ctrl >> 7) & 1
@@ -1424,12 +1425,12 @@ class CleanEmulatorModel:
             c.plse_crc_ctrl = new_ctrl
             if crc_rst:  # W1P CRC reset strobe
                 c.plse_crc_val = c.plse_crc_init & 0xFFFF_FFFF
-                c.crc_mismatch = False
-            elif next_dir == 0:
-                c.crc_mismatch = False
-            elif prev_en == 1 and next_en == 0:
-                if (c.plse_crc_val & 0xFFFF_FFFF) != (self.plse_crc_residue & 0xFFFF_FFFF):
+            # BUG-41: RX frame-end verdict (pre-reset CRC value) wins over same-cycle reset
+            if next_dir == 1 and prev_en == 1 and next_en == 0:
+                if pre_crc_val != (self.plse_crc_residue & 0xFFFF_FFFF):
                     c.crc_mismatch = True
+            elif next_dir == 0 or crc_rst:
+                c.crc_mismatch = False
         elif off == 0x0C:
             self.plse_crc_residue = val & 0xFFFF_FFFF
         elif off == 0x0D:
@@ -2058,9 +2059,19 @@ class CleanEmulatorModel:
             elif dst == 0b110:  # XBAR_OD_LSB (arbitrated outside in Section 7.4.4 priority)
                 res["od_lsb_wr"] = imm5
             elif dst == 0b111:  # PLSE_INLINE
+                prev_en = (c.plse_cfg >> 1) & 1
+                pre_crc_val = c.plse_crc_val & 0xFFFF_FFFF
+                crc_dir = (c.plse_crc_ctrl >> 7) & 1
+                next_en = (imm5 >> 1) & 1
+                crc_rst = bool(imm5 & 0x01)
                 c.plse_cfg = (c.plse_cfg & ~0x1F) | imm5
-                if imm5 & 0x01:
+                if crc_rst:
                     c.plse_crc_val = c.plse_crc_init & 0xFFFF_FFFF
+                # BUG-41: RX frame-end verdict (pre-reset CRC value) wins over same-cycle reset
+                if crc_dir == 1 and prev_en == 1 and next_en == 0:
+                    if pre_crc_val != (self.plse_crc_residue & 0xFFFF_FFFF):
+                        c.crc_mismatch = True
+                elif crc_dir == 0 or crc_rst:
                     c.crc_mismatch = False
                 if imm5 & 0x04:
                     c.raw_invert_q = False

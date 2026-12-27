@@ -70,3 +70,15 @@
 3. **`ext_fault_arm` semantics:** `assert_arm_fault_q` is a 1-cycle registered pulse driving both cores' `pe_plse.ext_fault_arm`, which sets `fault_armed_q <= 1` and resets `tx_bit_idx_q <= 0` independent of `core_clk_en`. Confirm sharing one pulse across both cores is acceptable (or whether per-core gating is warranted before the single Phase 1B GDS run).
 4. **Universal CRC `CRC_RESIDUE` edge cases:** Confirm `crc_mismatch_q` clearing on `!crc_dir || crc_reset_pulse || crc_rst_inline_w` and latching only on `crc_en_reg && !next_crc_en` cleanly handles back-to-back RX frames and `PLSE_CRC_CTRL[3]` (`crc_xorout_inv`) readback toggling.
 5. **Phase 1B go/no-go:** Approve committing this surgical batch on `s3/uplse-v36`, pushing to trigger `test.yaml` (`cocotb-rtl` + `formal-symbiyosys` + `z3`), and running the single v3.6 `gds.yaml` sign-off build (Floorplan S2-wide, targets: `60 MHz`, slow setup `>= +0.5 ns`, fast hold `>= +0.15 ns`, `Metal3 <= 72%` / `0` ovf, pins `<= 98k`, `0` DRC/LVS/slew/cap/antenna/overlap).
+
+## 8. Addendum — Opus Gate 1 Audit (`2026-12-27`, `HEAD be27795`)
+> **Note:** Sections 1–7 above reflect the pre-`BUG-38` working tree (`HEAD a595388`). The audit below reflects the actual `v3.6-lean` `HEAD` (`be27795`) prior to `BUG-41`.
+
+- **Superseded items since `a595388` (`BUG-38a`–`BUG-40`):**
+  - `BUG-31` STA Fix #2 (`pe_core.sv` tail-gating `!sw_rst_eff`) **reverted** to head-gated `if (!sw_rst_eff && raw_core_clk_en)` (`BUG-38a`).
+  - `BUG-30` Shannon `read_reg_evn`/`read_reg_odd` duplication **removed**; `(* keep *)` on Host SPI 2-FF syncs retained (`BUG-40`).
+  - `BUG-37` external push-pull pad-short detector (`ext_drive_fight_q`/`df_cnt_q`) **removed**; `drive_fight_err` is strictly registered internal dual-core mask-overlap (`int_mask_overlap_q`) only (`BUG-40`). Real external PCB shorts are **not** detected in v3.6-lean.
+  - `BUG-32` dual per-core `crc_residue_q` **consolidated** into one shared 32-bit `plse_crc_residue` register in `pe_host_spi.sv` (`BUG-40`).
+- **Sole P0 found & fixed (`BUG-41`):** `src/pe_plse.sv:869-873` cleared `next_crc_mismatch` ahead of the frame-end `crc_en 1->0` latch, silently dropping bad RX CRC verdicts on same-cycle `SET PLSE, 0b00001` or Host SPI CRC reset. Fixed by evaluating `if (crc_dir && crc_en_reg && !next_crc_en)` first against pre-reset `crc_reg_q`, mirrored in `test/sim_golden.py` and `test/clean_golden.py`, with CAN-15 and ETH-CRC32 pass+corrupt `SET PLSE, 0b00001` tests added in `test/test_v36_silicon_batch.py`.
+- **P1/P2 caveats:** `PHY_ERR_TRAP` is edge-triggered (W1C under persistent overlap re-drives without re-trip); shared `ext_fault_arm` uses `FAULT_CFG` `fault_mode == 2'b00` as per-core opt-out; single shared `plse_crc_residue` precludes concurrent distinct RX residues; `cocotb-rtl` in CI runs `make SIM=verilator` (2-state), **not** 4-state Icarus Verilog.
+- **Verdict:** **FIX-THEN-GO** (`BUG-41`) → **GO** for `gds.yaml` once post-`BUG-41` `test.yaml` is 100% GREEN.

@@ -5,8 +5,9 @@ U-PLSE v3.6 Phase 1A Verification Suite (`test_v36_silicon_batch.py`).
 Tests differentially against `sim_golden.ProtocolEmulatorGolden`:
   1. `test_v36_crc_residue_universal`: Host-aligned 1-32b CRC + `CRC_RESIDUE` (`0x1C`/`0x34` write side)
      + `rd_residue_sel` + TX `crc_xorout_inv` + sticky RX frame-end `crc_mismatch_q` (mid-frame == 0,
-     `SYS_STATUS[15]`) across CAN-15 (0x0), CAN-FD CRC-17/21 (0x0), USB-LS Token CRC-5 (0x6),
-     USB-LS Data CRC-16 (0xB001), HDLC CRC-16 (0xF0B8), and 10BASE-T Ethernet CRC-32 (0xDEBB20E3).
+     `SYS_STATUS[15]`, plus BUG-41 same-cycle `SET PLSE, 0b00001` reset winning-verdict cases) across
+     CAN-15 (0x0), CAN-FD CRC-17/21 (0x0), USB-LS Token CRC-5 (0x6), USB-LS Data CRC-16 (0xB001),
+     HDLC CRC-16 (0xF0B8), and 10BASE-T Ethernet CRC-32 (0xDEBB20E3).
   2. `test_v36_sram_parity_failsafe`: S2 bad-parity word w/ `SIDE 0b111` + `SET PINS`/`SET PINDIRS`
      halts BEFORE side-set and opcode execution, suppresses pin/OE writes, latches `sram_parity_err`,
      asserts `SYS_STATUS[15]` & `STATUS_IRQ`, resists `dbg_step`, and clears cleanly on `sw_rst`.
@@ -74,11 +75,11 @@ async def _step_n(adapter: DutAdapter, golden: ProtocolEmulatorGolden, cyc: int,
     return cyc
 
 
-def _make_rx_stream_prog(n_msg_bits: int, n_fcs_bits: int) -> pasm.AssembledProgram:
+def _make_rx_stream_prog(n_msg_bits: int, n_fcs_bits: int, end_ctrl: str = "0b00000") -> pasm.AssembledProgram:
     lines = [".origin 0", "    WAIT  1 EXT_TRIG", "    SET   PLSE, 0b00011"]
     for _ in range(n_msg_bits + n_fcs_bits):
         lines.append("    IN    PINS, 1")
-    lines.extend(["    SET   PLSE, 0b00000", "done:", "    JMP   done"])
+    lines.extend([f"    SET   PLSE, {end_ctrl}", "done:", "    JMP   done"])
     return pasm.assemble("\n".join(lines))
 
 
@@ -95,6 +96,7 @@ async def _run_rx_crc_frame(
     residue: int,
     msg: bytes,
     corrupt_bit: bool = False,
+    end_ctrl: str = "0b00000",
 ) -> tuple[int, int, int]:
     """Stream msg+FCS into Core 0 RX CRC engine; return (end_dbg0, end_sys_st, cyc)."""
     if reflect:
@@ -110,7 +112,7 @@ async def _run_rx_crc_frame(
         msg_bits[0] ^= 1
 
     poly_a, init_a, res_a = host_align_crc(poly, init, width, reflect=reflect, residue=residue)
-    prog = _make_rx_stream_prog(len(msg_bits), len(fcs_bits))
+    prog = _make_rx_stream_prog(len(msg_bits), len(fcs_bits), end_ctrl=end_ctrl)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.SYS_CTRL, 0x04, 1, cyc)
     cyc = await _spi_load_program(adapter, golden, prog.to_contiguous_words(), 0, 0, cyc)
     cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_DIV_INT, 4, 2, cyc)
@@ -252,6 +254,30 @@ async def run_test_v36_crc_residue_universal(adapter: DutAdapter) -> None:
             )
             dbg_clr, cyc = await _spi_read_reg(adapter, golden, RegAddr.C0_DBG_STATUS, 2, cyc)
             assert ((dbg_clr >> 15) & 1) == 0, f"{name} CRC reset failed to clear sticky crc_mismatch"
+
+    # 3. BUG-41: Same-cycle crc_en 1->0 + inline CRC reset (`SET PLSE, 0b00001`) preserves RX verdict
+    for name, w, poly, init, refl, xout, res, msg in protocols:
+        if name not in ("CAN-15", "ETH-CRC32"):
+            continue
+        dbg_ok, sys_ok, cyc = await _run_rx_crc_frame(
+            adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue=res,
+            msg=msg, corrupt_bit=False, end_ctrl="0b00001",
+        )
+        assert ((dbg_ok >> 15) & 1) == 0 and ((sys_ok >> 15) & 1) == 0, (
+            f"{name} BUG-41 pass+reset RX frame false-tripped CRC_RESIDUE: dbg=0x{dbg_ok:04X} sys=0x{sys_ok:04X}"
+        )
+        dbg_bad, sys_bad, cyc = await _run_rx_crc_frame(
+            adapter, golden, cyc, width=w, poly=poly, init=init, reflect=refl, xor_out=xout, residue=res,
+            msg=msg, corrupt_bit=True, end_ctrl="0b00001",
+        )
+        assert ((dbg_bad >> 15) & 1) == 1 and ((sys_bad >> 15) & 1) == 1, (
+            f"{name} BUG-41 corrupt+reset RX frame dropped crc_mismatch/SYS_STATUS[15]: dbg=0x{dbg_bad:04X} sys=0x{sys_bad:04X}"
+        )
+        cyc = await _spi_write_reg(
+            adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=refl, reset=True, direction=1), 1, cyc
+        )
+        dbg_clr, cyc = await _spi_read_reg(adapter, golden, RegAddr.C0_DBG_STATUS, 2, cyc)
+        assert ((dbg_clr >> 15) & 1) == 0, f"{name} BUG-41 CRC reset failed to clear sticky crc_mismatch"
 
 
 async def run_test_v36_sram_parity_failsafe(adapter: DutAdapter) -> None:

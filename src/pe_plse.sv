@@ -863,13 +863,13 @@ module pe_plse (
         end
 
         // S1: Sticky RX frame-end CRC verdict (latch ONLY on crc_en 1->0 in RX mode).
-        // BUG-38b / BUG-40: Compare pure FFs crc_reg_q vs shared cfg_crc_residue; when crc_dir
-        // && !crc_reset_pulse && !crc_rst_inline_w && crc_en_reg && !next_crc_en, next_crc_val === crc_reg_q
-        // identically, keeping the 32-bit comparator off the core -> plse critical path.
-        if (!crc_dir || crc_reset_pulse || crc_rst_inline_w) begin
-            next_crc_mismatch = 1'b0;
-        end else if (crc_en_reg && !next_crc_en) begin
+        // BUG-38b / BUG-40 / BUG-41: Compare pure FFs crc_reg_q (pre-reset final value) vs shared
+        // cfg_crc_residue; frame-end verdict wins over same-cycle CRC reset (SET PLSE[0],
+        // PLSE_CRC_CTRL[6], or PLSE_CRC_INIT write), and clear applies on non-frame-end cycles.
+        if (crc_dir && crc_en_reg && !next_crc_en) begin
             next_crc_mismatch = (crc_reg_q != cfg_crc_residue) ? 1'b1 : crc_mismatch_q;
+        end else if (!crc_dir || crc_reset_pulse || crc_rst_inline_w) begin
+            next_crc_mismatch = 1'b0;
         end
     end
 
