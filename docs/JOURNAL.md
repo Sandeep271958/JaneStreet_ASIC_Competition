@@ -815,3 +815,14 @@
 - **Fix Applied (`BUG-47`, 1-file P&R SDC calibration; zero RTL / `constraint.sdc` / `config.json` / floorplan / PDN / SRAM edits):**
   - Updated `src/constraint_pnr.sdc` from `11.0 ns` (`2.20 ns` max I/O delay) to **`13.2 ns` (`75.8 MHz`, `2.64 ns` max I/O delay — still `+3.467 ns` / `+26%` above `60.0 MHz` sign-off)**. Because `PL_TIMING_DRIVEN = false`, GPL remains deterministic at `95,936` pins / `1,454,901 µm` HPWL while cutting `~180–220` unnecessary setup buffers prior to GRT.
 - **Next Gate:** Push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` stay green, then launch **GDS Attempt #10**.
+
+## 2026-12-29 — Phase 1B Attempt #10 Forensics (`52372835790`) & OpenROAD `rebuffer` Fix (`BUG-48`)
+
+- **Attempt #10 Result (`a361503`, `12m02s`, simulated):** Fast-failed at `41-openroad-globalrouting` (`GRT-0116`, **`1/0/4` `Metal3` overflow**, `71.13%`, `Metal2 = 0`, `Metal4 = 0`, `3,051,511 µm` WL, `265,254` vias).
+- **DEF + Log X-Ray vs Passing Attempt #8 (`52159573701`, `0/0/0` GRT):**
+  - Attempt #10's GPL placement (`25,896` Yosys cells, `95,936` pins, `1,454,901 µm` HPWL, `1,262.6k µm` H-WL, peak 50×50 µm H-cut `117.8`) is **globally cleaner and less horizontally congested** than passing Attempt #8 (`26,118` cells, `96,726` pins, `1,464,533 µm` HPWL, `1,273.1k µm` H-WL, peak H-cut `139.5`).
+  - **Exact Root Cause:** Against the `12.98 ns` slow target (`13.2 - 0.22 ns`), `OpenROAD.ResizerTimingPostCTS` (`Step 38`) `BufferMove` entered a pathological daisy-chain loop (`iter 260..1532`), inserting **`325` `rebuffer` setup buffers** incl. **`120` in serial `sg13cmos5l_buf_1` chains** (`44`-deep on `_05216_`, `26`-deep on `_21711_`, `20`-deep on `_16576_`, `11`-deep on `_05392_`, `11`-deep on `_16580_`). Packing `15–21` `rebuffer` cells into `15×15 µm` boxes (`70`/`67`/`56`/`51`-pin spikes vs `56` max in Att #8) inflated `GRT-0197` pin-node vias **`+4,188`** (`198,165 -> 202,353`) and tripped `GRT-0116` by `4` single `Metal3` edges while adding fake delay onto Path #1 (`_45629_/D`).
+- **Fix Applied (`BUG-48`, zero RTL / `src/constraint.sdc` / floorplan / PDN / SRAM changes):**
+  1. `src/config.json`: Added native LibreLane 3.1 keys **`"PL_RESIZER_SETUP_BUFFERING": false`** and **`"GRT_RESIZER_SETUP_BUFFERING": false`** (keeps `RepairDesignPostGPL`/`RepairDesignPostGRT` buffers and `SizeUpMove`/`SwapPinsMove`/`UnbufferMove`/`CloneMove` active; eliminates all `325` `rebuffer` daisy-chain buffers).
+  2. `src/constraint_pnr.sdc`: Tightened **`13.2 -> 12.5 ns`** (`80.0 MHz`, `2.50 ns` max I/O delay, `+4.167 ns` above `60.0 MHz` sign-off) so in-place sizing closes post-RCX `nom_slow` cleanly.
+- **Next Gate:** Validate JSON/diff, commit and push `s3/uplse-v36`, trigger **GDS Attempt #11**, verify `docs.yaml`/`test.yaml` green and `38-ResizerTimingPostCTS` (`0` setup buffers) + `41-GlobalRouting` (`0/0/0` ovf) at `t = 20m`.
