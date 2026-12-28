@@ -805,3 +805,13 @@
   2. `src/config.json`: Raised only `GRT_RESIZER_HOLD_SLACK_MARGIN` `0.17 -> 0.22` (post-GRT only; Floorplan S2-wide, PDN, SRAM ties, SDC, `pe_fetch.sv`, `pe_assert.sv` untouched).
 - **Local Verification (Simulated):** `14/14` Verilator `-Wall`/`-DFORMAL` (`0` warnings), `13/13` golden, `linecode_verify.py --check-all`, `12/12` `.pasm` `0` bubbles @ `DIV_INT=3`, `4/4` `T2.2b`, `8/8` `T2.3`, **`49/49` native Verilator diff (`225,042` random cycles, `0` mismatches)**, **`6/6` isolated clean-room (`106,100` active cycles / `1,132,180` edges, `0` mismatches)**.
 - **Next Gate:** Push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` (`golden-and-verilator`, `formal-symbiyosys` `17/17`, `cocotb-rtl`) 100% GREEN, then launch **GDS Attempt #9**.
+
+## 2026-12-28 — Phase 1B Attempt #9 `ena` Timing Closure (`52203403242`) & P&R SDC Calibration (`BUG-47`)
+
+- **Attempt #9 Result (`5056e73`, `13m56s`, simulated):**
+  - **`BUG-46` completely closed timing:** **Zero `ena` paths in Top-25 of `40-openroad-stamidpnr-2/max.rpt`!** Worst `nom_typ` slack @ `11.0 ns` was **`+2.084 ns` (`112.2 MHz`, `pure_typ = 8.518 ns`)**, projecting **`~+2.0–2.5 ns` `nom_slow` @ `60 MHz`** (calibrated via Attempt #8's `1.614×` slow/typ ratio).
+  - **Smallest, shortest placement ever:** `25,896` Yosys cells (`364,741 µm²`), `95,936` GPL pins (`<= 98k`), `1,454,901 µm` Final HPWL (`-9.6k µm` vs Att #8), `4,976` RepairGPL buffers, `34,548` pre-GRT instances.
+  - **Sole Failure:** `GRT-0116` by **`4` single `Metal3` gcell edges** (`Max H = 1`, `Metal3 = 71.04%`, `Metal2 = 0`, `Metal4 = 0`) because `src/constraint_pnr.sdc` stayed at `v3.5`'s `11.0 ns` (`90.9 MHz`), forcing `ResizerTimingPostCTS` to flag `964` endpoints and insert `328` setup buffers (`+77` vs Att #8) and `+5,643` extra vias (`264,889` vs `259,246`).
+- **Fix Applied (`BUG-47`, 1-file P&R SDC calibration; zero RTL / `constraint.sdc` / `config.json` / floorplan / PDN / SRAM edits):**
+  - Updated `src/constraint_pnr.sdc` from `11.0 ns` (`2.20 ns` max I/O delay) to **`13.2 ns` (`75.8 MHz`, `2.64 ns` max I/O delay — still `+3.467 ns` / `+26%` above `60.0 MHz` sign-off)**. Because `PL_TIMING_DRIVEN = false`, GPL remains deterministic at `95,936` pins / `1,454,901 µm` HPWL while cutting `~180–220` unnecessary setup buffers prior to GRT.
+- **Next Gate:** Push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` stay green, then launch **GDS Attempt #10**.
