@@ -59,6 +59,7 @@
   ],
 
   "SYNTH_STRATEGY": "AREA 2",
+  "SYNTH_KEEP_HIERARCHY_MODULES": ["pe_core_exec"],
   "SYNTH_ABC_BUFFERING": false,
   "SYNTH_SIZING": false,
   "MAX_FANOUT_CONSTRAINT": 8,
