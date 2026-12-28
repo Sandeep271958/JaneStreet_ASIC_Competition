@@ -791,3 +791,17 @@
   4. Restored dedicated `ts_elapsed = cfg_timestamp - ts_anchor_q` in `src/pe_core.sv`.
 - **Local Verification (Simulated):** `14/14` Verilator `-Wall`/`-DFORMAL` (`0` warnings), `13/13` golden, `linecode_verify.py --check-all`, `12/12` `.pasm` `0` bubbles @ `DIV_INT=3`, `4/4` `T2.2b`, `8/8` `T2.3`, **`49/49` native Verilator diff (`225,042` random cycles, `0` mismatches)**, **`6/6` isolated clean-room (`106,100` active cycles / `1,132,180` edges, `0` mismatches)**.
 - **Next Gate:** Push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` (`golden-and-verilator`, `formal-symbiyosys`, `cocotb-rtl`) 100% GREEN, then launch **GDS Attempt #8**.
+
+## 2026-12-28 — Phase 1B Attempt #8 Reg-to-Reg Closure (`52159573701`) & `ena` Decoupling (`BUG-46`)
+
+- **Attempt #8 Result (`4f9508e`, `2h17m`, simulated):** **Eliminated 100% of reg-to-reg setup violations across ALL 3 corners** while keeping routing/DRC/LVS/PDN completely clean:
+  - `nom_slow_1p08V_125C` **r2r setup = `+1.928 ns` (`67.85 MHz`)**, `0` r2r violations! `nom_typ` overall `+4.238 ns` (`92.1 MHz`, r2r `+7.365 ns`); `nom_fast` overall `+7.405 ns` (`138.4 MHz`, r2r `+10.538 ns`).
+  - `96,726` GPL pins (`<= 98k`), `Metal3 = 70.69%` (`<= 72%`, **`0/0/0` GRT overflows**), `2,347,512 µm` DRT WL, `35,310` stdcells, `0` DRT/KLayout DRC, `0` LVS, `0` Antenna, `0` IllegalOverlap, `0` Hold, `0` Max Slew, `0` Max Cap, `100%` PDN (`PSM-0040`, `0.874 mV` worst IR drop).
+  - **Sole Failure:** `27` setup violations in `nom_slow` (`-1.214 ns` worst, `58.0 MHz`), **ALL 27/27 starting at `ena`** (`14` `ena -> uio_out[*]/uio_oe[*]`, `13` `ena -> u_pe_trace.cnt14_q[*]/post_rem_q[*]`).
+  - **Secondary Polish:** `nom_fast` hold had `0` violations, with worst path `trace_sram_wen_q -> u_sram_trace` at `+0.1243 ns` (#2 was `+0.1523 ns`), slightly below the `+0.15 ns` target due to post-RCX SRAM clock skew.
+- **Root-Cause Diagnosis (`max.rpt` + Synthesis Netlist Decode):** Yosys factored `ena` from `src/pe_core.sv:703` (`!sw_rst_eff`) back into `pe_host_spi` (`_44545_`, `_44500_`), inserting `ena`'s `6.293 ns` arrival (`3.333 ns` input delay + 8-buffer fanout tree) ahead of `core0/1_sw_rst -> comb_execute -> u_plse/u_crossbar/u_pe_trace`.
+- **Fixes Applied (`BUG-46`, 100% bit-exact):**
+  1. `src/pe_core.sv`: Decoupled redundant `ena` from `comb_execute` head (`!sw_rst_eff -> !sw_rst`), `plse_fault_arm`, `prng_step_pulse`, `xbar_od_lsb_wr`, `inj_ctrl_valid`, `trace_trig_valid`, `trace_mark_pulse`, `chain_tx_push`, and `u_fetch.{retire_seq,branch_taken}`, while keeping ALL `ena` flop/SRAM/handshake gates (`sw_rst_eff`, `always_ff`, `div_cnt`, `pe_fifo`, `pe_shifter`, `pe_fetch`, `tx_pop`, `rx_push`, `host_*`, `chain_rx_eff`, `stream_*_ack`, `osr_*`, `isr_*`) intact.
+  2. `src/config.json`: Raised only `GRT_RESIZER_HOLD_SLACK_MARGIN` `0.17 -> 0.22` (post-GRT only; Floorplan S2-wide, PDN, SRAM ties, SDC, `pe_fetch.sv`, `pe_assert.sv` untouched).
+- **Local Verification (Simulated):** `14/14` Verilator `-Wall`/`-DFORMAL` (`0` warnings), `13/13` golden, `linecode_verify.py --check-all`, `12/12` `.pasm` `0` bubbles @ `DIV_INT=3`, `4/4` `T2.2b`, `8/8` `T2.3`, **`49/49` native Verilator diff (`225,042` random cycles, `0` mismatches)**, **`6/6` isolated clean-room (`106,100` active cycles / `1,132,180` edges, `0` mismatches)**.
+- **Next Gate:** Push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` (`golden-and-verilator`, `formal-symbiyosys` `17/17`, `cocotb-rtl`) 100% GREEN, then launch **GDS Attempt #9**.

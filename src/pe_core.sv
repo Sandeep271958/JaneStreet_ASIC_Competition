@@ -217,8 +217,8 @@ module pe_core #(
         .imem_wr_en      (imem_wr_en_eff),
         .imem_wr_addr    (imem_wr_addr),
         .imem_wr_data    (imem_wr_data),
-        .retire_seq      (ena ? retire_seq : 1'b0),
-        .branch_taken    (ena ? branch_taken : 1'b0),
+        .retire_seq      (retire_seq),
+        .branch_taken    (branch_taken),
         .branch_target   (branch_target),
         .ir_valid        (ir_valid),
         .ir_word         (ir_word),
@@ -700,7 +700,8 @@ module pe_core #(
         pin_wr_val_24     = 24'd0;
         alu_res           = 16'd0;
 
-        if (!sw_rst_eff && raw_core_clk_en) begin
+        // All synchronous consumers (pe_core, pe_plse, pe_crossbar, pe_trace, pe_prng, pe_host_spi, pe_fetch) gate on ena; keep ena off comb_execute critical path.
+        if (!sw_rst && raw_core_clk_en) begin
             if (plse_hold) begin
                 next_stalled = 1'b1;
             end else if (delay_cnt != 5'd0) begin
@@ -717,7 +718,7 @@ module pe_core #(
             end else begin
                 // Execute phase (retires `exec_instr` or `ir_word`)
                 next_stalled = 1'b0;
-                plse_fault_arm = ena && act_fault;
+                plse_fault_arm = act_fault;
 
                 // 1. Concurrent 3-bit Dynamic OE Side-Set [23:21]
                 if (sideset_en) begin
@@ -910,7 +911,7 @@ module pe_core #(
                     4'b0101: begin : op_mov
                         mov_val = rf_src_val;
                         if (inst_opnd[3:0] == 4'd10) begin
-                            prng_step_pulse = ena;
+                            prng_step_pulse = 1'b1;
                         end
                         case (inst_opnd[8:7])
                             2'b01:   mov_val = ~mov_val;
@@ -969,7 +970,7 @@ module pe_core #(
                                 pin_wr_raw15   = {10'd0, inst_opnd[4:0]};
                             end
                             3'b110: begin // XBAR_OD_LSB
-                                xbar_od_lsb_wr  = ena;
+                                xbar_od_lsb_wr  = 1'b1;
                                 xbar_od_lsb_val = inst_opnd[4:0];
                             end
                             3'b111: begin // PLSE inline control
@@ -1061,13 +1062,13 @@ module pe_core #(
                     end
 
                     4'b1011: begin : op_inj_ctrl
-                        inj_ctrl_valid = ena;
+                        inj_ctrl_valid = 1'b1;
                         inj_ctrl_cmd   = inst_opnd[11:9];
                         inj_ctrl_arg   = inst_opnd[8:0];
                     end
 
                     4'b1100: begin : op_trace_trig
-                        trace_trig_valid = ena;
+                        trace_trig_valid = 1'b1;
                         trace_trig_cmd   = inst_opnd[11:10];
                     end
 
@@ -1104,7 +1105,7 @@ module pe_core #(
                         next_brkpt_step_armed = 1'b0;
                     end
                     if (act_tmark) begin
-                        trace_mark_pulse = ena;
+                        trace_mark_pulse = 1'b1;
                     end
                     if (!branch_taken && !exec_pending) begin
                         retire_seq = 1'b1;
@@ -1114,7 +1115,7 @@ module pe_core #(
         end
     end
 
-    assign chain_tx_push = ena && raw_chain_tx_push;
+    assign chain_tx_push = raw_chain_tx_push;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
