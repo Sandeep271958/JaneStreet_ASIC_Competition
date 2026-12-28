@@ -273,13 +273,9 @@ module pe_trace (
                                    (((prng_val[11:9] == 3'b100) && (rpl_raw_delta != 14'd0)) ||
                                     ((prng_val[11:9] == 3'b101) && (rpl_raw_delta != 14'h3FFF)));
 
-    // Single shared 14-bit add/sub unit for REPLAY fuzz delta, CAPTURE post_rem-1, and cnt14 (+1/-1)
-    wire [13:0] add14_a        = rpl_do_consume ? rpl_raw_delta :
-                                 cap_do_write   ? {6'd0, post_rem_q} :
-                                                  cnt14_q;
-    wire        add14_inc      = rpl_do_consume ? prng_val[9] :
-                                 cap_do_write   ? 1'b0 :
-                                                  cap_active;
+    // Shared 14-bit add/sub unit for REPLAY fuzz delta and cnt14 (+1/-1) (kept off late cap_do_write cone)
+    wire [13:0] add14_a        = rpl_do_consume ? rpl_raw_delta : cnt14_q;
+    wire        add14_inc      = rpl_do_consume ? prng_val[9]   : cap_active;
     wire [13:0] add14_res      = add14_a + (add14_inc ? 14'd1 : 14'h3FFF);
     wire [13:0] rpl_fuzz_delta = rpl_fuzz_do_step ? add14_res : rpl_raw_delta;
 
@@ -496,7 +492,7 @@ module pe_trace (
                                         la_full_q <= 1'b1;
                                     end
                                 end else if (la_wrap_en && la_triggered_q) begin
-                                    post_rem_q <= add14_res[7:0];
+                                    post_rem_q <= post_rem_q - 8'd1;
                                     if (post_rem_q == 8'd1) begin
                                         la_full_q <= 1'b1;
                                     end

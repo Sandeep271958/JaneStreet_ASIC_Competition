@@ -136,9 +136,6 @@ module pe_core #(
 
     wire sw_rst_eff       = ena && sw_rst;
     wire imem_wr_en_eff   = ena && imem_wr_en;
-    wire host_tx_push_eff = ena && host_tx_push;
-    wire chain_rx_eff     = ena && chain_rx_push;
-    wire host_rx_pop_eff  = ena && host_rx_pop;
 
     // -----------------------------------------------------------------------
     // 1. Decode Configuration Registers
@@ -317,15 +314,16 @@ module pe_core #(
     wire         rx_almost_full_unused;
     wire  [2:0]  rx_count_unused;
 
-    wire tx_wr_en        = host_tx_push_eff || chain_rx_eff || stream_tx_ack;
-    wire [15:0] tx_wr_data = chain_rx_eff ? chain_rx_data :
-                             (host_tx_push_eff ? host_tx_data : stream_tx_data);
-    wire tx_pop          = ena && raw_tx_pop;
-    wire rx_push         = ena && raw_rx_push;
+    wire [15:0] tx_wr_data = chain_rx_push ? chain_rx_data :
+                             (host_tx_push ? host_tx_data : stream_tx_data);
+    wire tx_pop            = ena && raw_tx_pop;
+    wire rx_push           = ena && raw_rx_push;
 
-    assign stream_tx_ack = ena && stream_tx_push && !tx_fifo_full && !host_tx_push_eff && !chain_rx_eff;
-    assign stream_rx_ack = ena && stream_rx_pop && !rx_fifo_empty && !host_rx_pop_eff;
-    wire rx_rd_en        = host_rx_pop_eff || stream_rx_ack;
+    // pe_trace gates its entire always_ff on ena; keep ena off stream_*_ack -> wr_ptr_p1 path.
+    assign stream_tx_ack   = stream_tx_push && !tx_fifo_full && !host_tx_push && !chain_rx_push;
+    assign stream_rx_ack   = stream_rx_pop  && !rx_fifo_empty && !host_rx_pop;
+    wire tx_wr_en          = ena && (host_tx_push || chain_rx_push || stream_tx_ack);
+    wire rx_rd_en          = ena && (host_rx_pop  || stream_rx_ack);
 
     pe_fifo #(.WIDTH(16), .DEPTH(4)) u_tx_fifo (
         .clk         (clk),

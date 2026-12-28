@@ -826,3 +826,16 @@
   1. `src/config.json`: Added native LibreLane 3.1 keys **`"PL_RESIZER_SETUP_BUFFERING": false`** and **`"GRT_RESIZER_SETUP_BUFFERING": false`** (keeps `RepairDesignPostGPL`/`RepairDesignPostGRT` buffers and `SizeUpMove`/`SwapPinsMove`/`UnbufferMove`/`CloneMove` active; eliminates all `325` `rebuffer` daisy-chain buffers).
   2. `src/constraint_pnr.sdc`: Tightened **`13.2 -> 12.5 ns`** (`80.0 MHz`, `2.50 ns` max I/O delay, `+4.167 ns` above `60.0 MHz` sign-off) so in-place sizing closes post-RCX `nom_slow` cleanly.
 - **Next Gate:** Validate JSON/diff, commit and push `s3/uplse-v36`, trigger **GDS Attempt #11**, verify `docs.yaml`/`test.yaml` green and `38-ResizerTimingPostCTS` (`0` setup buffers) + `41-GlobalRouting` (`0/0/0` ovf) at `t = 20m`.
+
+## 2026-12-29 — Phase 1B Attempt #11 Forensics (`52378190706`) & 3 Bit-Exact Timing-Wall Fixes (`BUG-49`)
+
+- **Attempt #11 Result (`f32265f`, `11m12s`, simulated):** `docs` (`52378188695`) and `test` (`52378188565`) **PASS**. `PL_RESIZER_SETUP_BUFFERING: false` eliminated all `325` `rebuffer` daisy-chain buffers (`0` inserted, `34,272` pre-GRT insts, `Metal3 70.99%`, `3,038,788 µm` WL), yet `41-openroad-globalrouting` hit the **identical `1/0/4` `GRT-0116` overflow** locked into `5056e73`'s identical `29-openroad-globalplacement` basin (`x=700..800, y=[325..350]`, `h=70.1` vs `47.7` in Att #8).
+- **Exact Root Cause (`40-openroad-stamidpnr-2/max.rpt`, `nom_typ @ 12.5 ns`, `0` sbuf & `38-ResizerTimingPostCTS` `-2.325 ns` @ `12.5 ns`):** Three exact combinational walls covered 100% of Top-24 paths:
+  1. **`src/pe_shifter.sv` (67 stages, `9.679 ns` `nom_typ`):** Shared `comp_shr` structurally glued the full RX path onto the TX path (`c0/1_plse_cfg[5] -> u_plse -> crossbar -> peer deglitch/RX FSM/destuffer -> isr_in_data -> osr_shifted_val -> uio_out[6]/uio_oe/uo_out`).
+  2. **`src/pe_trace.sv` (68 stages, `9.585 ns` `nom_typ`):** `cap_do_write` (late `c0/c1_trace_mark_pulse`) sat ahead of 14-bit `add14_res` solely to share `post_rem_q - 8'd1`.
+  3. **`src/pe_core.sv` (`8.514 ns` `nom_typ`):** Redundant `ena &&` on `stream_tx_ack`/`stream_rx_ack` routed `ena`'s 10-buffer tree ahead of `pe_trace.wr_ptr_p1`.
+- **Fixes Applied (`BUG-49`, 100% bit-exact, zero `src/config.json` / SDC / PDN / floorplan / SRAM edits):**
+  1. `src/pe_shifter.sv`: Split `osr_comp_shr = active_osr >> comp_c` from `isr_comp_shl = isr_in_data << comp_c` (exhaustively proved across `1,048,576/1,048,576` inputs).
+  2. `src/pe_trace.sv`: Removed `cap_do_write` from `add14_a`/`add14_inc` and restored `post_rem_q <= post_rem_q - 8'd1;`.
+  3. `src/pe_core.sv`: Decoupled `stream_tx_ack`/`stream_rx_ack`/`tx_wr_data` from `ena` (keeping `tx_wr_en`/`rx_rd_en`/`tx_pop`/`rx_push` gated on `ena`; `pe_trace` gates its entire `always_ff` on `ena`).
+- **Next Gate:** Run full local lint + Verilator diff (`49/49`) + clean-room (`6/6`), push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` green, then launch **GDS Attempt #12**.
