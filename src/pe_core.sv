@@ -2,45 +2,33 @@
 
 /* verilator lint_off DECLFILENAME */
 /**
- * Pure-combinational, ena-free execute engine extracted from pe_core (BUG-50).
+ * Lean pure-combinational, ena-free execute engine extracted from pe_core (BUG-50/BUG-51).
  *
  * Kept unparameterized so LibreLane SYNTH_KEEP_HIERARCHY_MODULES=["pe_core_exec"]
  * blocks Yosys/ABC from folding chip-enable (ena) into comb_execute or sharing
- * cross-die gates between Core 0 and Core 1.
+ * cross-die gates between Core 0 and Core 1, while emitting only write-enables
+ * and a shared 16-bit wb_data bus (eliminating double hold-muxes and insbuf bloat).
  */
 module pe_core_exec (
     input  wire        sw_rst,
     input  wire        raw_core_clk_en,
     input  wire        plse_hold,
+    input  wire        delay_nz,
 
     input  wire        act_parity,
     input  wire        act_brkpt,
     input  wire        act_fault,
     input  wire        act_tmark,
 
-    input  wire [2:0]  inst_side,
-    input  wire [4:0]  inst_delay,
     input  wire [3:0]  inst_op,
     input  wire [11:0] inst_opnd,
     input  wire [4:0]  eff_in_c,
-
-    input  wire        sideset_en,
-    input  wire        sideset_oe_en,
-    input  wire [23:0] ss_mask_a_24,
-    input  wire [23:0] ss_mask_b_24,
-    input  wire [7:0]  ss_mask_oe_8,
-
-    input  wire [4:0]  out_base,
-    input  wire [4:0]  set_base,
-    input  wire [3:0]  out_count,
-    input  wire [3:0]  set_count,
 
     input  wire        autopull,
     input  wire        autopush,
     input  wire [4:0]  push_thresh,
     input  wire        cfg_chain_out_en,
 
-    input  wire [4:0]  delay_cnt,
     input  wire [15:0] reg_x,
     input  wire [15:0] reg_y,
     input  wire [15:0] ts_anchor_q,
@@ -48,7 +36,6 @@ module pe_core_exec (
 
     input  wire        stalled_out,
     input  wire        exec_pending,
-    input  wire [15:0] exec_instr,
 
     input  wire        irq_wait_armed,
     input  wire        wait_edge_armed_q,
@@ -59,11 +46,6 @@ module pe_core_exec (
     input  wire        sram_parity_err_out,
     input  wire        rx_ovf_out,
 
-    input  wire [23:0] pin_out_mask,
-    input  wire [23:0] pin_out_val,
-    input  wire [7:0]  pin_oe_mask_8,
-    input  wire [7:0]  pin_oe_val_8,
-
     input  wire        pin_bit_sel,
     input  wire [15:0] rf_src_val,
     input  wire [7:0]  irq_flags_in,
@@ -73,7 +55,6 @@ module pe_core_exec (
     input  wire        plse_rx_en,
     input  wire        plse_rx_valid,
 
-    input  wire [15:0] tx_rdata,
     input  wire        tx_fifo_empty,
     input  wire        rx_fifo_full,
     input  wire        peer_tx_fifo_full,
@@ -86,16 +67,22 @@ module pe_core_exec (
 
     input  wire [15:0] isr,
     input  wire [4:0]  isr_count,
-    input  wire [15:0] isr_next_val,
     input  wire        isr_full_thresh,
 
-    output logic [4:0]  next_delay,
-    output logic [15:0] next_x,
-    output logic [15:0] next_y,
-    output logic [15:0] next_ts_anchor,
+    output logic [15:0] wb_data,
+    output logic        we_x,
+    output logic        we_y,
+    output logic        we_ts_anchor,
+    output logic        we_exec_instr,
+    output logic        delay_dec_en,
+    output logic        exec_apply_ss,
+
+    output logic        pin_wr_to_out,
+    output logic        pin_wr_to_oe,
+    output logic        pin_wr_use_set,
+
     output logic        next_stalled,
     output logic        next_exec_pending,
-    output logic [15:0] next_exec_instr,
     output logic        next_irq_wait_armed,
     output logic        next_wait_edge_armed,
     output logic        next_prev_wait_val,
@@ -104,51 +91,35 @@ module pe_core_exec (
     output logic        next_parity_err,
     output logic        next_rx_ovf,
 
-    output logic [23:0] next_pin_out_mask,
-    output logic [23:0] next_pin_out_val,
-    output logic [7:0]  next_pin_oe_mask_8,
-    output logic [7:0]  next_pin_oe_val_8,
-
     output logic        retire_seq,
     output logic        branch_taken,
-    output logic [8:0]  branch_target,
+    output logic        branch_from_wb,
 
     output logic        raw_tx_pop,
     output logic        raw_rx_push,
-    output logic [15:0] rx_wdata,
+    output logic        rx_wdata_use_next,
     output logic        raw_chain_tx_push,
-    output logic [15:0] chain_tx_wdata,
 
     output logic        raw_osr_commit_shift,
     output logic        raw_osr_load_en,
-    output logic [15:0] osr_load_data,
+    output logic        osr_load_from_tx,
 
     output logic        raw_isr_commit_shift,
     output logic        raw_isr_clear_en,
     output logic        raw_isr_load_en,
-    output logic [15:0] isr_load_data,
-    output logic [4:0]  isr_load_cnt,
+    output logic        isr_load_use_eff_c,
 
-    output logic [7:0]  irq_set_mask,
-    output logic [7:0]  irq_clr_mask,
+    output logic        irq_do_set,
+    output logic        irq_do_clr,
 
     output logic        plse_tx_bit_valid,
-    output logic        plse_tx_bit_val,
-    output logic [4:0]  plse_tx_delay,
     output logic        plse_rx_sample_en,
-    output logic        plse_rx_push_blk,
     output logic        plse_fault_arm,
     output logic        plse_set_bypass_valid,
-    output logic [1:0]  plse_set_bypass_val,
     output logic        plse_inline_ctrl_valid,
-    output logic [4:0]  plse_inline_ctrl_val,
     output logic        xbar_od_lsb_wr,
-    output logic [4:0]  xbar_od_lsb_val,
     output logic        inj_ctrl_valid,
-    output logic [2:0]  inj_ctrl_cmd,
-    output logic [8:0]  inj_ctrl_arg,
     output logic        trace_trig_valid,
-    output logic [1:0]  trace_trig_cmd,
     output logic        trace_mark_pulse,
     output logic        cdr_sync_reload_now,
     output logic        prng_step_pulse
@@ -167,14 +138,6 @@ module pe_core_exec (
     logic        cdr_pin_val;
     logic        edge_hit;
     logic        taken;
-    logic [2:0]  fidx;
-    logic        pin_wr_to_out, pin_wr_to_oe, pin_wr_use_set;
-    logic [3:0]  pin_wr_cnt;
-    logic [14:0] pin_wr_raw15;
-    logic [23:0] pin_wr_mask_24, pin_wr_val_24;
-    logic [4:0]  pin_wr_base;
-    logic [5:0]  pin_wr_end;
-    integer      pb;
 
     // Dedicated 16-bit timestamp elapsed subtractor for TIME WAIT (off comb_shared_addsub critical path)
     wire [15:0] ts_elapsed = cfg_timestamp - ts_anchor_q;
@@ -219,93 +182,75 @@ module pe_core_exec (
     logic [15:0] alu_res;
 
     always_comb begin : comb_execute
-        next_delay            = delay_cnt;
-        next_x                = reg_x;
-        next_y                = reg_y;
-        next_ts_anchor        = ts_anchor_q;
-        next_stalled          = stalled_out;
-        next_exec_pending     = exec_pending;
-        next_exec_instr       = exec_instr;
-        next_irq_wait_armed   = irq_wait_armed;
-        next_wait_edge_armed  = wait_edge_armed_q;
-        next_prev_wait_val    = prev_wait_val_q;
-        next_brkpt_hit        = brkpt_hit_out;
-        next_brkpt_step_armed = brkpt_step_armed_q;
-        next_parity_err       = sram_parity_err_out;
-        next_rx_ovf           = rx_ovf_out;
+        wb_data                = 16'd0;
+        we_x                   = 1'b0;
+        we_y                   = 1'b0;
+        we_ts_anchor           = 1'b0;
+        we_exec_instr          = 1'b0;
+        delay_dec_en           = 1'b0;
+        exec_apply_ss          = 1'b0;
 
-        next_pin_out_mask  = pin_out_mask;
-        next_pin_out_val   = pin_out_val;
-        next_pin_oe_mask_8 = pin_oe_mask_8;
-        next_pin_oe_val_8  = pin_oe_val_8;
+        pin_wr_to_out          = 1'b0;
+        pin_wr_to_oe           = 1'b0;
+        pin_wr_use_set         = 1'b0;
 
-        retire_seq            = 1'b0;
-        branch_taken          = 1'b0;
-        branch_target         = 9'd0;
+        next_stalled           = stalled_out;
+        next_exec_pending      = exec_pending;
+        next_irq_wait_armed    = irq_wait_armed;
+        next_wait_edge_armed   = wait_edge_armed_q;
+        next_prev_wait_val     = prev_wait_val_q;
+        next_brkpt_hit         = brkpt_hit_out;
+        next_brkpt_step_armed  = brkpt_step_armed_q;
+        next_parity_err        = sram_parity_err_out;
+        next_rx_ovf            = rx_ovf_out;
 
-        raw_tx_pop            = 1'b0;
-        raw_rx_push           = 1'b0;
-        rx_wdata              = isr;
-        raw_chain_tx_push     = 1'b0;
-        chain_tx_wdata        = isr;
-        raw_osr_commit_shift  = 1'b0;
-        raw_osr_load_en       = 1'b0;
-        osr_load_data         = 16'd0;
+        retire_seq             = 1'b0;
+        branch_taken           = 1'b0;
+        branch_from_wb         = 1'b0;
 
-        raw_isr_commit_shift  = 1'b0;
-        raw_isr_clear_en      = 1'b0;
-        raw_isr_load_en       = 1'b0;
-        isr_load_data         = 16'd0;
-        isr_load_cnt          = 5'd0;
+        raw_tx_pop             = 1'b0;
+        raw_rx_push            = 1'b0;
+        rx_wdata_use_next      = 1'b0;
+        raw_chain_tx_push      = 1'b0;
 
-        irq_set_mask          = 8'd0;
-        irq_clr_mask          = 8'd0;
+        raw_osr_commit_shift   = 1'b0;
+        raw_osr_load_en        = 1'b0;
+        osr_load_from_tx       = 1'b0;
+
+        raw_isr_commit_shift   = 1'b0;
+        raw_isr_clear_en       = 1'b0;
+        raw_isr_load_en        = 1'b0;
+        isr_load_use_eff_c     = 1'b0;
+
+        irq_do_set             = 1'b0;
+        irq_do_clr             = 1'b0;
 
         plse_tx_bit_valid      = 1'b0;
-        plse_tx_bit_val        = 1'b0;
-        plse_tx_delay          = inst_delay;
         plse_rx_sample_en      = 1'b0;
-        plse_rx_push_blk       = (autopush && isr_full_thresh && rx_fifo_full);
         plse_fault_arm         = 1'b0;
         plse_set_bypass_valid  = 1'b0;
-        plse_set_bypass_val    = 2'b00;
         plse_inline_ctrl_valid = 1'b0;
-        plse_inline_ctrl_val   = 5'd0;
         xbar_od_lsb_wr         = 1'b0;
-        xbar_od_lsb_val        = 5'd0;
         inj_ctrl_valid         = 1'b0;
-        inj_ctrl_cmd           = 3'd0;
-        inj_ctrl_arg           = 9'd0;
         trace_trig_valid       = 1'b0;
-        trace_trig_cmd         = 2'd0;
         trace_mark_pulse       = 1'b0;
         cdr_sync_reload_now    = 1'b0;
         prng_step_pulse        = 1'b0;
 
-        did_pre_pull   = 1'b0;
-        mov_val        = 16'd0;
-        wait_bit_val   = 1'b0;
-        cdr_pin_val    = 1'b0;
-        edge_hit       = 1'b0;
-        taken          = 1'b0;
-        fidx           = 3'd0;
-        pin_wr_to_out     = 1'b0;
-        pin_wr_to_oe      = 1'b0;
-        pin_wr_use_set    = 1'b0;
-        pin_wr_cnt        = 4'd1;
-        pin_wr_raw15      = 15'd0;
-        pin_wr_mask_24    = 24'd0;
-        pin_wr_base       = 5'd0;
-        pin_wr_end        = 6'd0;
-        pin_wr_val_24     = 24'd0;
-        alu_res           = 16'd0;
+        did_pre_pull           = 1'b0;
+        mov_val                = 16'd0;
+        wait_bit_val           = 1'b0;
+        cdr_pin_val            = 1'b0;
+        edge_hit               = 1'b0;
+        taken                  = 1'b0;
+        alu_res                = 16'd0;
 
-        // All synchronous consumers (pe_core, pe_plse, pe_crossbar, pe_trace, pe_prng, pe_host_spi, pe_fetch) gate on ena; keep ena off comb_execute critical path.
+        // All synchronous consumers gate on ena; keep ena completely outside pe_core_exec.
         if (!sw_rst && raw_core_clk_en) begin
             if (plse_hold) begin
                 next_stalled = 1'b1;
-            end else if (delay_cnt != 5'd0) begin
-                next_delay   = delay_cnt - 5'd1;
+            end else if (delay_nz) begin
+                delay_dec_en = 1'b1;
                 next_stalled = 1'b0;
             end else if (act_parity) begin
                 // S2 fail-safe: stall BEFORE side-set and opcode execution on SRAM parity error
@@ -317,30 +262,12 @@ module pe_core_exec (
                 next_stalled   = 1'b1;
             end else begin
                 // Execute phase (retires `exec_instr` or `ir_word`)
-                next_stalled = 1'b0;
-                plse_fault_arm = act_fault;
-
-                // 1. Concurrent 3-bit Dynamic OE Side-Set [23:21]
-                if (sideset_en) begin
-                    next_pin_out_mask  = next_pin_out_mask | ss_mask_a_24;
-                    next_pin_out_val   = (next_pin_out_val & ~ss_mask_a_24) | (inst_side[2] ? ss_mask_a_24 : 24'd0);
-                    next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_a_24[7:0];
-                    next_pin_oe_val_8  = next_pin_oe_val_8  | ss_mask_a_24[7:0];
-
-                    next_pin_out_mask  = next_pin_out_mask | ss_mask_b_24;
-                    next_pin_out_val   = (next_pin_out_val & ~ss_mask_b_24) | (inst_side[1] ? ss_mask_b_24 : 24'd0);
-                    next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_b_24[7:0];
-                    next_pin_oe_val_8  = next_pin_oe_val_8  | ss_mask_b_24[7:0];
-                end
-                if (sideset_oe_en) begin
-                    next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_oe_8;
-                    next_pin_oe_val_8  = (next_pin_oe_val_8 & ~ss_mask_oe_8) | (inst_side[0] ? ss_mask_oe_8 : 8'd0);
-                end
-
-                // Clear pending inline EXEC override by default once executed
+                exec_apply_ss     = 1'b1;
+                next_stalled      = 1'b0;
+                plse_fault_arm    = act_fault;
                 next_exec_pending = 1'b0;
 
-                // 2. ISA v3.1 Opcode Execution
+                // ISA v3.1 Opcode Execution
                 case (inst_op)
                     4'b0000: begin : op_jmp
                         taken = 1'b0;
@@ -348,21 +275,23 @@ module pe_core_exec (
                             3'b000: taken = 1'b1;
                             3'b001: taken = (reg_x == 16'd0);
                             3'b010: begin
-                                taken  = (reg_x != 16'd0);
-                                next_x = core_add_sub;
+                                taken   = (reg_x != 16'd0);
+                                we_x    = 1'b1;
+                                wb_data = core_add_sub;
                             end
                             3'b011: taken = (reg_y == 16'd0);
                             3'b100: begin
-                                taken  = (reg_y != 16'd0);
-                                next_y = core_add_sub;
+                                taken   = (reg_y != 16'd0);
+                                we_y    = 1'b1;
+                                wb_data = core_add_sub;
                             end
                             3'b101: taken = (reg_x != reg_y);
                             3'b110: taken = pin_bit_sel;
                             3'b111: taken = !osr_empty_thresh;
                         endcase
                         if (taken) begin
-                            branch_taken  = 1'b1;
-                            branch_target = inst_opnd[8:0];
+                            branch_taken   = 1'b1;
+                            branch_from_wb = 1'b0;
                         end
                     end
 
@@ -406,9 +335,9 @@ module pe_core_exec (
                             // Advance RX FSM and latch line_err without shifting invalid symbol into ISR
                         end else if (autopush && isr_full_thresh) begin
                             if (!rx_fifo_full) begin
-                                raw_rx_push      = 1'b1;
-                                rx_wdata         = isr_next_val;
-                                raw_isr_clear_en = 1'b1;
+                                raw_rx_push       = 1'b1;
+                                rx_wdata_use_next = 1'b1;
+                                raw_isr_clear_en  = 1'b1;
                             end else begin
                                 next_stalled = 1'b1;
                             end
@@ -431,37 +360,44 @@ module pe_core_exec (
                                 3'b000: begin // PINS
                                     pin_wr_to_out     = 1'b1;
                                     pin_wr_use_set    = 1'b0;
-                                    pin_wr_raw15      = osr_shifted_val[14:0];
+                                    wb_data           = osr_shifted_val;
                                     plse_tx_bit_valid = 1'b1;
-                                    plse_tx_bit_val   = osr_shifted_val[0];
                                 end
-                                3'b001: next_x = osr_shifted_val;
-                                3'b010: next_y = osr_shifted_val;
+                                3'b001: begin
+                                    we_x    = 1'b1;
+                                    wb_data = osr_shifted_val;
+                                end
+                                3'b010: begin
+                                    we_y    = 1'b1;
+                                    wb_data = osr_shifted_val;
+                                end
                                 3'b011: ; // NULL
                                 3'b100: begin // PINDIRS
                                     pin_wr_to_oe   = 1'b1;
                                     pin_wr_use_set = 1'b0;
-                                    pin_wr_raw15   = {7'd0, osr_shifted_val[7:0]};
+                                    wb_data        = {8'd0, osr_shifted_val[7:0]};
                                 end
                                 3'b101: begin // PC
-                                    branch_taken  = 1'b1;
-                                    branch_target = osr_shifted_val[8:0];
+                                    branch_taken   = 1'b1;
+                                    branch_from_wb = 1'b1;
+                                    wb_data        = osr_shifted_val;
                                 end
                                 3'b110: begin // ISR
-                                    raw_isr_load_en = 1'b1;
-                                    isr_load_data   = osr_shifted_val;
-                                    isr_load_cnt    = eff_in_c;
+                                    raw_isr_load_en    = 1'b1;
+                                    isr_load_use_eff_c = 1'b1;
+                                    wb_data            = osr_shifted_val;
                                 end
                                 3'b111: begin // EXEC
                                     next_exec_pending = 1'b1;
-                                    next_exec_instr   = osr_shifted_val;
+                                    we_exec_instr     = 1'b1;
+                                    wb_data           = osr_shifted_val;
                                 end
                             endcase
 
                             if (!did_pre_pull && autopull && osr_post_empty_thresh && !tx_fifo_empty) begin
-                                raw_osr_load_en = 1'b1;
-                                osr_load_data   = tx_rdata;
-                                raw_tx_pop      = 1'b1;
+                                raw_osr_load_en  = 1'b1;
+                                osr_load_from_tx = 1'b1;
+                                raw_tx_pop       = 1'b1;
                             end
                         end
                     end
@@ -474,7 +410,6 @@ module pe_core_exec (
                                 // Zero-host chain_out directly into peer TX_FIFO
                                 if (!peer_tx_fifo_full) begin
                                     raw_chain_tx_push = 1'b1;
-                                    chain_tx_wdata    = isr;
                                     raw_isr_clear_en  = 1'b1;
                                 end else if (!inst_opnd[9]) begin // noblock (blk==0)
                                     raw_isr_clear_en = 1'b1;
@@ -484,7 +419,6 @@ module pe_core_exec (
                                 end
                             end else if (!rx_fifo_full) begin
                                 raw_rx_push      = 1'b1;
-                                rx_wdata         = isr;
                                 raw_isr_clear_en = 1'b1;
                             end else if (!inst_opnd[9]) begin // noblock (blk==0)
                                 raw_isr_clear_en = 1'b1;
@@ -496,12 +430,13 @@ module pe_core_exec (
                             if (inst_opnd[10] && !osr_empty_thresh) begin
                                 // IFEMPTY condition not met -> no-op
                             end else if (!tx_fifo_empty) begin
-                                raw_osr_load_en = 1'b1;
-                                osr_load_data   = tx_rdata;
-                                raw_tx_pop      = 1'b1;
+                                raw_osr_load_en  = 1'b1;
+                                osr_load_from_tx = 1'b1;
+                                raw_tx_pop       = 1'b1;
                             end else if (!inst_opnd[9]) begin // noblock (blk==0)
-                                raw_osr_load_en = 1'b1;
-                                osr_load_data   = reg_x;
+                                raw_osr_load_en  = 1'b1;
+                                osr_load_from_tx = 1'b0;
+                                wb_data          = reg_x;
                             end else begin
                                 next_stalled = 1'b1;
                             end
@@ -525,28 +460,36 @@ module pe_core_exec (
                                 3'b000: begin
                                     pin_wr_to_out         = 1'b1;
                                     pin_wr_use_set        = 1'b0;
-                                    pin_wr_raw15          = mov_val[14:0];
+                                    wb_data               = mov_val;
                                     plse_set_bypass_valid = 1'b1;
-                                    plse_set_bypass_val   = mov_val[1:0];
                                 end
-                                3'b001: next_x = mov_val;
-                                3'b010: next_y = mov_val;
+                                3'b001: begin
+                                    we_x    = 1'b1;
+                                    wb_data = mov_val;
+                                end
+                                3'b010: begin
+                                    we_y    = 1'b1;
+                                    wb_data = mov_val;
+                                end
                                 3'b011: begin
                                     next_exec_pending = 1'b1;
-                                    next_exec_instr   = mov_val;
+                                    we_exec_instr     = 1'b1;
+                                    wb_data           = mov_val;
                                 end
                                 3'b100: begin
-                                    branch_taken  = 1'b1;
-                                    branch_target = mov_val[8:0];
+                                    branch_taken   = 1'b1;
+                                    branch_from_wb = 1'b1;
+                                    wb_data        = mov_val;
                                 end
                                 3'b101: begin
-                                    raw_isr_load_en = 1'b1;
-                                    isr_load_data   = mov_val;
-                                    isr_load_cnt    = 5'd0;
+                                    raw_isr_load_en    = 1'b1;
+                                    isr_load_use_eff_c = 1'b0;
+                                    wb_data            = mov_val;
                                 end
                                 3'b110: begin
-                                    raw_osr_load_en = 1'b1;
-                                    osr_load_data   = mov_val;
+                                    raw_osr_load_en  = 1'b1;
+                                    osr_load_from_tx = 1'b0;
+                                    wb_data          = mov_val;
                                 end
                                 default: ;
                             endcase
@@ -558,46 +501,48 @@ module pe_core_exec (
                             3'b000: begin // PINS
                                 pin_wr_to_out         = 1'b1;
                                 pin_wr_use_set        = 1'b1;
-                                pin_wr_raw15          = {10'd0, inst_opnd[4:0]};
+                                wb_data               = {11'd0, inst_opnd[4:0]};
                                 plse_set_bypass_valid = 1'b1;
-                                plse_set_bypass_val   = inst_opnd[1:0];
                             end
-                            3'b001: next_x = {11'd0, inst_opnd[4:0]};
-                            3'b010: next_y = {11'd0, inst_opnd[4:0]};
+                            3'b001: begin
+                                we_x    = 1'b1;
+                                wb_data = {11'd0, inst_opnd[4:0]};
+                            end
+                            3'b010: begin
+                                we_y    = 1'b1;
+                                wb_data = {11'd0, inst_opnd[4:0]};
+                            end
                             3'b100: begin // PINDIRS
                                 pin_wr_to_oe   = 1'b1;
                                 pin_wr_use_set = 1'b1;
-                                pin_wr_raw15   = {10'd0, inst_opnd[4:0]};
+                                wb_data        = {11'd0, inst_opnd[4:0]};
                             end
                             3'b110: begin // XBAR_OD_LSB
-                                xbar_od_lsb_wr  = 1'b1;
-                                xbar_od_lsb_val = inst_opnd[4:0];
+                                xbar_od_lsb_wr = 1'b1;
                             end
                             3'b111: begin // PLSE inline control
                                 plse_inline_ctrl_valid = 1'b1;
-                                plse_inline_ctrl_val   = inst_opnd[4:0];
                             end
                             default: ;
                         endcase
                     end
 
                     4'b0111: begin : op_irq
-                        fidx = inst_opnd[2:0];
                         if (inst_opnd[10]) begin
-                            irq_clr_mask[fidx]  = 1'b1;
+                            irq_do_clr          = 1'b1;
                             next_irq_wait_armed = 1'b0;
                         end else if (inst_opnd[11]) begin
                             if (!irq_wait_armed) begin
-                                irq_set_mask[fidx]  = 1'b1;
+                                irq_do_set          = 1'b1;
                                 next_irq_wait_armed = 1'b1;
                                 next_stalled        = 1'b1;
-                            end else if (irq_flags_in[fidx]) begin
+                            end else if (irq_flags_in[inst_opnd[2:0]]) begin
                                 next_stalled        = 1'b1;
                             end else begin
                                 next_irq_wait_armed = 1'b0;
                             end
                         end else begin
-                            irq_set_mask[fidx] = 1'b1;
+                            irq_do_set = 1'b1;
                         end
                     end
 
@@ -613,16 +558,23 @@ module pe_core_exec (
                             3'b111: alu_res = (core_add_sub == 16'd0) ? 16'h0001 : 16'h0000; // CMP_EQ (shares core_add_sub)
                         endcase
                         case (inst_opnd[8:6]) // dst
-                            3'b000: next_x = alu_res;
-                            3'b001: next_y = alu_res;
+                            3'b000: begin
+                                we_x    = 1'b1;
+                                wb_data = alu_res;
+                            end
+                            3'b001: begin
+                                we_y    = 1'b1;
+                                wb_data = alu_res;
+                            end
                             3'b010: begin
-                                raw_osr_load_en = 1'b1;
-                                osr_load_data   = alu_res;
+                                raw_osr_load_en  = 1'b1;
+                                osr_load_from_tx = 1'b0;
+                                wb_data          = alu_res;
                             end
                             3'b011: begin
-                                raw_isr_load_en = 1'b1;
-                                isr_load_data   = alu_res;
-                                isr_load_cnt    = 5'd0;
+                                raw_isr_load_en    = 1'b1;
+                                isr_load_use_eff_c = 1'b0;
+                                wb_data            = alu_res;
                             end
                             default: ; // NONE
                         endcase
@@ -630,14 +582,20 @@ module pe_core_exec (
 
                     4'b1001: begin : op_time
                         case (inst_opnd[11:10])
-                            2'b00: next_ts_anchor = cfg_timestamp;
+                            2'b00: begin
+                                we_ts_anchor = 1'b1;
+                                wb_data      = cfg_timestamp;
+                            end
                             2'b01,
                             2'b10: begin
                                 if (ts_elapsed < (inst_opnd[11] ? {6'd0, inst_opnd[9:0]} : reg_x)) begin
                                     next_stalled = 1'b1;
                                 end
                             end
-                            2'b11: next_ts_anchor = core_add_sub;
+                            2'b11: begin
+                                we_ts_anchor = 1'b1;
+                                wb_data      = core_add_sub;
+                            end
                         endcase
                     end
 
@@ -663,44 +621,20 @@ module pe_core_exec (
 
                     4'b1011: begin : op_inj_ctrl
                         inj_ctrl_valid = 1'b1;
-                        inj_ctrl_cmd   = inst_opnd[11:9];
-                        inj_ctrl_arg   = inst_opnd[8:0];
                     end
 
                     4'b1100: begin : op_trace_trig
                         trace_trig_valid = 1'b1;
-                        trace_trig_cmd   = inst_opnd[11:10];
                     end
 
                     default: ; // 1101..1111 NOP
                 endcase
 
-                // Thermometer pin mask decoder + shared single 24-bit value shifter
-                pin_wr_cnt  = pin_wr_use_set ? ((set_count > 4'd5) ? 4'd5 : set_count) : out_count;
-                pin_wr_base = pin_wr_use_set ? set_base : out_base;
-                pin_wr_end  = {1'b0, pin_wr_base} + {2'b00, pin_wr_cnt};
-                for (pb = 0; pb < 24; pb = pb + 1) begin
-                    pin_wr_mask_24[pb] = (pb[4:0] >= pin_wr_base) && (pb[5:0] < pin_wr_end);
-                end
-                pin_wr_val_24 = (pin_wr_base < 5'd24)
-                                ? (({9'd0, pin_wr_raw15} << pin_wr_base) & pin_wr_mask_24)
-                                : 24'd0;
-                if (pin_wr_to_out) begin
-                    next_pin_out_mask = next_pin_out_mask | pin_wr_mask_24;
-                    next_pin_out_val  = (next_pin_out_val & ~pin_wr_mask_24) | pin_wr_val_24;
-                end
-                if (pin_wr_to_oe) begin
-                    next_pin_oe_mask_8 = next_pin_oe_mask_8 | pin_wr_mask_24[7:0];
-                    next_pin_oe_val_8  = (next_pin_oe_val_8 & ~pin_wr_mask_24[7:0]) | pin_wr_val_24[7:0];
-                end
-
-                // Retirement, Trace Marker & Delay Update
+                // Retirement & Trace Marker Update
                 if (next_stalled) begin
-                    next_delay        = 5'd0;
                     next_exec_pending = exec_pending;
-                    next_exec_instr   = exec_instr;
+                    we_exec_instr     = 1'b0;
                 end else begin
-                    next_delay = inst_delay;
                     if (act_brkpt) begin
                         next_brkpt_step_armed = 1'b0;
                     end
@@ -791,16 +725,16 @@ module pe_core #(
 
     // Zero-host peer PUSH (dir=0, chain=1) output port
     input  wire        peer_tx_fifo_full,
-    output logic       chain_tx_push,
-    output logic [15:0] chain_tx_wdata,
+    output wire        chain_tx_push,
+    output wire  [15:0] chain_tx_wdata,
 
     // Pin inputs, EXT_TRIG, PAT_MATCH, TIMESTAMP & inter-core IRQ
     input  wire [23:0] pin_in_filt,
     input  wire        ext_trig_in,
     input  wire [7:0]  irq_flags_in,
     input  wire [15:0] cfg_timestamp,
-    output logic [7:0] irq_set_mask,
-    output logic [7:0] irq_clr_mask,
+    output wire  [7:0] irq_set_mask,
+    output wire  [7:0] irq_clr_mask,
 
     // U-PLSE & Sideband interfaces
     input  wire        plse_hold,
@@ -815,22 +749,22 @@ module pe_core #(
     output wire        core_clk_en_out,
     output wire [15:0] last_eff_div_out,
     output logic       plse_rx_sample_en,
-    output logic       plse_rx_push_blk,
+    output wire        plse_rx_push_blk,
     output logic       plse_tx_bit_valid,
-    output logic       plse_tx_bit_val,
-    output logic [4:0] plse_tx_delay,
+    output wire        plse_tx_bit_val,
+    output wire  [4:0] plse_tx_delay,
     output logic       plse_fault_arm,
     output logic       plse_set_bypass_valid,
-    output logic [1:0] plse_set_bypass_val,
+    output wire  [1:0] plse_set_bypass_val,
     output logic       plse_inline_ctrl_valid,
-    output logic [4:0] plse_inline_ctrl_val,
+    output wire  [4:0] plse_inline_ctrl_val,
     output logic       xbar_od_lsb_wr,
-    output logic [4:0] xbar_od_lsb_val,
+    output wire  [4:0] xbar_od_lsb_val,
     output logic       inj_ctrl_valid,
-    output logic [2:0] inj_ctrl_cmd,
-    output logic [8:0] inj_ctrl_arg,
+    output wire  [2:0] inj_ctrl_cmd,
+    output wire  [8:0] inj_ctrl_arg,
     output logic       trace_trig_valid,
-    output logic [1:0] trace_trig_cmd,
+    output wire  [1:0] trace_trig_cmd,
     output logic       trace_mark_pulse,
 
     // Pin drive outputs (registered state for loopback and combinational next-state for pad FFs)
@@ -1253,56 +1187,52 @@ module pe_core #(
     );
 
     // -----------------------------------------------------------------------
-    // 6. Combinational Instruction Execution Engine (ISA v3.1, ena-free boundary)
+    // 6. Lean Write-Enable Execute Engine (ena-free synthesis boundary, BUG-51)
     // -----------------------------------------------------------------------
-    logic [4:0]  next_delay;
-    logic [15:0] next_x, next_y, next_ts_anchor;
-    logic        next_stalled;
-    logic        next_exec_pending;
-    logic [15:0] next_exec_instr;
-    logic        next_irq_wait_armed;
-    logic        next_wait_edge_armed;
-    logic        next_prev_wait_val;
-    logic        next_brkpt_hit;
-    logic        next_brkpt_step_armed;
-    logic        next_parity_err;
-    logic        next_rx_ovf;
-    logic        raw_chain_tx_push;
+    wire [15:0] wb_data;
+    wire        we_x, we_y, we_ts_anchor, we_exec_instr;
+    wire        delay_dec_en, exec_apply_ss;
+    wire        pin_wr_to_out, pin_wr_to_oe, pin_wr_use_set;
+
+    wire        next_stalled;
+    wire        next_exec_pending;
+    wire        next_irq_wait_armed;
+    wire        next_wait_edge_armed;
+    wire        next_prev_wait_val;
+    wire        next_brkpt_hit;
+    wire        next_brkpt_step_armed;
+    wire        next_parity_err;
+    wire        next_rx_ovf;
+
+    wire        branch_from_wb;
+    wire        raw_chain_tx_push;
+    wire        rx_wdata_use_next;
+    wire        osr_load_from_tx;
+    wire        isr_load_use_eff_c;
+    wire        irq_do_set, irq_do_clr;
 
     pe_core_exec u_exec (
         .sw_rst                 (sw_rst),
         .raw_core_clk_en        (raw_core_clk_en),
         .plse_hold              (plse_hold),
+        .delay_nz               (delay_cnt != 5'd0),
         .act_parity             (act_parity),
         .act_brkpt              (act_brkpt),
         .act_fault              (act_fault),
         .act_tmark              (act_tmark),
-        .inst_side              (inst_side),
-        .inst_delay             (inst_delay),
         .inst_op                (inst_op),
         .inst_opnd              (inst_opnd),
         .eff_in_c               (eff_in_c),
-        .sideset_en             (sideset_en),
-        .sideset_oe_en          (sideset_oe_en),
-        .ss_mask_a_24           (ss_mask_a_24),
-        .ss_mask_b_24           (ss_mask_b_24),
-        .ss_mask_oe_8           (ss_mask_oe_8),
-        .out_base               (out_base),
-        .set_base               (set_base),
-        .out_count              (out_count),
-        .set_count              (set_count),
         .autopull               (autopull),
         .autopush               (autopush),
         .push_thresh            (push_thresh),
         .cfg_chain_out_en       (cfg_chain_out_en),
-        .delay_cnt              (delay_cnt),
         .reg_x                  (reg_x),
         .reg_y                  (reg_y),
         .ts_anchor_q            (ts_anchor_q),
         .cfg_timestamp          (cfg_timestamp),
         .stalled_out            (stalled_out),
         .exec_pending           (exec_pending),
-        .exec_instr             (exec_instr),
         .irq_wait_armed         (irq_wait_armed),
         .wait_edge_armed_q      (wait_edge_armed_q),
         .prev_wait_val_q        (prev_wait_val_q),
@@ -1310,10 +1240,6 @@ module pe_core #(
         .brkpt_step_armed_q     (brkpt_step_armed_q),
         .sram_parity_err_out    (sram_parity_err_out),
         .rx_ovf_out             (rx_ovf_out),
-        .pin_out_mask           (pin_out_mask),
-        .pin_out_val            (pin_out_val),
-        .pin_oe_mask_8          (pin_oe_mask_8),
-        .pin_oe_val_8           (pin_oe_val_8),
         .pin_bit_sel            (pin_bit_sel),
         .rf_src_val             (rf_src_val),
         .irq_flags_in           (irq_flags_in),
@@ -1321,7 +1247,6 @@ module pe_core #(
         .plse_pat_status        (plse_pat_status),
         .plse_rx_en             (plse_rx_en),
         .plse_rx_valid          (plse_rx_valid),
-        .tx_rdata               (tx_rdata),
         .tx_fifo_empty          (tx_fifo_empty),
         .rx_fifo_full           (rx_fifo_full),
         .peer_tx_fifo_full      (peer_tx_fifo_full),
@@ -1332,15 +1257,19 @@ module pe_core #(
         .osr_pre_refill_en      (osr_pre_refill_en),
         .isr                    (isr),
         .isr_count              (isr_count),
-        .isr_next_val           (isr_next_val),
         .isr_full_thresh        (isr_full_thresh),
-        .next_delay             (next_delay),
-        .next_x                 (next_x),
-        .next_y                 (next_y),
-        .next_ts_anchor         (next_ts_anchor),
+        .wb_data                (wb_data),
+        .we_x                   (we_x),
+        .we_y                   (we_y),
+        .we_ts_anchor           (we_ts_anchor),
+        .we_exec_instr          (we_exec_instr),
+        .delay_dec_en           (delay_dec_en),
+        .exec_apply_ss          (exec_apply_ss),
+        .pin_wr_to_out          (pin_wr_to_out),
+        .pin_wr_to_oe           (pin_wr_to_oe),
+        .pin_wr_use_set         (pin_wr_use_set),
         .next_stalled           (next_stalled),
         .next_exec_pending      (next_exec_pending),
-        .next_exec_instr        (next_exec_instr),
         .next_irq_wait_armed    (next_irq_wait_armed),
         .next_wait_edge_armed   (next_wait_edge_armed),
         .next_prev_wait_val     (next_prev_wait_val),
@@ -1348,51 +1277,110 @@ module pe_core #(
         .next_brkpt_step_armed  (next_brkpt_step_armed),
         .next_parity_err        (next_parity_err),
         .next_rx_ovf            (next_rx_ovf),
-        .next_pin_out_mask      (next_pin_out_mask),
-        .next_pin_out_val       (next_pin_out_val),
-        .next_pin_oe_mask_8     (next_pin_oe_mask_8),
-        .next_pin_oe_val_8      (next_pin_oe_val_8),
         .retire_seq             (retire_seq),
         .branch_taken           (branch_taken),
-        .branch_target          (branch_target),
+        .branch_from_wb         (branch_from_wb),
         .raw_tx_pop             (raw_tx_pop),
         .raw_rx_push            (raw_rx_push),
-        .rx_wdata               (rx_wdata),
+        .rx_wdata_use_next      (rx_wdata_use_next),
         .raw_chain_tx_push      (raw_chain_tx_push),
-        .chain_tx_wdata         (chain_tx_wdata),
         .raw_osr_commit_shift   (raw_osr_commit_shift),
         .raw_osr_load_en        (raw_osr_load_en),
-        .osr_load_data          (osr_load_data),
+        .osr_load_from_tx       (osr_load_from_tx),
         .raw_isr_commit_shift   (raw_isr_commit_shift),
         .raw_isr_clear_en       (raw_isr_clear_en),
         .raw_isr_load_en        (raw_isr_load_en),
-        .isr_load_data          (isr_load_data),
-        .isr_load_cnt           (isr_load_cnt),
-        .irq_set_mask           (irq_set_mask),
-        .irq_clr_mask           (irq_clr_mask),
+        .isr_load_use_eff_c     (isr_load_use_eff_c),
+        .irq_do_set             (irq_do_set),
+        .irq_do_clr             (irq_do_clr),
         .plse_tx_bit_valid      (plse_tx_bit_valid),
-        .plse_tx_bit_val        (plse_tx_bit_val),
-        .plse_tx_delay          (plse_tx_delay),
         .plse_rx_sample_en      (plse_rx_sample_en),
-        .plse_rx_push_blk       (plse_rx_push_blk),
         .plse_fault_arm         (plse_fault_arm),
         .plse_set_bypass_valid  (plse_set_bypass_valid),
-        .plse_set_bypass_val    (plse_set_bypass_val),
         .plse_inline_ctrl_valid (plse_inline_ctrl_valid),
-        .plse_inline_ctrl_val   (plse_inline_ctrl_val),
         .xbar_od_lsb_wr         (xbar_od_lsb_wr),
-        .xbar_od_lsb_val        (xbar_od_lsb_val),
         .inj_ctrl_valid         (inj_ctrl_valid),
-        .inj_ctrl_cmd           (inj_ctrl_cmd),
-        .inj_ctrl_arg           (inj_ctrl_arg),
         .trace_trig_valid       (trace_trig_valid),
-        .trace_trig_cmd         (trace_trig_cmd),
         .trace_mark_pulse       (trace_mark_pulse),
         .cdr_sync_reload_now    (cdr_sync_reload_now),
         .prng_step_pulse        (prng_step_pulse)
     );
 
-    assign chain_tx_push = raw_chain_tx_push;
+    // Lightweight decoded outputs (kept outside pe_core_exec to avoid insbuf & boundary bloat)
+    assign branch_target        = branch_taken ? (branch_from_wb ? wb_data[8:0] : inst_opnd[8:0]) : 9'd0;
+    assign rx_wdata             = rx_wdata_use_next ? isr_next_val : isr;
+    assign chain_tx_push        = raw_chain_tx_push;
+    assign chain_tx_wdata       = isr;
+    assign osr_load_data        = osr_load_from_tx ? tx_rdata : wb_data;
+    assign isr_load_data        = wb_data;
+    assign isr_load_cnt         = (raw_isr_load_en && isr_load_use_eff_c) ? eff_in_c : 5'd0;
+    assign irq_set_mask         = irq_do_set ? (8'd1 << inst_opnd[2:0]) : 8'd0;
+    assign irq_clr_mask         = irq_do_clr ? (8'd1 << inst_opnd[2:0]) : 8'd0;
+    assign plse_tx_bit_val      = plse_tx_bit_valid ? osr_shifted_val[0] : 1'b0;
+    assign plse_tx_delay        = inst_delay;
+    assign plse_rx_push_blk     = (autopush && isr_full_thresh && rx_fifo_full);
+    assign plse_set_bypass_val  = plse_set_bypass_valid ? wb_data[1:0] : 2'd0;
+    assign plse_inline_ctrl_val = plse_inline_ctrl_valid ? inst_opnd[4:0] : 5'd0;
+    assign xbar_od_lsb_val      = xbar_od_lsb_wr ? inst_opnd[4:0] : 5'd0;
+    assign inj_ctrl_cmd         = inj_ctrl_valid ? inst_opnd[11:9] : 3'd0;
+    assign inj_ctrl_arg         = inj_ctrl_valid ? inst_opnd[8:0] : 9'd0;
+    assign trace_trig_cmd       = trace_trig_valid ? inst_opnd[11:10] : 2'd0;
+
+    // Side-set + thermometer pin mask decoder + shared 24-bit value shifter (outside keep_hierarchy)
+    always_comb begin : comb_pin_apply
+        logic [3:0]  pin_wr_cnt;
+        logic [4:0]  pin_wr_base;
+        logic [5:0]  pin_wr_end;
+        logic [23:0] pin_wr_mask_24;
+        logic [23:0] pin_wr_val_24;
+        integer      pb;
+
+        next_pin_out_mask  = pin_out_mask;
+        next_pin_out_val   = pin_out_val;
+        next_pin_oe_mask_8 = pin_oe_mask_8;
+        next_pin_oe_val_8  = pin_oe_val_8;
+
+        pin_wr_cnt     = pin_wr_use_set ? ((set_count > 4'd5) ? 4'd5 : set_count) : out_count;
+        pin_wr_base    = pin_wr_use_set ? set_base : out_base;
+        pin_wr_end     = {1'b0, pin_wr_base} + {2'b00, pin_wr_cnt};
+        pin_wr_mask_24 = 24'd0;
+        pin_wr_val_24  = 24'd0;
+
+        if (exec_apply_ss) begin
+            // 1. Concurrent 3-bit Dynamic OE Side-Set [23:21]
+            if (sideset_en) begin
+                next_pin_out_mask  = next_pin_out_mask | ss_mask_a_24;
+                next_pin_out_val   = (next_pin_out_val & ~ss_mask_a_24) | (inst_side[2] ? ss_mask_a_24 : 24'd0);
+                next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_a_24[7:0];
+                next_pin_oe_val_8  = next_pin_oe_val_8  | ss_mask_a_24[7:0];
+
+                next_pin_out_mask  = next_pin_out_mask | ss_mask_b_24;
+                next_pin_out_val   = (next_pin_out_val & ~ss_mask_b_24) | (inst_side[1] ? ss_mask_b_24 : 24'd0);
+                next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_b_24[7:0];
+                next_pin_oe_val_8  = next_pin_oe_val_8  | ss_mask_b_24[7:0];
+            end
+            if (sideset_oe_en) begin
+                next_pin_oe_mask_8 = next_pin_oe_mask_8 | ss_mask_oe_8;
+                next_pin_oe_val_8  = (next_pin_oe_val_8 & ~ss_mask_oe_8) | (inst_side[0] ? ss_mask_oe_8 : 8'd0);
+            end
+
+            // 2. Shared thermometer pin mask & 24-bit write shifter
+            for (pb = 0; pb < 24; pb = pb + 1) begin
+                pin_wr_mask_24[pb] = (pb[4:0] >= pin_wr_base) && (pb[5:0] < pin_wr_end);
+            end
+            pin_wr_val_24 = (pin_wr_base < 5'd24)
+                            ? (({9'd0, wb_data[14:0]} << pin_wr_base) & pin_wr_mask_24)
+                            : 24'd0;
+            if (pin_wr_to_out) begin
+                next_pin_out_mask = next_pin_out_mask | pin_wr_mask_24;
+                next_pin_out_val  = (next_pin_out_val & ~pin_wr_mask_24) | pin_wr_val_24;
+            end
+            if (pin_wr_to_oe) begin
+                next_pin_oe_mask_8 = next_pin_oe_mask_8 | pin_wr_mask_24[7:0];
+                next_pin_oe_val_8  = (next_pin_oe_val_8 & ~pin_wr_mask_24[7:0]) | pin_wr_val_24[7:0];
+            end
+        end
+    end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1436,29 +1424,35 @@ module pe_core #(
             if (dbg_step) begin
                 brkpt_step_armed_q <= 1'b1;
                 brkpt_hit_out      <= 1'b0;
+            end else begin
+                brkpt_hit_out      <= next_brkpt_hit;
+                brkpt_step_armed_q <= next_brkpt_step_armed;
             end
 
-            if (raw_core_clk_en) begin
-                delay_cnt           <= next_delay;
-                reg_x               <= next_x;
-                reg_y               <= next_y;
-                ts_anchor_q         <= next_ts_anchor;
-                exec_pending        <= next_exec_pending;
-                exec_instr          <= next_exec_instr;
-                irq_wait_armed      <= next_irq_wait_armed;
-                wait_edge_armed_q   <= next_wait_edge_armed;
-                prev_wait_val_q     <= next_prev_wait_val;
-                if (!dbg_step) begin
-                    brkpt_hit_out      <= next_brkpt_hit;
-                    brkpt_step_armed_q <= next_brkpt_step_armed;
-                end
-                sram_parity_err_out <= next_parity_err;
-                rx_ovf_out          <= next_rx_ovf;
-                stalled_out         <= next_stalled;
-                pin_out_mask        <= next_pin_out_mask;
-                pin_out_val         <= next_pin_out_val;
-                pin_oe_mask_8       <= next_pin_oe_mask_8;
-                pin_oe_val_8        <= next_pin_oe_val_8;
+            if (delay_dec_en) begin
+                delay_cnt <= delay_cnt - 5'd1;
+            end else if (exec_apply_ss) begin
+                delay_cnt <= next_stalled ? 5'd0 : inst_delay;
+            end
+
+            if (we_x)          reg_x       <= wb_data;
+            if (we_y)          reg_y       <= wb_data;
+            if (we_ts_anchor)  ts_anchor_q <= wb_data;
+            if (we_exec_instr) exec_instr  <= wb_data;
+
+            exec_pending        <= next_exec_pending;
+            irq_wait_armed      <= next_irq_wait_armed;
+            wait_edge_armed_q   <= next_wait_edge_armed;
+            prev_wait_val_q     <= next_prev_wait_val;
+            sram_parity_err_out <= next_parity_err;
+            rx_ovf_out          <= next_rx_ovf;
+            stalled_out         <= next_stalled;
+
+            if (exec_apply_ss) begin
+                pin_out_mask  <= next_pin_out_mask;
+                pin_out_val   <= next_pin_out_val;
+                pin_oe_mask_8 <= next_pin_oe_mask_8;
+                pin_oe_val_8  <= next_pin_oe_val_8;
             end
         end
     end

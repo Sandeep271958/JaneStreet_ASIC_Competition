@@ -852,3 +852,16 @@
   1. `src/pe_core.sv`: Extracted unparameterized, pure-combinational, `ena`-free `module pe_core_exec` (wrapped in `/* verilator lint_off DECLFILENAME */`) containing `bitrev16`, `ts_elapsed`, `comb_alu_b`, `comb_shared_addsub`, `core_add_sub`, and `comb_execute`. Stage-1 muxes, `u_shifter`, FIFOs, and `u_fetch` remain in `pe_core` (zero cross-boundary combinational loops).
   2. `src/config.json`: Added `"SYNTH_KEEP_HIERARCHY_MODULES": ["pe_core_exec"]` (verified against LibreLane 3.1 `synthesize.py`, `pyosys.py`, and `openroad/common/io.tcl` with `USE_SLANG = False`; OpenROAD `link_design` + `WriteViews` still emit a 100% flat netlist for Magic/KLayout/LVS/precheck/`gl_test`).
 - **Next Gate:** Run full local verification (bare `-Wall` lint without `-Wno-DECLFILENAME`, all CI lints, `test_golden.py`, `linecode_verify.py`, `12/12` `.pasm`, `4/4` `T2.2b`, `8/8` `T2.3`, `49/49` Verilator diff `--rebuild`, `6/6` clean-room), push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` green, then launch **GDS Attempt #13**.
+
+## 2026-12-29 — Phase 1B Attempt #13 Forensics (`52391753488`) & Lean Write-Enable `pe_core_exec` (`BUG-51`)
+
+- **Attempt #13 Result (`fa28c62`, `8m23s`, simulated):** `docs` (`52390703645`) and `test` (`52390703682`: `formal-symbiyosys`, `golden-and-verilator`, `cocotb-rtl`) **PASS**. `BUG-50` **completely eliminated the fake `ena` timing wall**:
+  - `'ena' inside pe_core_exec = False`; worst `ena` path dropped **`-3.453 ns`** (`10.870 ns` rank `#1` -> **`7.417 ns` rank `#473`**, `+5.264 ns` slack @ `12.5 ns`; `89` in Top-2000 vs `590`).
+  - `40-stamidpnr-2` (`nom_typ @ 12.5 ns`): **`+3.849 ns` (`8.846 ns` / `113.0 MHz`)**.
+  - `38-resizer`: WNS `-3.940 -> -0.982 ns`, TNS `-901.9 -> -24.3 ns`, unresolved `740 -> 102`, upsizes `764 -> 464`, runtime `385s -> 115s`, `0` setup buffers.
+  - `29-GPL`: Final HPWL **`1,438,568 µm`** (shortest ever; `-58k` vs Att #12, `-78.6k` vs `v3.5`), weighted congestion **`1.0824`** (lowest ever).
+- **Root Cause of `GRT-0116` (`M2=9`, `M3=139 @ 71.90%`, `M4=7`, total `155` ovf, `204,429` pin-node vias):**
+  - `pe_core_exec` (`2,066` cells × `2`, `~585` ports/core) added **`+772` Yosys cells** (`25,526 -> 26,298`): `+273` `sg13cmos5l_mux2_1` + `~+450` NAND/AOI double hold-muxing `135` register bits internally and again in `pe_core`'s `always_ff`, plus **`+42` `sg13cmos5l_buf_1`** (`21`/core) from Yosys `insbuf` on passthrough outputs.
+- **Fix Applied (`BUG-51`, `src/pe_core.sv` ONLY; zero `config.json`/SDC/PDN/floorplan/`pe_fetch.sv`/SRAM tie changes):**
+  - Refactored `pe_core_exec` to a lean write-enable / shared-`wb_data[15:0]` boundary (~`70%` fewer ports), moved `comb_pin_apply` (side-set + thermometer mask + shared 24b shifter) and lightweight decoded/passthrough outputs into `pe_core`, and removed redundant `if (raw_core_clk_en)` hold-muxing in `pe_core`'s `always_ff`.
+- **Next Gate:** Run full local verification, push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` green, then launch **GDS Attempt #14**.
