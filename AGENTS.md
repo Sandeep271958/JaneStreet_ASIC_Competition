@@ -5,6 +5,15 @@
 - **Single Surgical Batch:** All U-PLSE v3.6 RTL work happens on branch `s3/uplse-v36` in **ONE** surgical batch (at most **one** fix-up GDS run; hard rollback to `v3.5-t35-green` if the Phase 1 GDS exit gate fails after the 2nd attempt).
 - **Hard Silicon Freeze:** **Jan 10, 2027 (23:59 AoE)**. After tag `v3.6-silicon-freeze` exists, NEVER edit `src/`, SDC (`src/constraint.sdc`, `src/constraint_pnr.sdc`), or GDS/PDN configs (`src/config.json`, `src/pdn_cfg.tcl`, `buffer_sram_pins.tcl`, `librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `trim_sram_lef.py`) unless explicitly authorized for a catastrophic-bug override.
 - **No Unsolicited GDS Triggers:** Do NOT push to trigger `.github/workflows/gds.yaml` until explicitly directed.
+- **Freeze Candidate Banked (Dec 30):** `v3.6-freeze-candidate` is tagged on silicon commit `7ce2d3f` (Run `52513514220`). Phase 1C RTL is permanently cut; make ZERO edits to `src/`, SDCs, or GDS/PDN configs unless explicitly authorized for a pre-Jan-7 P0 respin per `docs/AI_VERIFICATION_LOG.md` §1.1.
+
+## Locked Scope Guardrail (Dec 30 → Jan 18)
+- **Permanently Cut / Post-Submission (NEVER implement before submission):** Phase 1C RTL, MDIO, PMBus, LIN, MIL-STD-1553, CAN-FD `BRS=1` (keep CAN-FD `BRS=0` only), `mtl2assert.py`, `proto_infer.py`, GDB MITM, Wireshark `extcap`, `wavedrom2pasm.py`, `linecode_verify` v2, browser playground, KiCad Pmod PCB.
+- **Strictly Early-Finish Stretch Only:** JTAG / OpenOCD (`remote_bitbang`) — do not pull ahead of Must-Do gates.
+- **Locked 8 Must-Do Oracle-Verified Protocols (`T4.4`) + 4 Mandatory Deliverables:**
+  - Protocols: UART, SPI (all 4 modes), I2C (`100/400 kHz` Ctrl+Target), CAN 2.0B (+ CAN-FD `BRS=0`), USB-LS (TX/RX), 10BASE-T Ethernet (`1,526 B` MTU + `scapy`/`zlib`), MIPI I3C SDR Controller (`12.0 MHz` PP Write / `6.0–7.5 MHz` asymmetric-`tLOW` Read), 1-Wire.
+  - Mandatory additions: (a) concurrent dual-core test (Core 0 & Core 1 running two different protocols simultaneously, decoded by `sigrok-cli`), (b) "Cut in Silicon (`BUG-43`), Recovered in Firmware" GL demo (`STATUS_IRQ` reflex + `1 Mbps` CAN arbitration), (c) `docs/TUTORIAL.md` ("Write a New Protocol in 30 Minutes"), (d) PulseView `.sr` exporter + `make judge` one-command reproducer (`<10 min` Killer Demo 1 GL → `.sr` → `sigrok-cli`).
+- **Locked Phase 4 (`T5.2`–`T5.5`):** Two-Hop `eqy` LEC (Hop A post-synth vs post-PnR + Hop B RTL vs post-synth), 1-day SDF GLS box (`grep -c specify` + `-gspecify`), `drand` blind trial (`3–5` draws on frozen GLS), and 1-day `mcy` mutation box (`100–150+` mutants with published survivors).
 
 ## Physical Invariants
 - **Floorplan S2-wide (untouched):**
