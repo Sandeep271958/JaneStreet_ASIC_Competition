@@ -222,16 +222,17 @@ jobs:
           pdk_version: e73adb4045731ddec21634146d536380057f6a26
           pdk_root: /home/runner/pdk
 
-      - name: Download Attempt #17 tt_submission netlist (Run 52513514220)
+      - name: Download Attempt #17 flattened GL netlist from GDS_logs (Run 52513514220)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p audit_tt
-          gh run download 52513514220 -n tt_submission -D audit_tt
-          NL_FILE=$(find audit_tt -name 'tt_um_sandeep271958_uplse*.v' | head -n 1)
+          mkdir -p audit_gds
+          gh run download 52513514220 -n GDS_logs -D audit_gds
+          NL_FILE=$(find audit_gds -path '*/final/nl/tt_um_sandeep271958_uplse.nl.v' | head -n 1)
           test -n "$NL_FILE"
-          echo "Using frozen GL netlist: $NL_FILE"
+          echo "Using frozen flattened GL netlist: $NL_FILE"
           cp "$NL_FILE" test/gate_level_netlist.v
+          grep -q "sg13cmos5l_" test/gate_level_netlist.v
           sha256sum test/gate_level_netlist.v
 
       - name: Run 4-state Gate-Level Audit (test_xscrub_gl + test_firmware_reflex_gl)
@@ -241,5 +242,6 @@ jobs:
           RESOLVED_PDK_ROOT=$(dirname "$PDK_DIR")
           echo "Resolved PDK_ROOT: $RESOLVED_PDK_ROOT"
           export PYTHONUNBUFFERED=1
-          PDK_ROOT="$RESOLVED_PDK_ROOT" PDK=ihp-sg13cmos5l make -C test GATES=yes SIM=icarus MODULE=test_gate2_gl_audit
-          python3 -m cocotb_tools.check_results test/results.xml
+          cd test
+          PDK_ROOT="$RESOLVED_PDK_ROOT" PDK=ihp-sg13cmos5l make GATES=yes SIM=icarus MODULE=test_gate2_gl_audit
+          python3 -m cocotb_tools.check_results results.xml

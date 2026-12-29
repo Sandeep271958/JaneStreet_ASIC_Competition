@@ -89,8 +89,10 @@ def run_single(
         f"read_sdc {{{sdc.resolve()}}}",
         "set_propagated_clock [all_clocks]",
     ]
-    if abs(early - 1.0) > 1e-9 or abs(late - 1.0) > 1e-9:
-        lines.append(f"set_timing_derate -early {early:.4f} -late {late:.4f}")
+    if abs(early - 1.0) > 1e-9:
+        lines.append(f"set_timing_derate -early {early:.4f}")
+    if abs(late - 1.0) > 1e-9:
+        lines.append(f"set_timing_derate -late {late:.4f}")
     lines.extend(
         [
             f'puts "=== METRICS {corner_name} {early:.2f}/{late:.2f} ==="',
