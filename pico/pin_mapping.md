@@ -5,7 +5,7 @@ The Tiny Tapeout Demo Board incorporates an onboard **RP2350 microcontroller** w
 > **Important Silicon Notes (Competition FAQ):**
 > - **Clock:** Configure the RP2350 carrier clock to **60.0 MHz** (`120 MHz / 2` integer PLL).
 > - **Tile Deselection Power-Down:** Tiny Tapeout powers down unselected slots completely (state is not retained). Whenever selecting this tile or deasserting `rst_n`, wait at least 2 system clocks (`rst_sync_pipe` sync release) and reload `512x32` SRAM instruction memories + configuration registers from the RP2350.
-> - **Host SPI Speed Limit:** Both `CS_N`, `SCLK`, and `MOSI` pass through 2-FF CDC synchronizers (`pe_host_spi.sv`); run SPI Mode 0 at **<= 5.0 MHz (`f_clk / 12`)** with `>= 4` system clocks (`>= 67 ns`) of `CS_N` setup before the first `SCLK` edge.
+> - **Host SPI Speed Limit:** Both `CS_N`, `SCLK`, and `MOSI` pass through 2-FF CDC synchronizers (`pe_host_spi.sv`); run SPI Mode 0 at **<= 4.0 MHz recommended (`5.0 MHz` max, `f_clk / 12`)** with `>= 4` system clocks (`>= 67 ns`) of `CS_N` setup before the first `SCLK` edge.
 
 ---
 
@@ -16,7 +16,7 @@ The Tiny Tapeout Demo Board incorporates an onboard **RP2350 microcontroller** w
 | `clk` | `clk` | Carrier PLL (`60.0 MHz`, `120 MHz / 2`) | RP2350 -> ASIC | System Clock |
 | `rst_n` | `rst_n` | `GP20` (or Carrier Reset) | RP2350 -> ASIC | Active-Low Async-Assert / Sync-Release Reset |
 | `ui_in[0]` | `HOST_CS_N` | `GP17` (`SPI0 CSn`) | RP2350 -> ASIC | Host SPI Chip Select (`>= 67 ns` setup) |
-| `ui_in[1]` | `HOST_SCLK` | `GP18` (`SPI0 SCK`) | RP2350 -> ASIC | Host SPI Clock (`<= 5.0 MHz`, Mode 0) |
+| `ui_in[1]` | `HOST_SCLK` | `GP18` (`SPI0 SCK`) | RP2350 -> ASIC | Host SPI Clock (`<= 4.0 MHz` rec / `5.0 MHz` max, Mode 0) |
 | `ui_in[2]` | `HOST_MOSI` | `GP19` (`SPI0 TX`) | RP2350 -> ASIC | Host SPI Data Out |
 | `uo_out[0]` | `HOST_MISO` | `GP16` (`SPI0 RX`) | ASIC -> RP2350 | Host SPI Data In (single-flop turnaround) |
 | `uo_out[1]` | `STATUS_IRQ` | `GP21` (Optional IRQ input) | ASIC -> RP2350 | Active-High Inter-Core / Breakpoint / Trace Alert |
@@ -47,6 +47,6 @@ The silicon harness pins are protocol-neutral (`EXT_TRIG_IN`, `PROTO_IN[3:0]`, `
 ## 3. Zero-Wire Autonomous Silicon Bring-Up (`v3.1`)
 
 Upon receiving fabricated silicon on the Tiny Tapeout Demo Board:
-1. Open the Tiny Tapeout Commander WebSerial terminal (or flash [`pico_host.c`](file:///Users/mouryasaisandeep/Desktop/Projects/JaneStreet/JaneStreet_ASIC_Competition/pico/pico_host.c)).
-2. Run [`pico_harness.py`](file:///Users/mouryasaisandeep/Desktop/Projects/JaneStreet/JaneStreet_ASIC_Competition/pico/pico_harness.py)'s `asic.run_self_test()` (loads 32-bit v3.1 odd-parity `loopback_dual` programs into `512x32` SRAMs at `DIV_INT=3` and sets `XBAR_CTRL = 0x09` for `LOOPBACK_01 | BYPASS_PADS`).
+1. Open the Tiny Tapeout Commander WebSerial terminal (or flash [`pico_host.c`](pico_host.c)).
+2. Run [`pico_harness.py`](pico_harness.py)'s `asic.run_self_test()` (loads 32-bit v3.1 odd-parity `loopback_dual` programs into `512x32` SRAMs at `DIV_INT=3` and sets `XBAR_CTRL = 0x09` for `LOOPBACK_01 | BYPASS_PADS`).
 3. Core 0 transmits `0xA55A` into Core 1 internally via the crossbar with IRQ synchronization, checking `C0_DBG_STATUS[12]` / `C1_DBG_STATUS[12]` (`sram_parity_err == 0`) and exact `0xA55A` receipt without a single external jumper wire.

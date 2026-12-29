@@ -910,3 +910,25 @@
   - Post-DRT Step `49` cannot insert `GRT-0302` layer jumpers; all 6 diodes (`ANTENNA_122/183/187/188/189/190`) connected across `x = 1137.60 -> 1140.96` on **`Metal3` (`Via2 -> Metal3 -> Via2`)**, protecting `Metal3` (`req = 254,496`) while leaving `hold8360/A` exposed during `Metal2` etching.
 - **Fix Applied (`BUG-54`, `src/config.json` only — zero RTL/SDC/floorplan/PDN/SRAM tie edits):** Added **`"+OpenROAD.ResizerTimingPostGRT": "OpenROAD.RepairAntennasPostGRT"`** under `meta.substituting_steps` and restored `DRT_ANTENNA_REPAIR_ITERS: 3` (keeping `DRT_ANTENNA_REPAIR_MARGIN: 15`). Steps `01..46` stay 100% bit-identical to Attempt #16 while inserting `GRT-0302` layer jumpers on all post-resizer violations *before* `DetailedRouting`. Both Step `49` and `FillInsertion` re-write `.nl.v`/`.pnl.v` from `.odb` before `RCX`, `STAPostPNR`, and `Netgen.LVS`.
 - **Next Gate:** Push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` green, launch **GDS Attempt #17**, verify `gds` (`antenna__violating__nets = 0`) + `precheck` + `gl_test`, and produce the **GREEN Gate 2 Sign-Off Packet** (`docs/gate_packets/gate_2.md`).
+
+## 2026-12-29 — Phase 1B Attempt #17 (`52513514220`) **100% GREEN** U-PLSE v3.6 Sign-Off (`7ce2d3f` -> Gate 2 Stop)
+
+- **All Active CI Workflows & Sign-Off Gates PASSED on `7ce2d3f` (`s3/uplse-v36`, simulated, nominal-RC):**
+  - `docs.yaml` ([`52512646158`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52512646158)): **PASS**.
+  - `test.yaml` ([`52512646167`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52512646167)): **PASS** (`golden-and-verilator` incl. `49/49` native Verilator diff & `6/6` clean-room `test_t25_clean_room.py`, `cocotb-rtl` `make SIM=verilator` 2-state `49/49`, `formal-symbiyosys` `15/15` `pe_formal.sby` + `2/2` `pe_fetch.sby` + `9/9` `z3`).
+  - `gds.yaml` Attempt #17 ([`52513514220`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52513514220), `2h58m51s` total):
+    - `gds` (`162464888869`, `2h38m10s`): `Build GDS` **PASS** (`flow__errors__count = 0`) + `Strict GDS Sign-Off Metrics Gate` (`tools/check_gds_signoff.py`) **PASS**.
+    - `precheck` (`162556658955`, `8m47s`): **PASS** (artifact `18153506661`).
+    - `gl_test` (`162556658892`, `20m27s`): **PASS** (**`TESTS=49 PASS=49 FAIL=0 SKIP=0`**, `38.71 ms`, artifact `18154163209`).
+    - `viewer` (`162556662602`): `skipped` (expected while repo is private until `T6.3`).
+- **`BUG-54` Post-Resizer GRT Antenna Repair Verification (`47-openroad-repairantennaspostgrt-1`):** `80` post-resizer violations -> `33` `GRT-0302` jumpers (`30` nets) + `65` diodes + `1` final jumper -> **`0` violations** entering `DetailedRouting` (`antenna__violating__nets = 0`, `antenna__violating__pins = 0`, `238` total `antennanp` cells).
+- **Cross-Checked Sign-Off Metrics vs. `v3.5-t35-green` (`51819115355`, Simulated):**
+  - `nom_slow_1p08V_125C`: Setup WS **`+1.3422 ns` (`65.25 MHz`, `0` viols)** (vs `+0.232 ns` / `60.85 MHz` in `v3.5`); Hold WS **`+0.5397 ns`** (`+0.6268 ns` r2r, `0` viols).
+  - `nom_typ_1p20V_25C`: Setup WS **`+6.9099 ns` (`103.25 MHz` r2r, `0` viols)**; Hold WS **`+0.3620 ns`** (`0` viols).
+  - `nom_fast_1p32V_m40C`: Setup WS **`+9.2095 ns` (`154.85 MHz` r2r, `0` viols)**; Hold WS **`+0.2116 ns`** (`>= +0.15 ns`, `0` viols).
+  - Yosys `25,174` cells (`2,964` FFs, `363,588 µm²`); GPL **`93,578` pins** (`<= 98k`, `-5,094` vs `v3.5`), HPWL `1,394,005 µm`; GRT **`Metal3 = 68.57%` (`0/0/0` ovf in `13 s`)**, `Metal2 = 55.05%`, `Metal4 = 10.16%`; Final **`34,569` stdcells** (`49.89%` stdcell / `59.81%` total util), **`2,275,981 µm` DRT WL** (`-162.2k µm` vs `v3.5`), `273,389` vias.
+  - **`0` DRT DRC, `0` KLayout DRC, `0` Netgen LVS, `0` antenna, `0` max_slew, `0` max_cap, `0` Magic illegal overlap, `0` disconnected pins, `0` inferred latches, `0` flow errors**, `2` soft fanouts (`<= 15`).
+  - PDN (`PSM-0040` on `VPWR` & `VGND`): **`0.508 mV` (`0.04%`) VPWR** / **`0.399 mV` (`0.03%`) VGND** worst IR drop.
+  - Top `nom_slow` setup path: `u_core1.exec_pending -> _42209_` (`+1.3422 ns`); first `ena` path Rank `#294` (`+3.0329 ns`); zero `word_buf` or `u_sram_*` paths near critical.
+- **Docs & Hygiene Scrub:** Updated `docs/TIMING_CLOSURE.md` (§6.21), `docs/AI_VERIFICATION_LOG.md` (`BUG-54` `VERIFIED FIXED` + §4), `docs/IMPLEMENTATION_PLAN.md` (`T3.6a`/`T3.6b` -> `DONE`), `README.md`, `pico/pin_mapping.md` (fixed `F11` local path leaks + updated Host SPI rating `<= 4.0 MHz` rec / `5.0 MHz` max), and generated the **GREEN Gate 2 Adversarial-Review Packet** (`docs/gate_packets/gate_2.md`). Zero edits under `src/`, `formal/`, `test/`, `assembler/`, `tools/`, `.github/`, or PDN/Tcl/Python flow scripts.
+- **Status:** Committed with `[skip ci]` (keeping `7ce2d3f` silicon bit-identical) and **STOPPED at Gate 2** for external Claude Opus Thinking sign-off audit prior to Phase 2 (`T4.1`–`T4.3`). `main` (`a595388`) and `v3.5-t35-green` (`9a85fe5` / `b025bc6`) untouched.

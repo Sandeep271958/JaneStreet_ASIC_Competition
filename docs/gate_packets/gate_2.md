@@ -1,119 +1,113 @@
-# Gate 2 Adversarial-Review Handoff Packet — U-PLSE v3.6 Phase 1B Diagnostic Pause
+# Gate 2 Adversarial-Review Handoff Packet — U-PLSE v3.6 Phase 1B Full Silicon Sign-Off (`GREEN`)
 
-> **Audience:** External Claude Opus Thinking audit (**STOP Gate 2** — pause after GDS Attempt #5 `GRT-0116` failure before deciding hard rollback to `v3.5-t35-green` vs Attempt #6).
-> **Note:** All pre-silicon simulation, synthesis, placement, routing, and STA numbers below are **simulated** (Verilator `5.051` + behavioral IHP `RM_IHPSG13_1P_512x32_c2_bm_bist` models; LibreLane / OpenROAD `ihp-sg13cmos5l`). No 6th GDS run has been triggered.
+> **Audience:** External Claude Opus Thinking audit (**STOP Gate 2** — full **100% GREEN** Phase 1B sign-off on silicon commit `7ce2d3f` / GDS Attempt #17 Run `52513514220` prior to starting Phase 2 `T4.1`–`T4.3`).
+> **Note:** All pre-silicon simulation, synthesis, placement, routing, IR-drop, DRC/LVS, and STA numbers below are **simulated** (Verilator + behavioral IHP `RM_IHPSG13_1P_512x32_c2_bm_bist` models; LibreLane 3.1 / OpenROAD `ihp-sg13cmos5l`). **Nominal-RC only:** OpenRCX generates `nom_slow_1p08V_125C`, `nom_typ_1p20V_25C`, and `nom_fast_1p32V_m40C`; separate `min`/`max` RC corners are not produced by this PDK flow.
 
 ## 1. Gate Metadata
 | Field | Value |
 | :--- | :--- |
-| Gate | Gate 2 (Phase 1B Diagnostic Pause — Post-Attempt #5 `GRT-0116` Audit) |
-| Date | `2026-12-27` |
-| Branch | `s3/uplse-v36` (pushed to `origin` at `7a08410`; Gate 2 docs commit local only, unpushed) |
-| RTL `HEAD` | `7a08410` (`v3.6-ultra-lean`, `BUG-42`) |
-| Protected `main` | `a595388` (untouched) |
-| Protected baseline tag `v3.5-t35-green` | `b025bc6` (tag object `9a85fe5`, silicon commit `5f22321`, untouched) |
-| Latest `gds.yaml` run | Attempt #5 [`52060911303`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52060911303) (`GRT-0116`, `19m`) |
-| Hard Silicon Freeze | **Jan 10, 2027 (23:59 AoE)** |
+| Gate | **Gate 2 — Phase 1B Full Silicon Sign-Off (`GREEN`)** |
+| Date | `2026-12-29` |
+| Branch | `s3/uplse-v36` (silicon `HEAD = 7ce2d3f`; docs commit adds `[skip ci]`) |
+| Silicon Commit (`HEAD` at GDS) | `7ce2d3f` (`7ce2d3f0c13fd12817d7a5764e5e5abceee24b1c`) |
+| Protected `main` | `a595388` (`a5953883fd72f19c1d5a95f55b0b56cd49bf1d23`, untouched) |
+| Protected Baseline Tag `v3.5-t35-green` | `9a85fe5` -> `b025bc6` (silicon commit `5f22321`, untouched) |
+| `gds.yaml` Run (Attempt #17) | [`52513514220`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52513514220) — **100% PASS** (`gds` + `check_gds_signoff.py` + `precheck` + `49/49` `gl_test`, `2h58m51s`) |
+| `test.yaml` Run | [`52512646167`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52512646167) — **100% PASS** (`golden-and-verilator`, `cocotb-rtl`, `formal-symbiyosys`) |
+| `docs.yaml` Run | [`52512646158`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52512646158) — **PASS** |
+| Hard Silicon Freeze (`v3.6-silicon-freeze`) | **Jan 10, 2027 (23:59 AoE)** (NOT tagged yet) |
 
-## 2. Hard Invariant Checklist
+## 2. Git State & Diff Summary (`main...7ce2d3f`)
+- **Zero non-doc edits after silicon commit `7ce2d3f`:** `git diff 7ce2d3f -- src/ formal/ test/ assembler/ tools/ .github/ buffer_sram_pins.tcl librelane_plugin_sram_pdn.py odb_stripes.py trim_sram_lef.py` is **empty**.
+- **Branch diff (`main...7ce2d3f`):** `41 files changed, 3266 insertions(+), 1669 deletions(-)`.
+- **Silicon / PD / Workflow commits on `s3/uplse-v36` ahead of `main` (`a595388`):**
+  - `1ca2c43`..`7a08410` — Phase 1A surgical batch + Gate 1 fixes (`BUG-30..42`)
+  - `5ea5b30` — Attempt #5 forensics & Gate 2 diagnostic pause packet
+  - `7e93398` — `BUG-43` (`v3.6-min`, Option 2 authorized by Gate 2 Opus audit)
+  - `85493fe`, `ece646a` — `BUG-44` bit-exact RTL compaction + Verilator `5.055` decl order
+  - `4f9508e` — `BUG-45` bit-exact `nom_slow` setup closure (`pe_trace`/`pe_host_spi`/`pe_core`)
+  - `5056e73` — `BUG-46` decouple `ena` from `comb_execute` & `GRT_RESIZER_HOLD_SLACK_MARGIN: 0.22`
+  - `a361503` — `BUG-47` recalibrate `constraint_pnr.sdc` `11.0 -> 13.2 ns` (later reverted in `BUG-52`)
+  - `f32265f` — `BUG-48` `PL/GRT_RESIZER_SETUP_BUFFERING: false` + `12.5 ns` P&R SDC
+  - `a188e77` — `BUG-49` sever `pe_shifter` RX->TX arc, `pe_trace` `add14`, `ena` `stream_*_ack`
+  - `fa28c62` — `BUG-50` isolate `ena`-free `pe_core_exec` via `SYNTH_KEEP_HIERARCHY_MODULES`
+  - `8c18a1c` — `BUG-51` lean write-enable `pe_core_exec` boundary (`25,080` cells, `92,909` pins)
+  - `c1e7746` — `BUG-52` `fast_pin_data` (sever `core_add_sub`), direct `comp_c`, Shannon `marker_any`, restore `11.0 ns` P&R SDC
+  - `1e39164` — `BUG-53` `DRT_ANTENNA_REPAIR_MARGIN: 15`, `DRT_ANTENNA_REPAIR_ITERS: 6`
+  - `7ce2d3f` — `BUG-54` `"+OpenROAD.ResizerTimingPostGRT": "OpenROAD.RepairAntennasPostGRT"`, restore `DRT_ANTENNA_REPAIR_ITERS: 3`
+- **Docs-only Gate 2 commit (`[skip ci]`):** updates `pico/pin_mapping.md` (`F11` path scrub + Host SPI rating), `docs/TIMING_CLOSURE.md`, `docs/AI_VERIFICATION_LOG.md`, `docs/JOURNAL.md`, `docs/IMPLEMENTATION_PLAN.md`, `README.md`, and this file.
+
+## 3. Hard Invariant Checklist
 | Invariant | Status | Evidence |
 | :--- | :---: | :--- |
-| `main` (`a595388`) & `v3.5-t35-green` (`b025bc6` / silicon `5f22321`) untouched | **PASS** | `git rev-parse --short main` = `a595388`, `v3.5-t35-green^{commit}` = `b025bc6` |
-| `src/pe_fetch.sv` untouched (4-state Skid FIFO preserved) | **PASS** | Empty `git diff --stat main...HEAD` |
-| `src/config.json`, `src/constraint.sdc`, `src/constraint_pnr.sdc`, `src/pdn_cfg.tcl` untouched vs `main` | **PASS** | Empty `git diff --stat main...HEAD` (Floorplan S2-wide, `GRT_ADJUSTMENT: 0.16`, PDN alignment preserved) |
-| `buffer_sram_pins.tcl`, `librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `trim_sram_lef.py` untouched | **PASS** | Empty `git diff --stat main...HEAD` |
-| All 3 `RM_IHPSG13_1P_512x32_c2_bm_bist` macro ties intact (`A_DLY=1'b1`, `A_BIST_*=0`, `.A_MEN` gated by `ena`) | **PASS** | Unchanged in `src/tt_um_sandeep271958_uplse.v` |
-| `test/clean_golden.py` & `test/test_t25_clean_room.py` clean-room isolation | **PASS** | Updated strictly by isolated `clean_room_verifier` from `docs/ARCHITECTURE.md` only (`6/6` PASS, `0` `src/` reads) |
-| Zero local-path URI leaks in created/modified files & this packet | **PASS** | Only pre-existing `F11` leak remains in `pico/pin_mapping.md:50-51` (deferred to `T5.1`) |
-| No 6th GDS run triggered; Gate 2 docs commit local only (no unsolicited push) | **PASS** | Stopped immediately after Attempt #5 (`52060911303`) forensics |
+| `main` (`a595388`) & `v3.5-t35-green` (`9a85fe5` / `b025bc6` / silicon `5f22321`) untouched | **PASS** | `git rev-parse main` = `a595388...`, `git rev-parse v3.5-t35-green` = `9a85fe5...` |
+| `src/pe_fetch.sv` untouched (4-state Skid FIFO preserved) | **PASS** | Empty `git diff main...HEAD -- src/pe_fetch.sv` |
+| `src/constraint.sdc` (`16.667 ns`), `src/constraint_pnr.sdc` (`11.0 ns`), `src/pdn_cfg.tcl` untouched vs `main` | **PASS** | Empty `git diff main...HEAD` across all three files |
+| `buffer_sram_pins.tcl`, `librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `trim_sram_lef.py` untouched vs `main` | **PASS** | Empty `git diff main...HEAD` across all four scripts |
+| Floorplan S2-wide (`[228.16, 3.78] FS`, `[1262.24, 3.78] FS`, `[1262.24, 514.08] N`) & PDN stripes untouched | **PASS** | `src/config.json` `MACROS`, `ROUTING_OBSTRUCTIONS`, `PDN_*` identical to `v3.5-t35-green` |
+| Authorized `src/config.json` additions (`BUG-46/48/50/53/54`) | **PASS (authorized)** | `SYNTH_KEEP_HIERARCHY_MODULES: ["pe_core_exec"]`, `PL/GRT_RESIZER_SETUP_BUFFERING: false`, `GRT_RESIZER_HOLD_SLACK_MARGIN: 0.22`, `DRT_ANTENNA_REPAIR_MARGIN: 15`, `DRT_ANTENNA_REPAIR_ITERS: 3`, `"+OpenROAD.ResizerTimingPostGRT": "OpenROAD.RepairAntennasPostGRT"` |
+| All 3 `RM_IHPSG13_1P_512x32_c2_bm_bist` ties intact (`A_DLY=1'b1`, `A_BIST_*=0`, `.A_MEN` gated by `ena`) | **PASS** | Verified lines `338–353`, `359–374`, `829–844` of `src/tt_um_sandeep271958_uplse.v` |
+| Clean-room isolation (`test/clean_golden.py`, `test/test_t25_clean_room.py`) | **PASS** | Authored strictly by isolated `clean_room_verifier` from `docs/ARCHITECTURE.md` only (`6/6` PASS) |
+| Zero local URI path leaks across repo & packet | **PASS** | Pre-existing `F11` leak in `pico/pin_mapping.md:50-51` scrubbed; zero local URI scheme matches in this packet or repo docs |
+| No unsolicited `gds.yaml` trigger & `v3.6-silicon-freeze` not tagged | **PASS** | Docs commit uses `[skip ci]`; freeze reserved for Jan 10, 2027 after Phase 3 |
 
-## 3. Git History & Diff Summary (`main...7a08410`)
-- **7 commits on `s3/uplse-v36` ahead of `main` (`a595388`):**
-  1. `1ca2c43` — `feat(v3.6): Phase 1A surgical silicon batch + Gate 1 fixes (BUG-30..BUG-37)`
-  2. `bb97684` — `fix(v3.6-test): raise crossbar_cover depth to 12 and isolate Core 1 IMEM/wrap in v3.6 tests`
-  3. `7fc4ea3` — `fix(v3.6): sync clean-room tests and fix GRT-0116/STA bottlenecks (BUG-38)`
-  4. `d7af508` — `fix(v3.6): compact crossbar drive-fight debounce and restore GRT_ADJUSTMENT=0.16 (BUG-39)`
-  5. `be27795` — `v3.6-lean (BUG-40): trim host_spi Shannon mux, share 32b CRC_RESIDUE, internal-only overlap`
-  6. `4204921` — `fix(v3.6): BUG-41 RX frame-end CRC verdict wins over same-cycle CRC reset; Gate 1 Opus audit docs + SHA consistency`
-  7. `7a08410` — `v3.6-ultra-lean (BUG-42): per-core 3b PLSE_CRC_CTRL residue LUT + close Gate 1 P1-3/P1-4/P2-1/P2-2`
-- **Overall diff (`main...7a08410`):** `36 files changed, 1862 insertions(+), 490 deletions(-)`.
-- **Silicon `src/` diff (`5f22321..7a08410`, 6 files, `+198 / -117`):**
-  - `src/pe_assert.sv` (`+34 / -8`: registered `assert_halt_cores_q`, `assert_arm_fault_q`, `assert_hiz_active`, `chain_r0_to_r1`)
-  - `src/pe_core.sv` (`+5 / -4`: S2 `act_parity` fail-safe hoisted ahead of side-set/`act_brkpt`; `BUG-31` tail-gating reverted in `BUG-38a`)
-  - `src/pe_crossbar.sv` (`+39 / -17`: `assert_bus = trace_bus`, `hiz_on_hit`, internal-only `int_mask_overlap_q`)
-  - `src/pe_host_spi.sv` (`+31 / -27`: `(* keep *)` on 2-FF syncs, F4 `WRAP_*` write interlock while running, `assert_halt_cores`, `PLSE_CRC_CTRL` `8'hBF` mask, RO `PLSE_CRC_VAL`)
-  - `src/pe_plse.sv` (`+70 / -57`: host-aligned CRC + local 3-bit residue preset LUT, `BUG-41` frame-end priority, `ext_fault_arm`)
-  - `src/tt_um_sandeep271958_uplse.v` (`+19 / -4`: `c0/c1_eff_reg_oe[7:0]`, `assert_halt_cores`, `assert_arm_fault`, `assert_hiz_active`, `xbar_drive_fight`, `c0/c1_sram_parity_err` into `alert_irq`)
+## 4. Candid `v3.6-min` Silicon Scope & Defect Summary (`BUG-30` .. `BUG-54`)
+- **Retained v3.6 Silicon Upgrades (in `7ce2d3f`):**
+  1. **Host SPI STA Fix #1 (`BUG-30`/`40`):** `(* keep *)` on `pe_host_spi.sv` 2-FF CDC syncs (`cs_n_sync_raw_q`, `sclk_sync_q`, `mosi_sync_q`), eliminating `v3.5`'s Path #1 `word_buf` merge at 0-cell cost. (Host SPI rated **`<= 4.0 MHz` recommended / `5.0 MHz` max**.)
+  2. **`S1` + `(c')` Host-Aligned Universal 1–32b CRC (`BUG-32`/`41`/`42`):** Variable width-shifters removed; per-core 3-bit `PLSE_CRC_CTRL[2:0]` RX expected residue LUT (`0x0`, `0x6`, `0xB001`, `0xF0B8`, `0xDEBB20E3`); TX `crc_xorout_inv`; sticky RX frame-end `crc_mismatch_q` exposed on `SYS_STATUS[15]`; `BUG-41` ensures frame-end verdict beats same-cycle CRC reset.
+  3. **`S2` SRAM Parity Fail-Safe (`BUG-33`):** `act_parity` stalls *before* side-set and opcode execution, suppresses all pin/OE/RF/FIFO writes, un-bypassable by `dbg_step`, and asserts `STATUS_IRQ`.
+  4. **`S3` Unified Observation Bus (`BUG-34`):** `assert_bus = trace_bus = {uo_out[7:2], ui_in_sync1_q[5:4], uio_in_sync1_q[7:0]}` (exposes `PROTO_IN[1:0]`, removes `HOST_MISO`/`STATUS_IRQ` self-observation).
+  5. **`F4` Runtime `WRAP_*` Write Interlock (`BUG-35`):** Host SPI ignores writes to `WRAP_TARGET`/`WRAP_END` while `core*_en == 1`.
+- **Honestly Dropped in `BUG-43` (`v3.6-min`, Option 2 per prior Gate 2 Opus audit):**
+  - `(b)` `ASSERT_CTRL` closed-loop reflex hooks (`halt_cores_on_hit`, `arm_fault_on_hit`, `hiz_on_hit`, `chain_r0_to_r1`) — `ASSERT_CTRL` mask remains `16'h3333` (`freeze_la`, `irq_on_hit`, `ext_trig` pulse remain intact).
+  - `(d')` Crossbar external drive-fight & internal dual-core mask-overlap — `c0/c1_err_byte[7] = 1'b0`.
+- **Key Physical-Closure Fixes (`BUG-43..BUG-54`):**
+  - `BUG-43/44`: Removed 27 cross-module star wires + 6 bit-exact RTL compactions (`pe_fifo`/`pe_core`/`pe_plse`/`pe_trace`/`pe_assert`/`pe_host_spi`).
+  - `BUG-45..49`: Fixed `will_consume_stream` false arc, redundant `ena &&` gates, `read_reg_mux` comparators, OpenROAD `BufferMove` 325-buffer `rebuffer` daisy-chains (`PL/GRT_RESIZER_SETUP_BUFFERING: false`), and `pe_shifter` RX->TX arc.
+  - `BUG-50/51`: Isolated lean write-enable, `ena`-free `module pe_core_exec` (`SYNTH_KEEP_HIERARCHY_MODULES: ["pe_core_exec"]`) -> `25,080` cells, `92,909` pins, `0/0/0` GRT ovf in `12 s`.
+  - `BUG-52`: Severed `core_add_sub` from `comb_pin_apply`/`branch_target`/`plse_set_bypass_val` (`fast_pin_data[14:0]`), replaced serial `eff_in_c`/`comp_c`, Shannon-factored `marker_any` in `pe_trace.sv`, restored `11.0 ns` P&R SDC -> `nom_slow` `+1.3422 ns`.
+  - `BUG-53/54`: Added `"+OpenROAD.ResizerTimingPostGRT": "OpenROAD.RepairAntennasPostGRT"` so `47-openroad-repairantennaspostgrt-1` inserts `GRT-0302` layer jumpers (`33` on `30` nets + `65` diodes + `1` final jumper) **after** `ResizerTimingPostGRT`, clearing `80 -> 0` antenna violations before `DetailedRouting`.
 
-## 4. Verified Pre-GDS Functional / Formal / Clean-Room Matrix (`7a08410`, **Simulated**)
-| Check | Source / Command | Result | Status |
+## 5. Complete Verification Matrix (`7ce2d3f`, All Pre-Silicon Metrics Simulated)
+| Check | Source / Workflow | Result | Status |
 | :--- | :--- | :--- | :---: |
-| Strict Verilator Lint (`-Wall` + `-DFORMAL --assert`) | Local Verilator `5.051` (13 targets) | `13 / 13 OK`, `0` warnings | **PASS** |
-| Golden + Assembler + Bubble Checks | `test/test_golden.py`, `pasm.py --check-bubbles --div-int 3` | `13 / 13 OK`, `12 / 12` `.pasm` (`0` bubbles) | **PASS** |
-| Line-Code Verifier | `tools/linecode_verify.py --check-all` | 9 binary presets `PROVED` (+`mlt3` `TX_ONLY`) | **PASS** |
-| `T2.2b` Fetch + Real SRAM | `test/test_t22b_fetch_core.py` | `4 / 4 PASS` (**simulated**) | **PASS** |
-| `T2.3` Top-Level Integration | `test/test_t23_top_v31.py` | `8 / 8 PASS` (**simulated**) | **PASS** |
-| Native Verilator Differential (14 modules) | `test/verilator_harness.py` | **`50 / 50 PASS`** (`0` mismatches, **simulated**) | **PASS** |
-| Clean-Room Differential (`T2.5` + `T3.4b/c/d`) | `test/test_t25_clean_room.py` | **`6 / 6 PASS`** (`106,100` active cycles / `1,132,180` edges, `0` mismatches) | **PASS** |
-| Remote CI `test.yaml` (`7a08410`) | Run [`52060247575`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52060247575) | `golden-and-verilator`, `cocotb-rtl` (`make SIM=verilator` 2-state), `formal-symbiyosys` (+ `z3`) **ALL `success`** | **PASS** |
-| Remote CI `docs.yaml` (`7a08410`) | Run [`52060247546`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52060247546) | `success` (`gds.yaml` did **not** auto-trigger) | **PASS** |
-| Gate 1 Opus Audit Closure | `docs/gate_packets/gate_1.md` §8 | `P0` (`BUG-41`), `P1-1..4`, `P2-1..3` **ALL CLOSED** | **PASS** |
+| Strict Verilator Lint (`-Wall` / `-DFORMAL --assert`) | Local + CI `test.yaml` | `0` warnings across all RTL/formal targets (incl. bare `pe_core` w/ `pe_core_exec`) | **PASS** |
+| Golden + Assembler + Bubble Check | `test_golden.py`, `pasm.py --check-bubbles --div-int 3` | `13/13` OK, `12/12` `.pasm` (`0` bubbles) | **PASS** |
+| Line-Code Verifier (`Z3` + BFS) | `tools/linecode_verify.py --check-all`, `test_linecode_verify.py` | `9/9` binary presets `PROVED` (+`MLT-3` `TX_ONLY`), `9/9` `z3` in CI | **PASS** |
+| `T2.2b` Fetch + Real SRAM / `T2.3` Top | `test_t22b_fetch_core.py`, `test_t23_top_v31.py` | `4/4` PASS / `8/8` PASS (**simulated**) | **PASS** |
+| Native Verilator Differential (14 modules) | `test/verilator_harness.py` | **`49/49` PASS** (`225,042` random cycles, `0` mismatches, **simulated**) | **PASS** |
+| Clean-Room Differential (`T2.5` + `T3.4b/c/d`) | `test/test_t25_clean_room.py` | **`6/6` PASS** (`106,100` active cycles / `1,132,180` edges, `0` mismatches) | **PASS** |
+| CI `test.yaml` (`52512646167`) | GitHub Actions (`7ce2d3f`) | `golden-and-verilator`, `cocotb-rtl` (`make SIM=verilator` 2-state, `49/49`), `formal-symbiyosys` (`15/15` + `2/2` `pe_fetch` + `9/9` `z3`) **ALL `success`** | **PASS** |
+| CI `docs.yaml` (`52512646158`) | GitHub Actions (`7ce2d3f`) | **`success`** | **PASS** |
+| CI `gds.yaml` `gds` job (`162464888869`) | Run `52513514220` (`2h38m10s`) | `Build GDS` **PASS** (`flow__errors__count = 0`) + `tools/check_gds_signoff.py` **PASS** | **PASS** |
+| CI `gds.yaml` `precheck` (`162556658955`) | Run `52513514220` (`8m47s`, art `18153506661`) | Tiny Tapeout Precheck **PASS** (KLayout `pin_label`/`sg13cmos5l`/`zero_area`, top macro, forbidden layer, `prBoundary`, pin check, Verilog syntax) | **PASS** |
+| CI `gds.yaml` `gl_test` (`162556658892`) | Run `52513514220` (`20m27s`, art `18154163209`) | **`TESTS=49 PASS=49 FAIL=0 SKIP=0`** (`38.71 ms` simulated structural netlist + `3x` behavioral SRAMs, incl. all 4 `test_v36_silicon_batch` tests) | **PASS** |
+| CI `gds.yaml` `viewer` (`162556662602`) | Run `52513514220` | `skipped` (expected while repo is private until `T6.3`) | **N/A** |
 
-*Note:* CI `cocotb-rtl` executes `make SIM=verilator` (2-state, `--x-initial unique --x-assign unique`), **not** 4-state Icarus Verilog.
+## 6. Head-to-Head Silicon Sign-Off & Phase 1B Exit-Gate Checklist (Simulated, Nominal-RC)
+| Metric / Exit Gate | `AGENTS.md` Target | `v3.5-t35-green` (`51819115355`) | **`v3.6-min` Att #17 (`52513514220`, `7ce2d3f`)** | Status |
+| :--- | :---: | :---: | :---: | :---: |
+| Clock (`constraint.sdc`) | `60.0 MHz` (`16.667 ns`) | `60.0 MHz` | **`60.0 MHz` (`16.667 ns`)** | **PASS** |
+| `nom_slow_1p08V_125C` Setup WS (`F_max`) | `>= +0.5 ns` (`+0.8–1.2` tgt) | `+0.232 ns` (`60.85 MHz`) | **`+1.3422 ns` (`65.25 MHz`, `0` viols)** | **PASS** |
+| `nom_typ_1p20V_25C` Setup WS (`F_max`) | `>= 0` | `+5.515 ns` (`97.63 MHz`) | **`+6.9099 ns` (`103.25 MHz` r2r, `0` viols)** | **PASS** |
+| `nom_fast_1p32V_m40C` Setup WS (`F_max`) | `>= 0` | `+8.135 ns` (`147.89 MHz`) | **`+9.2095 ns` (`154.85 MHz` r2r, `0` viols)** | **PASS** |
+| `nom_fast_1p32V_m40C` Hold WS (`0` viols all) | `>= +0.15 ns` | `+0.158 ns` | **`+0.2116 ns` (`0` viols all 3 corners)** | **PASS** |
+| `Metal3` GRT Utilization & Overflow | `<= 72%`, `0` ovf | `71.17%` post (`72.39%` init) / `0` | **`68.57%` (`0/0/0` ovf in `13 s`)** | **PASS** |
+| GPL Routed Pins | `<= 98,000` | `98,672` | **`93,578`** (`-5,094` vs `v3.5`) | **PASS** |
+| Yosys Cells / Final Stdcells / DRT WL | — | `26,543` / `35,902` / `2,438,200 µm` | **`25,174` / `34,569` / `2,275,981 µm`** | **PASS** |
+| DRT DRC / KLayout DRC / LVS / Antenna / Overlap | `0` all | `0 / 0 / 0 / 0 / 0` | **`0 / 0 / 0 / 0 / 0`** (`34` jumpers, `238` diodes) | **PASS** |
+| Max Slew / Max Cap / Disconn / Flow Err | `0` all | `0 / 0 / 0 / 0` | **`0 / 0 / 0 / 0`** (`2` soft fanout `<= 15`) | **PASS** |
+| PDN (`PSM-0040`) `VPWR` / `VGND` IR Drop | `100%` connected | `1.28 mV` / `0.529 mV` | **`0.508 mV` (`0.04%`) / `0.399 mV` (`0.03%`)** | **PASS** |
+| `check_gds_signoff.py` + `precheck` + `gl_test` | ALL PASS | PASS / PASS / `45/45` | **PASS / PASS / `49/49` (`38.71 ms`)** | **PASS** |
 
-## 5. Complete 6-Run Simulated Physical Forensics (`v3.5-t35-green` vs v3.6 Attempts `#1–#5`)
-*(All pre-silicon metrics below are **simulated**; runs `#1–#5` used Floorplan S2-wide, `11.0 ns` PnR clock, `16.667 ns` sign-off SDC.)*
+- **Critical-Path Verification (`nom_slow_1p08V_125C/max.rpt`, Simulated):**
+  - Path `#1`: `u_core1.exec_pending -> _42209_` (**`+1.3422 ns` MET**).
+  - Path `#2`: `_42180_ -> _41347_` (`+1.6234 ns`); Paths `#3..#10`: `+1.6393..+1.7677 ns`.
+  - First `ena` path: Rank **`#294`** (`ena -> _43077_`, `+3.0329 ns`). Zero `word_buf` or `u_sram_*` paths near critical.
+  - Worst `nom_fast` hold path: `u_core0.u_fetch.skid0_q[21] -> _43039_` (**`+0.2116 ns` MET**).
 
-| Metric (Simulated) | `v3.5-t35-green` (`51819115355`) | Att #1 (`51994007885`, `bb97684`) | Att #2 (`51998730422`, `7fc4ea3`) | Att #3 (`52005465272`, `d7af508`) | Att #4 (`52057083432`, `be27795`) | **Att #5 (`52060911303`, `7a08410`)** |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`GRT_ADJUSTMENT`** | `0.16` | `0.16` | `0.15` | `0.16` | `0.16` | `0.16` |
-| **Yosys Cells / FFs / Area** | `26,543` / `2,962` / `372.8k µm²` | `27,324` / `3,076` / `383.1k µm²` | `27,114` / — / — | `27,287` / `3,054` / `382.1k µm²` | `26,847` / `3,003` / `375.6k µm²` | **`26,582` / `2,975` / `373.4k µm²`** |
-| **GPL Pins / `InitPlace` HPWL** | `98,672` / `752.1k µm` | `101,156` / `750.3k µm` | `100,675` / — | `101,202` / — | `99,521` / `775.5k µm` | **`98,779` / `745.3k µm`** |
-| **High-Fanout Pins (`fo>=15` / `>=50` nets)** | `17,407` / `49` | `17,683` / `52` | — | — | — | **`17,287` / `43`** |
-| **GPL `Iter-1` Ovf / Iters / Infl** | `64.82` / `10` / `+8.81%` | **`46.12`** / `11` / `+8.08%` | — / `25` / — | `72.11` / `13` / `+13.07%` | `92.97` / `16` / `+20.96%` | **`83.63` / `13` / `+14.65%`** |
-| **GPL Final HPWL (`µm`)** | `1,517k` | `1,511k` | — | `1,575k` | `1,613k` | **`1,565k`** |
-| **`RepairDesignPostGPL` Bufs / Leg. HPWL** | `5,241` / `1,992k` | `5,256` / `1,988k` | — | — | — | **`5,309` / `2,067k`** |
-| **Post-CTS Resizer `WNS0 -> WNSf` (`ns`)** | `-5.275 -> -0.747` | `-6.309 -> -1.011` | `-5.867 -> ?` | `-5.101 -> ?` | `-7.184 -> ?` | **`-6.521 -> -1.856`** |
-| **Post-CTS Resizer `TNS0 -> TNSf` (`ns`)** | `-1,902.7 -> -28.6` | `-3,957.0 -> -102.5` | `-3,219.7 -> ?` | `-2,175 -> ?` | — | **`-3,740.6 -> -245.2`** |
-| **Post-CTS Viol (`0 -> f`) / `sbuf` / `rsz` / `hold`** | `1,262 -> 333` / `201` / `626` / `2,372` | `1,687 -> 393` / `373` / `877` / `2,578` | `1,494 -> ?` / `309` / `764` / `2,542` | — / `345` / `784` / — | — / `485` / `1,177` / — | **`1,536 -> 531` / `299` / `822` / `2,459`** |
-| **Resizer Setup Runtime (`s`)** | `252.9s` | `239.0s` | — | — | — | **`451.9s`** |
-| **Pre-GRT `dpl_WL` / Insts** | `2,095k` / `35,215` | `2,101k` / `36,402` | — / `35,905` | `~2,175k` / `36,070` | `2,222k` / `35,972` | **`2,175k` / `35,510`** |
-| **`STAMidPNR-2` `nom_typ` `WS` / `r2r WS` (`ns`)** | `+2.720` / `+3.867` | `+2.701` / `+3.475` | — | — | `+2.74` / — | **`+2.636` / `+2.742`** |
-| **GRT `M2` / `M3` / `M4` %** | `58.34` / **`72.39`** (`71.17` post) / `13.36` | `62.09` / `73.31` / `15.17` | — / `77.68` / — | — / `76.38` / — | `69.56` / `77.56` / `25.58` | **`64.49` / `75.67` / `18.93`** |
-| **GRT Total Overflows / WL (`µm`)** | **`0`** / `3,131k` | `26` (`M2:1, M3:25, H=1`) / `3,290k` | `1,419` / — | `708` (`H=2`) / — | `254` (`M2:10, M3:235, M4:9, H=2`) / `3,731k` | **`110` (`M2:10, M3:100, H=2`) / `3,445k`** |
-
-## 6. Deep Root-Cause Analysis & Phase 1B Exit-Gate Checklist
-
-### Phase 1B Exit-Gate Checklist
-| Exit Gate | Target | Att #5 (`7a08410`) Result | Status |
-| :--- | :--- | :--- | :---: |
-| Functional / Formal / Clean-Room (`test.yaml`) | 100% PASS | `50/50` Verilator, `6/6` clean-room, `formal-symbiyosys` + `z3` PASS (`52060247575`) | **PASS** |
-| GRT `Metal3` utilization & overflow | `<= 72%`, `0` ovf | `75.67%`, `110` ovf (`M2:10, M3:100, H=2`), `GRT-0116` | **FAIL** |
-| Routed pins entering GPL | `<= 98k` | `98,779` (`+107` vs `v3.5` `98,672`) | **FAIL (marginal)** |
-| Post-RCX `60 MHz` (`nom_slow >= +0.5 ns`, `nom_fast hold >= +0.15 ns`) | PASS | Blocked by `GRT-0116` (step never reached) | **BLOCKED** |
-| `0` DRC / LVS / slew / cap / antenna / overlap, `check_gds_signoff.py`, `precheck`, `gl_test` | PASS | Skipped (`gds` failed at step 41) | **BLOCKED** |
-
-### Why Attempt #5 Still Failed Despite Footprint Parity
-1. **Razor-thin `Metal3` cliff in `v3.5`:** `v3.5-t35-green` already sits at **`72.39%` `Metal3`** inside `41-openroad-globalrouting` (**`86.2%` of raw tracks** after `GRT_ADJUSTMENT: 0.16`) on IHP `sg13cmos5l`'s 4-metal stack (`Metal1` = 0 GRT capacity; `Metal4` heavily blocked by SRAMs + 81 vertical PDN stripes).
-2. **The Att #1 vs Att #5 inversion:** Attempt #1 had **`+2,484` more GPL pins** (`101,156` vs `98,779`) and `+742` more cells, yet achieved **`ovf1 = 46.12`** (`+8.08%` infl, `26` GRT ovf, `r2r +3.475 ns`). Attempt #5 had only **`+107` pins** vs `v3.5`, **`-120` fewer high-fanout pins (`fo>=15`)**, and **`-6.8k µm` shorter `InitialPlace` HPWL** (`745.3k` vs `752.1k µm`), yet Nesterov global placement hit `ovf1 = 83.63` (`+14.65%` infl, `+48k µm` GPL HPWL -> `+75k µm` `RepairDesignPostGPL` HPWL -> `+314k µm` GRT WL -> `110` ovf) and `ResizerTimingPostCTS` spent **`451.9s`** (hitting iter 2000 stuck at `WNS = -1.856 ns`, `531` violating endpoints).
-3. **Remaining `v3.6` cross-module star wiring vs `v3.5` (`5f22321..7a08410`):**
-   - `c0_eff_reg_oe[7:0]` + `c1_eff_reg_oe[7:0]` (**16 cross-module wires** -> `u_crossbar` for internal `int_mask_overlap_q`).
-   - `assert_halt_cores` (`u_pe_assert -> u_host_spi`), `assert_arm_fault` (`u_pe_assert -> u_plse0/1`), `assert_hiz_active` & `xbar_drive_fight` (`u_pe_assert <-> u_crossbar`) (**4 cross-module reflex hooks**).
-   - Notable fanout growth vs `v3.5`: `\c0_plse_ctrl[5]` (`27 -> 68`, `+41`), `\u_core0.exec_pending` (`26 -> 54`, `+28`), `\u_core1.exec_pending` (`28 -> 48`, `+20`), `core1_en` (`39 -> 54`, `+15`), `\c1_plse_ctrl[5]` (`34 -> 48`, `+14`).
-4. **Attempt #5 `STAMidPNR-2` (`nom_typ`) critical-path check:**
-   - `(* keep *)`-only STA Fix #1 **worked**: `word_buf` is completely gone from the Top-15 paths.
-   - Worst path: `ena -> u_host_spi.cs_n_sync_raw_q[1] -> sw_rst (_05430_, 110 pins) -> u_core -> uio_out[7]` (`+2.636 ns` MET in `nom_typ`).
-   - Worst reg-to-reg path: `c0_plse_bit_clks[3] -> u_core0.prefetch_pc_unused[6]` (`+2.742 ns`, **`-1.124 ns`** vs `v3.5`'s `+3.867 ns`).
-
-## 7. Decision Options & Open Adversarial-Review Questions for Claude Opus Thinking
-
-### Options
-- **Option 1 — Hard Rollback to `v3.5-t35-green` (`b025bc6` / silicon `5f22321`):** Zero tapeout risk; `v3.5` is already **100% sign-off green** (`60.85 MHz` slow `+0.232 ns`, `97.63 MHz` typ, `147.89 MHz` fast, `+0.158 ns` fast hold, `0` DRC/LVS/slew/cap/hold/antenna/overlap, `1.28 mV` IR drop, `precheck` PASS, `45/45` `gl_test` PASS). Archive `v3.6` RTL on `s3/uplse-v36`, pivot immediately to Phase 2+ (firmware, decoders, clean-room, bench, docs) on frozen `v3.5` silicon.
-- **Option 2 — Ultra-Stripped `v3.6-min` Attempt #6:** Drop **only** the 20 new cross-module star wires (`(b)` reflex hooks + `(d')` internal mask-overlap), keeping `(* keep *)` Host SPI STA Fix #1, host-aligned 3-bit-LUT CRC (`-186` comb cells), S2 parity fail-safe, S3 `assert_bus`, and F4 `WRAP_*` interlock — making the chip **strictly smaller and less wired than `v3.5-t35-green`** — for **one** final GDS attempt.
-- **Option 3 — PnR-Only Config Sweep on `7a08410` (or investigating `Att #1` low `ovf1`):** Keep `7a08410` RTL intact and tune OpenROAD GPL/GRT knobs in `src/config.json` (e.g., `PL_TARGET_DENSITY_PCT`, `PL_WIRE_LENGTH_COEF`, `DESIGN_REPAIR_MAX_WIRE_LENGTH`, or per-layer `GRT_ADJUSTMENT` with Floorplan S2-wide & PDN untouched), or investigate why `Att #1` (which included `pe_core` STA Fix #2) had `ovf1 = 46.12`.
-
-### Open Questions for Claude Opus Thinking
-1. **Rollback vs one final Attempt #6 (`Jan 10, 2027` Hard Freeze):** Given 5 consecutive `GRT-0116` failures against a razor-thin `72.39%` `Metal3` (`86.2%` raw track) ceiling and a proven 100%-green `v3.5-t35-green` baseline, is the value of `v3.6` deltas worth another GDS cycle, or should we lock `v3.5` now and maximize Phase 2–5 quality?
-2. **Diagnosing the `Att #1` (`46.12` ovf1, `26` GRT ovf) vs `Att #5` (`83.63` ovf1, `110` GRT ovf) inversion:** Why did `Att #5` (smaller, fewer pins, fewer `fo>=15` nets, shorter `InitialPlace`) suffer `1.8×` worse GPL `Iter-1` overflow and `-1.124 ns` worse `r2r` slack than `v3.5` and `Att #1`? Is this pure Nesterov placement-basin noise around the `72%` cliff, or a structural fanout issue (`\c0_plse_ctrl[5]` `27 -> 68`, `\u_core0.exec_pending` `26 -> 54`, `ena -> sw_rst` chain)?
-3. **If Attempt #6 is authorized, Option 2 vs Option 3:** Which single shot has the highest probability of passing `0` GRT overflow **and** closing `60 MHz` (`>= +0.5 ns` slow setup, `+0.15 ns` fast hold) **and** `0` DRC/LVS/slew/cap/antenna/overlap in one pass? Specifically, in Option 2, would removing the 16 `eff_reg_oe` wires + 4 reflex hooks reliably pull `Metal3` below `72%`, or is `Option 3` (`GRT`/GPL knob tuning) risky for post-RCX `DRT` shorts?
-4. **If rolling back to `v3.5-t35-green` (`Option 1`), what are the exact acceptance caveats?** Quantify the real-world impact of staying on `v3.5`: `+0.232 ns` `nom_slow` setup margin on Host SPI Path #1 (Host SPI rated `<= 4.0 MHz` rec / `5.0 MHz` max), firmware-side RX CRC expected-residue comparison (`0x6`, `0xB001`, `0xF0B8`, `0xDEBB20E3`), software-polled `sram_parity_err` / `WRAP_*` discipline, and lack of autonomous HW reflex hooks (`halt_cores`/`arm_fault`/`hiz_on_hit`/`chain_r0_to_r1`).
+## 7. Open Adversarial-Review Questions for Claude Opus Thinking (Before Phase 2)
+1. **Sign-Off & Freeze Readiness:** With `7ce2d3f` beating `v3.5-t35-green` on every physical/timing metric (`+1.3422 ns` vs `+0.232 ns` `nom_slow`, `+0.2116 ns` vs `+0.158 ns` `nom_fast` hold, `68.57%` vs `71.17%` `Metal3`, `93,578` vs `98,672` pins, `0.508 mV` vs `1.28 mV` IR drop, `0` DRC/LVS/slew/cap/antenna/overlap, `49/49` `gl_test`), do you approve locking `7ce2d3f` as the frozen silicon candidate heading into Phase 2 (`T4.1`–`T4.3`) with **zero further `src/` edits** unless a Phase 2 bug surfaces?
+2. **`SYNTH_KEEP_HIERARCHY_MODULES: ["pe_core_exec"]` & `RepairAntennasPostGRT` Implications:** Are there any subtle concerns for Phase 4 **`eqy` post-PnR LEC (`T5.2`)** (note OpenROAD flattens `pe_core_exec` into `final/nl/*.nl.v`) or for **IHP `sg13cmos5l` `dlygate4sd3_1` antenna/hold behavior** (`BUG-54` `GRT-0302` jumper insertion)?
+3. **Phase 2 Priority & Killer Demo Scoping (without dropped `(b)`/`(d')`):** Given `ASSERT_CTRL` mask is `16'h3333` (`freeze_la`, `irq_on_hit`, `ext_trig` pulse intact, no HW `halt_cores`/`arm_fault`/`hiz_on_hit`), should we confirm exact wording for **Killer Demo 1** (CAN 2.0B / CAN-FD conformance using `DEADLINE_REQ_ACK` + `freeze_la` + `irq_on_hit` + `ext_trig` + RP2350/firmware response, never claiming dropped HW reflex bits) and confirm `T4.1` (≥1M-cycle clean-room overhaul) + `T4.2` (unbounded `mode prove` + ≥8 negative controls) + `T4.3` (`sigrok-cli`/OpenOCD/`scapy`) start order?
+4. **Honesty Check on Pre-Stripe `Checker.PowerGridViolations: 318`:** `tools/check_gds_signoff.py` reports `318` pre-stripe warnings superseded by post-`ExtendPowerStripes` `OpenROAD.IRDropReport` (`[INFO PSM-0040]` 100% connected, `0.508 mV` VPWR / `0.399 mV` VGND). Should we add any additional verification note during `T5.1`'s `ERROR_ON_PDN_VIOLATIONS: false` audit?
