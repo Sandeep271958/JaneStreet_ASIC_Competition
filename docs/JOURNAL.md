@@ -885,3 +885,18 @@
   3. `src/pe_trace.sv`: Shannon-factored `marker_any` out of `trig_src_match` and `cap_do_write` (proved exact across `4,096/4,096` states).
   4. `src/constraint_pnr.sdc`: Restored `v3.5-t35-green`'s `11.0 ns` P&R clock (`set_input_delay`/`set_output_delay` `-max 2.20`).
 - **Next Gate:** Run full local lint + verification suite, push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` green, then launch **GDS Attempt #15**.
+
+## 2026-12-29 — Phase 1B Attempt #15 Timing/Routing/DRC/LVS Victory (`52420905516`) & `BUG-53` Post-DRT Antenna Fix (Attempt #16)
+
+- **Attempt #15 Result (`c1e7746`, simulated; `docs` `52420241961` & `test` `52420241991` PASS):** `BUG-52` **crushed every timing, routing, pin, DRC, LVS, PDN, hold, slew, cap, and overlap target** (`tt_submission` 19.9 MB + `GDS_logs` 426 MB uploaded at `03:45:05Z`, cancelled before Step 4 once `final/metrics.json` revealed 1 residual antenna net):
+  - **`nom_slow_1p08V_125C` setup WS:** **`+1.2837 ns` (`65.00 MHz`, `0` violations)** — exceeds `+0.8–1.2 ns` target! (`#2 = +1.657 ns`, `#3..#10 = +1.690..+1.760 ns`.)
+  - **`nom_typ_1p20V_25C` setup WS:** **`+6.9455 ns` (`102.9 MHz`, `0` violations)**.
+  - **`nom_fast_1p32V_m40C` setup WS:** **`+9.3050 ns` (`135.8 MHz`, `0` violations)**.
+  - **`nom_fast_1p32V_m40C` hold WS:** **`+0.2087 ns` (`0` hold violations across all 3 corners)**.
+  - **`Metal3` GRT:** **`68.57%` (`0/0/0` overflow in 15 s)** (`Metal2 = 55.05%`, `Metal4 = 10.16%`, Total `47.13%`).
+  - **GPL pins:** **`93,578`** (`<= 98,000`); Final HPWL **`1,394,005 µm`** (shortest ever); `34,518` stdcells (`59.79%` util); `2,278,657 µm` DRT WL.
+  - **`0` DRT DRC, `0` KLayout DRC, `0` Netgen LVS, `0` Max Slew, `0` Max Cap, `0` Magic illegal overlap, `0` disconnected pins, `0` flow errors**, `1` soft fanout (`antennanp`).
+  - **PDN (`61-openroad-irdropreport.log`):** `[INFO PSM-0040]` on both `VPWR` & `VGND`, worst IR drop **`0.500 mV` (`0.04%`) VPWR**, **`0.410 mV` (`0.03%`) VGND**.
+- **Sole Failure (`BUG-53`):** `antenna__violating__nets = 1` (`Net: c1_stalled`, `Pin: hold8360/A`, `sg13cmos5l_dlygate4sd3_1`, `Metal2` cumulative area ratio `231.74` vs `200.00`). Step `45-openroad-repairantennaspostgrt` passed `0/0`; Step `49-openroad-repairantennaspostdrt` converged `89 -> 4 -> 1` diodes/violations (`0` DRT DRC each pass) and stopped only at LibreLane's default `DRT_ANTENNA_REPAIR_ITERS = 3` (`iter 0, 1, 2`) with `DRT_ANTENNA_REPAIR_MARGIN = 10`.
+- **Fix Applied (`BUG-53`, `src/config.json` only):** Set **`DRT_ANTENNA_REPAIR_MARGIN: 10 -> 15`** and **`DRT_ANTENNA_REPAIR_ITERS: 6`**. Zero RTL, SDC, floorplan, PDN, or SRAM tie edits — steps `01..48` stay 100% bit-identical to Attempt #15.
+- **Next Gate:** Push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` green, launch **GDS Attempt #16** (`gds` + `check_gds_signoff.py` + `precheck` + `gl_test`), and produce the **GREEN Gate 2 Sign-Off Packet** (`docs/gate_packets/gate_2.md`).
