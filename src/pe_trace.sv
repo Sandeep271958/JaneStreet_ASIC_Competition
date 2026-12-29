@@ -202,16 +202,14 @@ module pe_trace (
 
     wire pat_match   = (trace_trig_mask != 16'd0) && ((trace_bus & trace_trig_mask) == (trace_trig_val & trace_trig_mask));
 
-    logic trig_src_match;
-    always_comb begin
-        case (trig_mode)
-            2'b00:   trig_src_match = (!la_wrap_en) || (la_armed_q && pat_match) || marker_any || force_trig || ext_freeze_la;
-            2'b01:   trig_src_match = (la_armed_q && pat_match) || force_trig || ext_freeze_la;
-            2'b10:   trig_src_match = marker_any || force_trig || ext_freeze_la;
-            default: trig_src_match = (la_armed_q && pat_match) || marker_any || force_trig || ext_freeze_la;
-        endcase
-    end
-    wire trig_fires = cap_active && !stop_cmd && !la_triggered_q && trig_src_match;
+    // Shannon-factor late marker_any out of trig_src_match & cap_do_write (BUG-52)
+    wire trig_non_mark =
+        (trig_mode == 2'b00) ? ((!la_wrap_en) || (la_armed_q && pat_match) || force_trig || ext_freeze_la) :
+        (trig_mode == 2'b10) ? (force_trig || ext_freeze_la) :
+                               ((la_armed_q && pat_match) || force_trig || ext_freeze_la);
+    wire trig_mark_en   = (trig_mode != 2'b01);
+    wire trig_src_match = trig_non_mark || (trig_mark_en && marker_any);
+    wire trig_fires     = cap_active && !stop_cmd && !la_triggered_q && trig_src_match;
 
     // STREAM_TX handshake (pure FF-sourced request and data directly from skid_buf_q[0])
     assign stream_tx_req      = stx_active && (skid_occ_q != 2'd0);
@@ -251,12 +249,17 @@ module pe_trace (
     wire [15:0] srx_rdata     = stream_core_sel ? c1_rx_rdata      : c0_rx_rdata;
 
     // Hoisted mutually-exclusive action qualifiers & shared 14-bit add/sub unit
-    wire        pin_chg         = (!seen_baseline_q) || (trace_bus != aux16_q);
-    wire        cap_event       = trig_fires || marker_any || pin_chg || (cnt14_q == 14'h3FFF);
-    wire [1:0]  cap_src         = c0_mark_evt ? 2'b01 :
-                                  (c1_mark_evt ? 2'b10 :
-                                  ((trig_fires || pin_chg) ? 2'b00 : 2'b11));
-    wire        cap_do_write    = cap_active && !stop_cmd && (la_triggered_q || la_wrap_en || trig_fires) && cap_event;
+    wire        pin_chg      = (!seen_baseline_q) || (trace_bus != aux16_q);
+    wire        pin_or_ovf   = pin_chg || (cnt14_q == 14'h3FFF);
+    wire [1:0]  cap_src      = c0_mark_evt ? 2'b01 :
+                               (c1_mark_evt ? 2'b10 :
+                               ((trig_fires || pin_chg) ? 2'b00 : 2'b11));
+    wire        cap_base_wr  = cap_active && !stop_cmd &&
+                               (((!la_triggered_q) && trig_non_mark) ||
+                                ((la_triggered_q || la_wrap_en) && pin_or_ovf));
+    wire        cap_mark_wr  = cap_active && !stop_cmd &&
+                               (la_triggered_q || la_wrap_en || trig_non_mark || trig_mark_en);
+    wire        cap_do_write = cap_base_wr || (marker_any && cap_mark_wr);
     wire        rpl_do_consume  = rpl_active && !rpl_finishing && rpl_will_consume;
     wire        stx_do_word     = stx_active && (skid_occ_q != 2'd0) && stream_tx_ack && stx_last_half;
     wire        srx_do_word     = srx_active && stream_rx_ack && (half_sel_q || (eng_idx_is_last && odd_last));
@@ -469,40 +472,38 @@ module pe_trace (
                             la_armed_q <= 1'b1;
                         end
 
-                        if (la_triggered_q || la_wrap_en || trig_fires) begin
-                            if (cap_event) begin
-                                sram_men_q      <= 1'b1;
-                                sram_wen_q      <= 1'b1;
-                                sram_addr_q     <= wr_ptr_q;
-                                sram_din_q      <= {cap_src, cnt14_q, trace_bus};
-                                aux16_q         <= trace_bus;
-                                cnt14_q         <= 14'd0;
-                                seen_baseline_q <= 1'b1;
+                        if (cap_do_write) begin
+                            sram_men_q      <= 1'b1;
+                            sram_wen_q      <= 1'b1;
+                            sram_addr_q     <= wr_ptr_q;
+                            sram_din_q      <= {cap_src, cnt14_q, trace_bus};
+                            aux16_q         <= trace_bus;
+                            cnt14_q         <= 14'd0;
+                            seen_baseline_q <= 1'b1;
 
-                                if (trig_fires) begin
-                                    la_triggered_q <= 1'b1;
-                                    la_armed_q     <= 1'b0;
-                                    if (la_wrap_en) begin
-                                        if (post_trig_cnt == 8'd0) begin
-                                            la_full_q <= 1'b1;
-                                        end else begin
-                                            post_rem_q <= post_trig_cnt;
-                                        end
-                                    end else if (wr_ptr_at_max) begin
+                            if (trig_fires) begin
+                                la_triggered_q <= 1'b1;
+                                la_armed_q     <= 1'b0;
+                                if (la_wrap_en) begin
+                                    if (post_trig_cnt == 8'd0) begin
                                         la_full_q <= 1'b1;
+                                    end else begin
+                                        post_rem_q <= post_trig_cnt;
                                     end
-                                end else if (la_wrap_en && la_triggered_q) begin
-                                    post_rem_q <= post_rem_q - 8'd1;
-                                    if (post_rem_q == 8'd1) begin
-                                        la_full_q <= 1'b1;
-                                    end
-                                end else if (!la_wrap_en && wr_ptr_at_max) begin
-                                    la_full_q  <= 1'b1;
-                                    la_armed_q <= 1'b0;
+                                end else if (wr_ptr_at_max) begin
+                                    la_full_q <= 1'b1;
                                 end
-                            end else begin
-                                cnt14_q <= add14_res;
+                            end else if (la_wrap_en && la_triggered_q) begin
+                                post_rem_q <= post_rem_q - 8'd1;
+                                if (post_rem_q == 8'd1) begin
+                                    la_full_q <= 1'b1;
+                                end
+                            end else if (!la_wrap_en && wr_ptr_at_max) begin
+                                la_full_q  <= 1'b1;
+                                la_armed_q <= 1'b0;
                             end
+                        end else if (la_triggered_q || la_wrap_en || trig_fires) begin
+                            cnt14_q <= add14_res;
                         end else begin
                             aux16_q <= trace_bus;
                             cnt14_q <= 14'd0;

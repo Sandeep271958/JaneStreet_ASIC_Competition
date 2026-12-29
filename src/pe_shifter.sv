@@ -82,10 +82,13 @@ module pe_shifter (
 
     assign osr_empty_thresh = (osr_count >= eff_pull_th);
 
-    wire [4:0] eff_osr_c  = (osr_shift_cnt == 5'd0 || osr_shift_cnt > 5'd16) ? 5'd16 : osr_shift_cnt;
-    wire [4:0] eff_isr_c  = (isr_shift_cnt == 5'd0 || isr_shift_cnt > 5'd16) ? 5'd16 : isr_shift_cnt;
+    // Direct 0..31 -> 1..16 clamp; comp_c = -eff_c[3:0] eliminates serial eff_c[3:0] -> eff_c[4] -> comp_c (BUG-52)
+    wire [3:0] osr_eff_lo = osr_shift_cnt[4] ? 4'd0 : osr_shift_cnt[3:0];
+    wire [4:0] eff_osr_c  = {osr_shift_cnt[4] || (osr_shift_cnt[3:0] == 4'd0), osr_eff_lo};
+    wire [3:0] isr_eff_lo = isr_shift_cnt[4] ? 4'd0 : isr_shift_cnt[3:0];
+    wire [4:0] eff_isr_c  = {isr_shift_cnt[4] || (isr_shift_cnt[3:0] == 4'd0), isr_eff_lo};
     wire [4:0] eff_c      = is_in_op ? eff_isr_c : eff_osr_c;
-    wire [3:0] comp_c     = eff_c[4] ? 4'd0 : (4'd0 - eff_c[3:0]);
+    wire [3:0] comp_c     = 4'd0 - eff_c[3:0];
 
     wire [15:0] active_osr     = osr_pre_refill_en ? osr_pre_refill_data : osr;
     wire [4:0]  active_osr_cnt = osr_pre_refill_en ? 5'd0                : osr_count;

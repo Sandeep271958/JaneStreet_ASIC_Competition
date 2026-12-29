@@ -125,15 +125,7 @@ module pe_core_exec (
     output logic        prng_step_pulse
 );
 
-    function automatic logic [15:0] bitrev16(input logic [15:0] v);
-        integer b;
-        for (b = 0; b < 16; b = b + 1) begin
-            bitrev16[b] = v[15 - b];
-        end
-    endfunction
-
     logic        did_pre_pull;
-    logic [15:0] mov_val;
     logic        wait_bit_val;
     logic        cdr_pin_val;
     logic        edge_hit;
@@ -238,7 +230,6 @@ module pe_core_exec (
         prng_step_pulse        = 1'b0;
 
         did_pre_pull           = 1'b0;
-        mov_val                = 16'd0;
         wait_bit_val           = 1'b0;
         cdr_pin_val            = 1'b0;
         edge_hit               = 1'b0;
@@ -360,7 +351,6 @@ module pe_core_exec (
                                 3'b000: begin // PINS
                                     pin_wr_to_out     = 1'b1;
                                     pin_wr_use_set    = 1'b0;
-                                    wb_data           = osr_shifted_val;
                                     plse_tx_bit_valid = 1'b1;
                                 end
                                 3'b001: begin
@@ -375,12 +365,10 @@ module pe_core_exec (
                                 3'b100: begin // PINDIRS
                                     pin_wr_to_oe   = 1'b1;
                                     pin_wr_use_set = 1'b0;
-                                    wb_data        = {8'd0, osr_shifted_val[7:0]};
                                 end
                                 3'b101: begin // PC
                                     branch_taken   = 1'b1;
                                     branch_from_wb = 1'b1;
-                                    wb_data        = osr_shifted_val;
                                 end
                                 3'b110: begin // ISR
                                     raw_isr_load_en    = 1'b1;
@@ -444,52 +432,43 @@ module pe_core_exec (
                     end
 
                     4'b0101: begin : op_mov
-                        mov_val = rf_src_val;
                         if (inst_opnd[3:0] == 4'd10) begin
                             prng_step_pulse = 1'b1;
                         end
-                        case (inst_opnd[8:7])
-                            2'b01:   mov_val = ~mov_val;
-                            2'b10:   mov_val = bitrev16(mov_val);
-                            2'b11:   mov_val = {mov_val[7:0], mov_val[15:8]};
-                            default: mov_val = mov_val;
-                        endcase
                         // MOV Y, Y (op=00) is NOP
                         if (!(inst_opnd[11:9] == 3'b010 && inst_opnd[8:7] == 2'b00 && inst_opnd[3:0] == 4'd2)) begin
                             case (inst_opnd[11:9])
                                 3'b000: begin
                                     pin_wr_to_out         = 1'b1;
                                     pin_wr_use_set        = 1'b0;
-                                    wb_data               = mov_val;
                                     plse_set_bypass_valid = 1'b1;
                                 end
                                 3'b001: begin
                                     we_x    = 1'b1;
-                                    wb_data = mov_val;
+                                    wb_data = rf_src_val;
                                 end
                                 3'b010: begin
                                     we_y    = 1'b1;
-                                    wb_data = mov_val;
+                                    wb_data = rf_src_val;
                                 end
                                 3'b011: begin
                                     next_exec_pending = 1'b1;
                                     we_exec_instr     = 1'b1;
-                                    wb_data           = mov_val;
+                                    wb_data           = rf_src_val;
                                 end
                                 3'b100: begin
                                     branch_taken   = 1'b1;
                                     branch_from_wb = 1'b1;
-                                    wb_data        = mov_val;
                                 end
                                 3'b101: begin
                                     raw_isr_load_en    = 1'b1;
                                     isr_load_use_eff_c = 1'b0;
-                                    wb_data            = mov_val;
+                                    wb_data            = rf_src_val;
                                 end
                                 3'b110: begin
                                     raw_osr_load_en  = 1'b1;
                                     osr_load_from_tx = 1'b0;
-                                    wb_data          = mov_val;
+                                    wb_data          = rf_src_val;
                                 end
                                 default: ;
                             endcase
@@ -501,7 +480,6 @@ module pe_core_exec (
                             3'b000: begin // PINS
                                 pin_wr_to_out         = 1'b1;
                                 pin_wr_use_set        = 1'b1;
-                                wb_data               = {11'd0, inst_opnd[4:0]};
                                 plse_set_bypass_valid = 1'b1;
                             end
                             3'b001: begin
@@ -515,7 +493,6 @@ module pe_core_exec (
                             3'b100: begin // PINDIRS
                                 pin_wr_to_oe   = 1'b1;
                                 pin_wr_use_set = 1'b1;
-                                wb_data        = {11'd0, inst_opnd[4:0]};
                             end
                             3'b110: begin // XBAR_OD_LSB
                                 xbar_od_lsb_wr = 1'b1;
@@ -1054,7 +1031,8 @@ module pe_core #(
     wire [4:0]  inst_delay   = active_instr[20:16];
     wire [3:0]  inst_op      = active_instr[15:12];
     wire [11:0] inst_opnd    = active_instr[11:0];
-    wire [4:0]  eff_in_c     = (inst_opnd[4:0] == 5'd0 || inst_opnd[4:0] > 5'd16) ? 5'd16 : inst_opnd[4:0];
+    wire [4:0]  eff_in_c     = {inst_opnd[4] || (inst_opnd[3:0] == 4'd0),
+                                inst_opnd[4] ? 4'd0 : inst_opnd[3:0]};
 
     logic        osr_pre_refill_en;
     logic [4:0]  osr_shift_cnt;
@@ -1140,6 +1118,26 @@ module pe_core #(
             4'd9:    rf_src_val = cfg_timestamp;
             4'd10:   rf_src_val = prng_lo_in;
             default: rf_src_val = 16'd0;
+        endcase
+    end
+
+    function automatic logic [15:0] bitrev16_core(input logic [15:0] v);
+        integer b;
+        for (b = 0; b < 16; b = b + 1) begin
+            bitrev16_core[b] = v[15 - b];
+        end
+    endfunction
+
+    // Apply MOV transform outside pe_core_exec so PINS/PINDIRS, branch_target, and
+    // plse_set_bypass_val stay completely off core_add_sub (BUG-52).
+    wire [1:0]   mov_op_eff = (inst_op == 4'b0101) ? inst_opnd[8:7] : 2'b00;
+    logic [15:0] exec_rf_src_val;
+    always_comb begin : comb_exec_rf_src
+        case (mov_op_eff)
+            2'b01:   exec_rf_src_val = ~rf_src_val;
+            2'b10:   exec_rf_src_val = bitrev16_core(rf_src_val);
+            2'b11:   exec_rf_src_val = {rf_src_val[7:0], rf_src_val[15:8]};
+            default: exec_rf_src_val = rf_src_val;
         endcase
     end
 
@@ -1241,7 +1239,7 @@ module pe_core #(
         .sram_parity_err_out    (sram_parity_err_out),
         .rx_ovf_out             (rx_ovf_out),
         .pin_bit_sel            (pin_bit_sel),
-        .rf_src_val             (rf_src_val),
+        .rf_src_val             (exec_rf_src_val),
         .irq_flags_in           (irq_flags_in),
         .ext_trig_in            (ext_trig_in),
         .plse_pat_status        (plse_pat_status),
@@ -1306,8 +1304,13 @@ module pe_core #(
         .prng_step_pulse        (prng_step_pulse)
     );
 
+    // Adder-free fast writeback for PINS/PINDIRS, OUT/MOV PC, and PLSE set-bypass (BUG-52)
+    wire [14:0] fast_pin_data = (inst_op == 4'b0110) ? {10'd0, inst_opnd[4:0]} :
+                                (inst_op == 4'b0101) ? exec_rf_src_val[14:0] :
+                                                       osr_shifted_val[14:0];
+
     // Lightweight decoded outputs (kept outside pe_core_exec to avoid insbuf & boundary bloat)
-    assign branch_target        = branch_taken ? (branch_from_wb ? wb_data[8:0] : inst_opnd[8:0]) : 9'd0;
+    assign branch_target        = branch_taken ? (branch_from_wb ? fast_pin_data[8:0] : inst_opnd[8:0]) : 9'd0;
     assign rx_wdata             = rx_wdata_use_next ? isr_next_val : isr;
     assign chain_tx_push        = raw_chain_tx_push;
     assign chain_tx_wdata       = isr;
@@ -1319,7 +1322,7 @@ module pe_core #(
     assign plse_tx_bit_val      = plse_tx_bit_valid ? osr_shifted_val[0] : 1'b0;
     assign plse_tx_delay        = inst_delay;
     assign plse_rx_push_blk     = (autopush && isr_full_thresh && rx_fifo_full);
-    assign plse_set_bypass_val  = plse_set_bypass_valid ? wb_data[1:0] : 2'd0;
+    assign plse_set_bypass_val  = plse_set_bypass_valid ? fast_pin_data[1:0] : 2'd0;
     assign plse_inline_ctrl_val = plse_inline_ctrl_valid ? inst_opnd[4:0] : 5'd0;
     assign xbar_od_lsb_val      = xbar_od_lsb_wr ? inst_opnd[4:0] : 5'd0;
     assign inj_ctrl_cmd         = inj_ctrl_valid ? inst_opnd[11:9] : 3'd0;
@@ -1369,7 +1372,7 @@ module pe_core #(
                 pin_wr_mask_24[pb] = (pb[4:0] >= pin_wr_base) && (pb[5:0] < pin_wr_end);
             end
             pin_wr_val_24 = (pin_wr_base < 5'd24)
-                            ? (({9'd0, wb_data[14:0]} << pin_wr_base) & pin_wr_mask_24)
+                            ? (({9'd0, fast_pin_data} << pin_wr_base) & pin_wr_mask_24)
                             : 24'd0;
             if (pin_wr_to_out) begin
                 next_pin_out_mask = next_pin_out_mask | pin_wr_mask_24;

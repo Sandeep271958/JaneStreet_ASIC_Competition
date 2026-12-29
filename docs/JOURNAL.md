@@ -865,3 +865,23 @@
 - **Fix Applied (`BUG-51`, `src/pe_core.sv` ONLY; zero `config.json`/SDC/PDN/floorplan/`pe_fetch.sv`/SRAM tie changes):**
   - Refactored `pe_core_exec` to a lean write-enable / shared-`wb_data[15:0]` boundary (~`70%` fewer ports), moved `comb_pin_apply` (side-set + thermometer mask + shared 24b shifter) and lightweight decoded/passthrough outputs into `pe_core`, and removed redundant `if (raw_core_clk_en)` hold-muxing in `pe_core`'s `always_ff`.
 - **Next Gate:** Run full local verification, push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` green, then launch **GDS Attempt #14**.
+
+## 2026-12-29 — Phase 1B Attempt #14 Physical Breakthrough (`52397272370`) & `BUG-52` `nom_slow` r2r Closure (Attempt #15)
+
+- **Attempt #14 Result (`8c18a1c`, `2h04m`, simulated):** Reached Step `77-misc-reportmanufacturability` / `final/` and **passed every physical, routing, DRC, LVS, PDN, hold, slew, cap, antenna, overlap, and `ena` check**:
+  - `25,080` Yosys cells (`-1,463` vs `v3.5`), **`92,909` GPL pins** (`<= 98,000`), `1,409,911 µm` Final HPWL, **`0/0/0` GRT overflow in 12 s (`Metal3 = 69.10%`)**, `2,277,089 µm` DRT WL (`-161.1k µm` vs `v3.5`), `34,408` final stdcells (`59.59%` util).
+  - `0` DRT DRC, `0` KLayout DRC, `0` Netgen LVS, `0` Antenna, `0` Magic illegal overlap, `0` Max Slew, `0` Max Cap, `1` soft fanout (`antennanp`), `flow__errors__count = 0`.
+  - `100%` PDN (`PSM-0040` on `VPWR` & `VGND`, worst IR drop **`0.659 mV` / `0.05%` VPWR**, **`0.528 mV` / `0.04%` VGND**).
+  - `0` hold violations across all 3 corners (`nom_fast` hold WS **`+0.1994 ns`** >= `+0.15 ns` target); `0` `ena` setup violations (worst `ena` rank `#124` at **`+1.163 ns`**); `nom_typ` **`+5.193 ns` (`87.2 MHz`)**; `nom_fast` **`+8.497 ns` (`122.4 MHz`)**.
+  - **Sole Failure:** `17` `nom_slow_1p08V_125C` r2r setup violations (`WNS = -1.3537 ns`, `TNS = -12.9800 ns`), plus Path `#23` at `+0.430 ns` (below `+0.50 ns` target).
+- **Exact Root Causes (Netlist + `60-nom_slow/max.rpt` Forensics):**
+  1. **`BUG-52a` (`6` viols `#1/#2/#8/#11/#16/#17`, worst `-1.354 ns` + Path `#25` `+0.499 ns`):** `BUG-51`'s shared `wb_data[15:0]` bus inside `pe_core_exec` merged `core_add_sub` (16-bit ripple adder) onto `comb_pin_apply` (`PINS`/`PINDIRS`, 24-bit barrel shifter -> pad FFs), `branch_target` (`OUT PC`/`MOV PC`), and `plse_set_bypass_val`, even though `core_add_sub`/`alu_res`/`cfg_timestamp` never drive pins or `branch_target`.
+  2. **`BUG-52b` (`11` viols `#3..#7/#9..#10/#12..#15`, worst `-1.139 ns`):** `(cnt == 0 || cnt > 16) ? 16 : cnt` + `comp_c = eff_c[4] ? 4'd0 : (4'd0 - eff_c[3:0])` forced serial `eff_in_c[3:0] -> eff_in_c[4] -> comp_c -> osr_shifted_val[0]` ahead of `u_plse0 -> u_crossbar -> uio_oe/uio_out`.
+  3. **`BUG-52c` (Path `#23` `+0.430 ns`):** Late `marker_any` entered the bottom of `pe_trace.sv` `trig_src_match -> trig_fires -> cap_event -> cap_do_write` (14 logic levels).
+  4. **P&R SDC:** `12.5 ns` was too loose vs `nom_slow / nom_typ = 1.571×` (`38-resizer`/`46-resizer` stopped early with `0` setup buffers inserted).
+- **Fixes Applied (`BUG-52`, 100% bit-exact, zero `config.json`/`constraint.sdc`/PDN/floorplan/`pe_fetch.sv`/`pe_assert.sv`/SRAM tie changes):**
+  1. `src/pe_core.sv`: Moved `MOV` transform outside `pe_core_exec` and drove `comb_pin_apply`, `branch_target`, and `plse_set_bypass_val` from adder-free `fast_pin_data[14:0]`, completely severing `core_add_sub` from pins/PC; replaced `eff_in_c` with direct non-serial form.
+  2. `src/pe_shifter.sv`: Replaced `eff_osr_c`/`eff_isr_c`/`comp_c` with direct non-serial `eff_lo = cnt[4] ? 4'd0 : cnt[3:0]` and `comp_c = 4'd0 - eff_lo` (proved exact across `32/32` inputs).
+  3. `src/pe_trace.sv`: Shannon-factored `marker_any` out of `trig_src_match` and `cap_do_write` (proved exact across `4,096/4,096` states).
+  4. `src/constraint_pnr.sdc`: Restored `v3.5-t35-green`'s `11.0 ns` P&R clock (`set_input_delay`/`set_output_delay` `-max 2.20`).
+- **Next Gate:** Run full local lint + verification suite, push `s3/uplse-v36`, confirm `docs.yaml` & `test.yaml` green, then launch **GDS Attempt #15**.
