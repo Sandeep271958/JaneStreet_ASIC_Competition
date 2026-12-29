@@ -487,10 +487,28 @@ All pre-silicon synthesis, placement, routing, STA, IR-drop, DRC/LVS, and simula
    - `62-openroad-irdropreport` evaluated **`nom_typ_1p20V_25C`** (`1.20 V` `VPWR`, `0.00 V` `VGND`) against **`src/constraint_pnr.sdc` (`11.0 ns` = `90.9 MHz`, 1.51× conservative vs `60.0 MHz`)** using OpenSTA **default vectorless switching activity** (no VCD/SAIF): total power **`33.0 mW`** (`3.30e-02 W`) → `VPWR` worst drop **`0.508 mV` (`0.04%`, avg `0.108 mV`)**, `VGND` worst drop **`0.399 mV` (`0.03%`, avg `0.106 mV`)**.
    - At sign-off **`60.0 MHz`** (`src/constraint.sdc`, `61-openroad-stapostpnr/*/power.rpt`), vectorless total power is: `nom_typ` = **`21.83 mW`** (`15.02 mW` internal `68.8%` / `6.77 mW` switching `31.0%` / `0.033 mW` leakage `0.1%`), `nom_slow` = **`17.37 mW`**, `nom_fast` = **`27.23 mW`**.
 
-3. **Final-ODB Post-Stripe `check_power_grid` Verification (`tools/check_gds_signoff.py --require-odb-pg`):**
-   - *Pending CI `gate2-pd-audit` execution (populated immediately after `test.yaml` completes).*
+3. **Final-ODB Post-Stripe `check_power_grid` Verification (`tools/check_gds_signoff.py --require-odb-pg`, CI `52599717582`, Job `162762153807`):**
+   - Executed read-only in `ghcr.io/librelane/librelane:3.1.0` directly on Attempt #17's final post-stripe database (`runs/wokwi/final/odb/tt_um_sandeep271958_uplse.odb`):
+     - `[INFO PSM-0040] All shapes on net VPWR are connected.`
+     - `[INFO PSM-0040] All shapes on net VGND are connected.`
+     - **`0` unconnected shapes, `0` `PSM-*` errors (`SIGNOFF GATE PASSED`)** — independently confirming the post-stripe `OpenROAD.IRDropReport` result.
 
-4. **Read-Only OpenSTA Timing Derate Sensitivity (`tools/sta_derate_audit.py`, `src/constraint.sdc` `16.667 ns` / `60.0 MHz`, Attempt #17 Post-RCX SPEF/Netlist, Nominal-RC):**
-   - *Pending CI `gate2-pd-audit` execution (populated immediately after `test.yaml` completes).*
+4. **Read-Only OpenSTA 3.1.0 Timing Derate Sensitivity (`tools/sta_derate_audit.py`, CI `52599717582`, Job `162762153807`, `src/constraint.sdc` `16.667 ns` / `60.0 MHz`, Attempt #17 Post-RCX SPEF/Netlist, Simulated, Nominal-RC):**
+   - Executed read-only on `runs/wokwi/final/nl/tt_um_sandeep271958_uplse.nl.v` + `runs/wokwi/final/spef/nom/tt_um_sandeep271958_uplse.nom.spef` using exact Attempt #17 PDK Liberty corners (`e73adb4045731ddec21634146d536380057f6a26`):
+
+   | Corner | Early / Late Derate | Full Setup WNS (`Fmax`) | Setup TNS | Full Hold WNS | Hold TNS |
+   | :--- | :---: | :---: | :---: | :---: | :---: |
+   | `nom_slow_1p08V_125C` | `1.00/1.00` | **`+1.3422 ns`** (`65.25 MHz`) | `+0.0000 ns` | **`+0.5397 ns`** | `+0.0000 ns` |
+   | `nom_slow_1p08V_125C` | `0.95/1.05` | **`+0.5080 ns`** (`61.89 MHz`) | `+0.0000 ns` | **`+0.4034 ns`** | `+0.0000 ns` |
+   | `nom_slow_1p08V_125C` | `0.90/1.10` | **`-0.3261 ns`** (`58.85 MHz`) | `-0.3517 ns` | **`+0.2657 ns`** | `+0.0000 ns` |
+   | `nom_typ_1p20V_25C` | `1.00/1.00` | **`+6.9099 ns`** (`102.49 MHz`) | `+0.0000 ns` | **`+0.3620 ns`** | `+0.0000 ns` |
+   | `nom_typ_1p20V_25C` | `0.95/1.05` | **`+6.4519 ns`** (`97.89 MHz`) | `+0.0000 ns` | **`+0.2812 ns`** | `+0.0000 ns` |
+   | `nom_typ_1p20V_25C` | `0.90/1.10` | **`+5.9224 ns`** (`93.07 MHz`) | `+0.0000 ns` | **`+0.1693 ns`** | `+0.0000 ns` |
+   | `nom_fast_1p32V_m40C` | `1.00/1.00` | **`+9.2095 ns`** (`134.09 MHz`) | `+0.0000 ns` | **`+0.2116 ns`** | `+0.0000 ns` |
+   | `nom_fast_1p32V_m40C` | `0.95/1.05` | **`+8.9492 ns`** (`129.57 MHz`) | `+0.0000 ns` | **`+0.1559 ns`** | `+0.0000 ns` |
+   | `nom_fast_1p32V_m40C` | `0.90/1.10` | **`+8.6888 ns`** (`125.34 MHz`) | `+0.0000 ns` | **`+0.0931 ns`** | `+0.0000 ns` |
+
+   - **Baseline Cross-Check:** `1.00/1.00` matches official `STAPostPNR` (`60-summary.rpt`) with **`delta = +0.0000 ns`** on both `nom_slow` setup (`+1.3422 ns`, worst path is core r2r `_42704_ -> _42209_`) and `nom_fast` hold (`+0.2116 ns`). *(Note: `sta_derate_audit.py`'s secondary `report_checks -from [all_registers]` regex column is omitted above; `Full Setup WNS` / `Full Hold WNS` from `report_worst_slack` are authoritative.)*
+   - **OCV Assessment:** Under **±5% OCV (`0.95/1.05`)**, all 3 nominal-RC corners remain strictly positive (`+0.5080 ns` worst setup, `+0.1559 ns` worst hold, `0.0000 ns` TNS). Under aggressive **±10% OCV (`0.90/1.10`)**, hold remains positive everywhere (`+0.0931 ns` `nom_fast`) while `nom_slow` setup reaches `58.85 MHz` (`-0.3261 ns` WNS, `-0.3517 ns` TNS; easily absorbed by `48`/`49.152 MHz` clock-as-parameter if needed).
 
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
