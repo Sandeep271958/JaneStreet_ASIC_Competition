@@ -130,7 +130,7 @@ class TbStateOut(ctypes.Structure):
 def find_verilator() -> str:
     candidates = [
         os.environ.get("VERILATOR", ""),
-        "/Users/mouryasaisandeep/verilator/bin/verilator",
+        os.path.expanduser("~/verilator/bin/verilator"),
         "verilator",
     ]
     for cand in candidates:

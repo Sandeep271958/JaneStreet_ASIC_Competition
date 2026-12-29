@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Strict LibreLane GDS sign-off metrics gate for CI (T2.2a+).
+"""Strict LibreLane GDS sign-off metrics gate for CI (T2.2a+) & Gate 2 ODB PDN audit.
 
 Fails the workflow if any physical, timing, PDN, DRC, LVS, overlap, slew, or cap
-violation is non-zero in `runs/wokwi/final/metrics.json`.
+violation is non-zero in `runs/wokwi/final/metrics.json`. Optionally runs a
+read-only OpenROAD `check_power_grid -net VPWR/VGND` verification directly on
+the final `.odb` database when `--odb` or `--require-odb-pg` is specified.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ZERO_REQUIRED_KEYS = [
@@ -32,7 +38,7 @@ OPTIONAL_ZERO_KEYS = [
 # max_slew == 0 and max_cap == 0. Cap this count to catch runaway unbuffered nets.
 MAX_SOFT_FANOUT_VIOS = 15
 MAX_IR_DROP_VOLTS = 0.06
-PSM_ERROR_CODES = ("PSM-0038", "PSM-0039", "PSM-0043", "PSM-0069")
+PSM_ERROR_CODES = ("PSM-0038", "PSM-0039", "PSM-0043", "PSM-0069", "PSM-0076")
 
 
 def check_post_stripe_pdn(metrics_path: Path, data: dict, failures: list[str]) -> None:
@@ -76,8 +82,116 @@ def check_post_stripe_pdn(metrics_path: Path, data: dict, failures: list[str]) -
             failures.append(f"{k} = {val} V exceeds {MAX_IR_DROP_VOLTS} V (5% of 1.2 V)")
 
 
+def _discover_final_odb(metrics_path: Path, explicit_odb: Path | None) -> Path | None:
+    if explicit_odb is not None:
+        return explicit_odb
+    odb_dir = metrics_path.parent / "odb"
+    if odb_dir.is_dir():
+        candidates = sorted(odb_dir.glob("*.odb"))
+        if candidates:
+            return candidates[0]
+    return None
+
+
+def check_final_odb_power_grid(
+    metrics_path: Path,
+    explicit_odb: Path | None,
+    require: bool,
+    failures: list[str],
+) -> None:
+    """Run read-only OpenROAD check_power_grid on VPWR and VGND in the final ODB."""
+    odb_path = _discover_final_odb(metrics_path, explicit_odb)
+    if odb_path is None or not odb_path.exists():
+        msg = f"Final ODB not found for post-stripe check_power_grid: {odb_path}"
+        if require:
+            failures.append(msg)
+        elif explicit_odb is not None:
+            failures.append(msg)
+        return
+
+    openroad_bin = shutil.which("openroad")
+    if openroad_bin is None:
+        msg = f"openroad binary not found in PATH for read-only ODB check_power_grid ({odb_path})"
+        if require:
+            failures.append(msg)
+        else:
+            print(f"  [info] Skipping final-ODB check_power_grid: {msg}")
+        return
+
+    tcl = "\n".join(
+        [
+            f"read_db {{{odb_path.resolve()}}}",
+            'puts "=== ODB CHECK_POWER_GRID VPWR ==="',
+            "check_power_grid -net VPWR",
+            'puts "=== ODB CHECK_POWER_GRID VGND ==="',
+            "check_power_grid -net VGND",
+            "exit 0",
+        ]
+    ) + "\n"
+
+    print(f"  [pdn-odb] Running read-only OpenROAD check_power_grid on: {odb_path}")
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".tcl", delete=False) as tf:
+        tf.write(tcl)
+        tcl_path = Path(tf.name)
+
+    try:
+        proc = subprocess.run(
+            [openroad_bin, "-no_splash", "-exit", str(tcl_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        tcl_path.unlink(missing_ok=True)
+
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    for line in combined.splitlines():
+        if any(tag in line for tag in ("=== ODB CHECK_POWER_GRID", "PSM-", "[ERROR", "[WARNING")):
+            print(f"  [pdn-odb] {line}")
+
+    if proc.returncode != 0:
+        failures.append(f"OpenROAD check_power_grid exited with status {proc.returncode}")
+        return
+
+    for net in ("VPWR", "VGND"):
+        marker = f"[INFO PSM-0040] All shapes on net {net} are connected"
+        if marker not in combined:
+            failures.append(f"Final-ODB check_power_grid missing confirmation: {marker}")
+
+    for code in PSM_ERROR_CODES:
+        count = combined.count(code)
+        if count > 0:
+            failures.append(f"Final-ODB check_power_grid reported {count} {code} diagnostic(s)")
+
+    if "[ERROR" in combined:
+        failures.append("Final-ODB check_power_grid emitted OpenROAD [ERROR] message(s)")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "metrics_path",
+        nargs="?",
+        default="runs/wokwi/final/metrics.json",
+        help="Path to LibreLane final/metrics.json",
+    )
+    parser.add_argument(
+        "--odb",
+        type=Path,
+        default=None,
+        help="Optional explicit path to final post-stripe .odb for check_power_grid",
+    )
+    parser.add_argument(
+        "--require-odb-pg",
+        action="store_true",
+        help="Fail if OpenROAD or final .odb is unavailable for read-only check_power_grid",
+    )
+    return parser.parse_args()
+
+
 def main() -> int:
-    metrics_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("runs/wokwi/final/metrics.json")
+    args = parse_args()
+    metrics_path = Path(args.metrics_path)
     if not metrics_path.exists():
         print(f"ERROR: Metrics file not found: {metrics_path}", file=sys.stderr)
         return 1
@@ -102,6 +216,7 @@ def main() -> int:
                 failures.append(f"{key} = {val} (expected 0)")
 
     check_post_stripe_pdn(metrics_path, data, failures)
+    check_final_odb_power_grid(metrics_path, args.odb, args.require_odb_pg, failures)
 
     fanout_val = data.get("design__max_fanout_violation__count")
     if fanout_val is None:

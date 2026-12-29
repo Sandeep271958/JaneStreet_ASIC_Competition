@@ -119,7 +119,7 @@ def _find_verilator() -> str:
     if env_bin and Path(env_bin).exists():
         return env_bin
     for cand in [
-        "/Users/mouryasaisandeep/verilator/bin/verilator",
+        os.path.expanduser("~/verilator/bin/verilator"),
         shutil.which("verilator") or "",
     ]:
         if cand and Path(cand).exists():

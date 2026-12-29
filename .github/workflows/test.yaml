@@ -128,3 +128,118 @@ jobs:
         with:
           name: cocotb-rtl-results
           path: test/results.xml
+
+  gate2-pd-audit:
+    if: contains(github.event.head_commit.message, '[run-gate2-audit]') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup IHP sg13cmos5l PDK (exact Attempt #17 version)
+        uses: TinyTapeout/ciel-action@v1
+        with:
+          pdk_name: ihp-sg13cmos5l
+          pdk_version: e73adb4045731ddec21634146d536380057f6a26
+          pdk_root: /home/runner/pdk
+
+      - name: Download Attempt #17 GDS_logs artifact (Run 52513514220)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p audit_gds
+          gh run download 52513514220 -n GDS_logs -D audit_gds
+          echo "=== Discovered final/ artifacts ==="
+          find audit_gds -maxdepth 6 -path '*/final/*' | sort | head -n 40
+
+      - name: Run read-only OpenSTA derate audit & final-ODB check_power_grid
+        run: |
+          PDK_DIR=$(find /home/runner/pdk -maxdepth 5 -type d -name ihp-sg13cmos5l | head -n 1)
+          test -n "$PDK_DIR"
+          RESOLVED_PDK_ROOT=$(dirname "$PDK_DIR")
+          echo "Resolved PDK_ROOT: $RESOLVED_PDK_ROOT"
+
+          NL_PATH=$(find audit_gds -path '*/final/nl/*.nl.v' | head -n 1)
+          SPEF_PATH=$(find audit_gds -path '*/final/spef/nom/*.nom.spef' | head -n 1)
+          ODB_PATH=$(find audit_gds -path '*/final/odb/*.odb' | head -n 1)
+          METRICS_PATH=$(find audit_gds -path '*/final/metrics.json' | head -n 1)
+          echo "NL=$NL_PATH"
+          echo "SPEF=$SPEF_PATH"
+          echo "ODB=$ODB_PATH"
+          echo "METRICS=$METRICS_PATH"
+          test -n "$NL_PATH" && test -n "$SPEF_PATH" && test -n "$ODB_PATH" && test -n "$METRICS_PATH"
+
+          docker run --rm --entrypoint "" \
+            -v "$PWD:/work" \
+            -v "$RESOLVED_PDK_ROOT:/pdk:ro" \
+            -w /work \
+            ghcr.io/librelane/librelane:3.1.0 \
+            bash -lc "set -euo pipefail; \
+              python3 /work/tools/sta_derate_audit.py \
+                --netlist '/work/${NL_PATH}' \
+                --spef '/work/${SPEF_PATH}' \
+                --sdc /work/src/constraint.sdc \
+                --pdk-root /pdk; \
+              echo ''; \
+              python3 /work/tools/check_gds_signoff.py '/work/${METRICS_PATH}' \
+                --odb '/work/${ODB_PATH}' \
+                --require-odb-pg"
+
+  gate2-gl-audit:
+    if: contains(github.event.head_commit.message, '[run-gate2-audit]') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Cocotb & Tiny Tapeout Icarus Verilog v13.0
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make wget
+          wget -q https://github.com/TinyTapeout/iverilog/releases/download/v13.0/iverilog_13.0-1_amd64.deb
+          sudo apt-get install -y ./iverilog_13.0-1_amd64.deb
+          rm -f iverilog_13.0-1_amd64.deb
+          iverilog -V | head -n 2
+          python3 -m pip install --no-cache-dir -r test/requirements.txt
+
+      - name: Setup IHP sg13cmos5l PDK (exact Attempt #17 version)
+        uses: TinyTapeout/ciel-action@v1
+        with:
+          pdk_name: ihp-sg13cmos5l
+          pdk_version: e73adb4045731ddec21634146d536380057f6a26
+          pdk_root: /home/runner/pdk
+
+      - name: Download Attempt #17 tt_submission netlist (Run 52513514220)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p audit_tt
+          gh run download 52513514220 -n tt_submission -D audit_tt
+          NL_FILE=$(find audit_tt -name 'tt_um_sandeep271958_uplse*.v' | head -n 1)
+          test -n "$NL_FILE"
+          echo "Using frozen GL netlist: $NL_FILE"
+          cp "$NL_FILE" test/gate_level_netlist.v
+          sha256sum test/gate_level_netlist.v
+
+      - name: Run 4-state Gate-Level Audit (test_xscrub_gl + test_firmware_reflex_gl)
+        run: |
+          PDK_DIR=$(find /home/runner/pdk -maxdepth 5 -type d -name ihp-sg13cmos5l | head -n 1)
+          test -n "$PDK_DIR"
+          RESOLVED_PDK_ROOT=$(dirname "$PDK_DIR")
+          echo "Resolved PDK_ROOT: $RESOLVED_PDK_ROOT"
+          export PYTHONUNBUFFERED=1
+          PDK_ROOT="$RESOLVED_PDK_ROOT" PDK=ihp-sg13cmos5l make -C test GATES=yes SIM=icarus MODULE=test_gate2_gl_audit
+          python3 -m cocotb_tools.check_results test/results.xml
