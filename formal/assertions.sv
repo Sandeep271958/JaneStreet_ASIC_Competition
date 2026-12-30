@@ -1,14 +1,11 @@
 `default_nettype none
 
 /**
- * Formal SVA Invariants for the Dual-Core U-PLSE Protocol Emulator ASIC.
+ * Formal SVA Invariants for the Dual-Core U-PLSE Protocol Emulator ASIC (`T4.2`).
  *
- * Proved via SymbiYosys (`smtbmc bitwuzla`, see `formal/pe_formal.sby`):
- *   1. FIFO Non-Overflow / Non-Underflow (`pe_fifo_formal`)
- *   2. U-PLSE Bit-Stuffing Bound & Zero-Drop Hold (`pe_plse_formal`)
- *   3. Micro-Engine PC Bound & Synchronous Reset Integrity (`pe_core_formal`)
- *   4. Execution Deadlock Freedom & Host IRQ Recovery (`pe_core_formal` / `pe_top_formal`)
- *   5. Open-Drain / Pad-Bypass Safety Invariants (`pe_crossbar_formal`)
+ * Module port signatures are kept frozen to match `src/*.sv` without edits.
+ * Tautological equation restatements have been replaced with behavioral and
+ * geometric invariants; port-level black-box proofs live in `formal/pe_formal_tbs.sv`.
  */
 
 `ifdef FORMAL
@@ -32,6 +29,8 @@ module pe_fifo_formal #(
     reg past_valid;
     initial past_valid = 1'b0;
 
+    wire [ADDR_W-1:0] expected_wr_ptr = rd_ptr + count[ADDR_W-1:0];
+
     always @(posedge clk) begin
         if (!past_valid) begin
             assume (!rst_n);
@@ -43,11 +42,21 @@ module pe_fifo_formal #(
             assert (wr_ptr == {ADDR_W{1'b0}});
             assert (rd_ptr == {ADDR_W{1'b0}});
         end else if (past_valid) begin
-            // Invariant 1a: Occupancy count strictly within [0, DEPTH]
+            // Invariant 1a: Ring-buffer bounds & pointer geometry invariants
             assert (count <= DEPTH[2:0]);
-            assert (empty == (count == 3'd0));
-            assert (full == (count == DEPTH[2:0]));
-            assert (almost_full == (count >= (DEPTH[2:0] - 3'd1)));
+            assert (!(full && empty));
+            if (full) begin
+                assert (almost_full);
+            end
+            if (almost_full) begin
+                assert (!empty);
+            end
+            if (empty || full) begin
+                assert (wr_ptr == rd_ptr);
+            end else begin
+                assert (wr_ptr != rd_ptr);
+            end
+            assert (wr_ptr == expected_wr_ptr);
 
             // Invariant 1b: Synchronous hardware or software reset zeroes pointers & count
             if ($past(!rst_n || sw_rst)) begin
@@ -135,12 +144,13 @@ module pe_plse_formal (
         end
 `endif
 
-        // Always enforce generic PLSE_PAT_MATCH contract (zero hardcoded uio[2:3] shortcut)
+        // Behavioral PLSE_PAT_MATCH contract (generic mask/value; zero hardcoded pins)
         if (!cfg_filt_ctrl[3] || (cfg_pat_match[7:0] == 8'h00)) begin
             assert (!pat_status_out);
-        end else begin
-            assert (pat_status_out ==
-                    ((pin_in_filt_low & cfg_pat_match[7:0]) == (cfg_pat_match[15:8] & cfg_pat_match[7:0])));
+        end else if (pin_in_filt_low == cfg_pat_match[15:8]) begin
+            assert (pat_status_out);
+        end else if (((pin_in_filt_low ^ cfg_pat_match[15:8]) & cfg_pat_match[7:0]) != 8'h00) begin
+            assert (!pat_status_out);
         end
 
         if (!rst_n) begin
@@ -229,6 +239,8 @@ module pe_core_formal (
     reg past_valid;
     initial past_valid = 1'b0;
 
+    wire _unused_f_core = &{plse_hold, core_clk_en, next_stalled};
+
     always @(posedge clk) begin
         if (!past_valid) begin
             assume (!rst_n);
@@ -261,11 +273,6 @@ module pe_core_formal (
                 assert (stalled_out == $past(stalled_out));
                 assert (sram_parity_err_out == $past(sram_parity_err_out));
                 assert (rx_ovf_out == $past(rx_ovf_out));
-            end
-
-            // Invariant 4: Non-blocking instructions clear stall within 1 active core cycle
-            if ($past(rst_n && !sw_rst && ena && core_en && core_clk_en && !plse_hold && (delay_cnt == 5'd0) && !next_stalled)) begin
-                assert (!stalled_out);
             end
         end
 

@@ -45,7 +45,22 @@ jobs:
           verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_prng src/pe_prng.sv
           verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_assert src/pe_assert.sv
           verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_fetch_tb \
-            src/pe_fetch.sv formal/pe_fetch_tb.sv
+            src/pe_host_spi.sv src/pe_fetch.sv formal/pe_fetch_tb.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL -DFIFO_ORDER_BMC --assert -Isrc --top-module pe_fifo_tb \
+            src/pe_fifo.sv formal/assertions.sv formal/pe_formal_tbs.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_crossbar_tb \
+            src/pe_crossbar.sv formal/assertions.sv formal/pe_formal_tbs.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_host_spi_tb \
+            src/pe_host_spi.sv formal/pe_formal_tbs.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_assert_tb \
+            src/pe_assert.sv formal/pe_formal_tbs.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_trace_tb \
+            src/pe_trace.sv formal/pe_formal_tbs.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL -DUNIT_PLSE_FORMAL --assert -Isrc --top-module pe_plse_tb \
+            src/pe_plse.sv formal/assertions.sv formal/pe_formal_tbs.sv
+          verilator --lint-only -Wall -Wno-DECLFILENAME -DFORMAL --assert -Isrc --top-module pe_core_tb \
+            src/pe_fifo.sv src/pe_shifter.sv src/pe_fetch.sv src/pe_core.sv formal/assertions.sv formal/pe_formal_tbs.sv
+          python3 formal/run_neg_controls.py --lint-only --verilator verilator
 
       - name: Run Native Verilator differential protocol suite
         run: |
@@ -73,12 +88,13 @@ jobs:
           rm -f oss-cad.tgz
           echo "$PWD/oss-cad-suite/bin" >> $GITHUB_PATH
 
-      - name: Run formal bounded model checking and cover proofs
+      - name: Run formal proofs, cover witnesses, and 9 planted-bug negative controls
         run: |
           export PYTHONUNBUFFERED=1
           which sby yosys bitwuzla yices-smt2 z3 || true
-          sby -f formal/pe_formal.sby
           sby -f formal/pe_fetch.sby
+          sby -f formal/pe_formal.sby
+          python3 formal/run_neg_controls.py
           python3 tools/linecode_verify.py --check-all --z3
           python3 test/test_linecode_verify.py
 
