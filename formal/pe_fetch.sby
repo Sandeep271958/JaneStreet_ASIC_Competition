@@ -6,7 +6,7 @@ fetch_cover
 fetch_prove: mode prove
 fetch_prove: depth 10
 fetch_cover: mode cover
-fetch_cover: depth 56
+fetch_cover: depth 48
 
 [engines]
 smtbmc bitwuzla

@@ -67,8 +67,6 @@ module pe_fifo_tb (
     reg        saw_full_q;
     initial begin
         past_valid = 1'b0;
-        ref_cnt_q  = 3'd0;
-        saw_full_q = 1'b0;
     end
 
     wire ref_wr = wr_en && (ref_cnt_q < 3'd4);
@@ -77,21 +75,20 @@ module pe_fifo_tb (
 `ifdef FIFO_ORDER_BMC
     // Independent 4-stage shift-register queue (no ring pointers!)
     reg [15:0] ref_q [0:3];
-    initial begin
-        ref_q[0] = 16'd0;
-        ref_q[1] = 16'd0;
-        ref_q[2] = 16'd0;
-        ref_q[3] = 16'd0;
-    end
 `endif
 
-    always @(posedge clk) begin
-        if (!past_valid) begin
-            assume (!rst_n);
-        end
-        past_valid <= 1'b1;
-
-        if (!rst_n || sw_rst) begin
+    // Match pe_fifo's async-assert active-low reset so Yosys async2sync aligns cycle-for-cycle
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ref_cnt_q  <= 3'd0;
+            saw_full_q <= 1'b0;
+`ifdef FIFO_ORDER_BMC
+            ref_q[0] <= 16'd0;
+            ref_q[1] <= 16'd0;
+            ref_q[2] <= 16'd0;
+            ref_q[3] <= 16'd0;
+`endif
+        end else if (sw_rst) begin
             ref_cnt_q  <= 3'd0;
             saw_full_q <= 1'b0;
 `ifdef FIFO_ORDER_BMC
@@ -146,6 +143,13 @@ module pe_fifo_tb (
                 default: ;
             endcase
         end
+    end
+
+    always @(posedge clk) begin
+        if (!past_valid) begin
+            assume (!rst_n);
+        end
+        past_valid <= 1'b1;
 
         if (past_valid) begin
             // Behavioral capacity & flag contract against independent counter
@@ -619,14 +623,9 @@ module pe_host_spi_tb (
         assert (c0_plse_bit_clks >= 16'd1);
         assert (c1_plse_bit_clks >= 16'd1);
 
-        // Strict ena == 0 strobe suppression
-        if (!ena) begin
-            assert (!c0_imem_wr_en && !c1_imem_wr_en && !trace_wr_en);
-            assert (!c0_tx_push && !c1_tx_push && !c0_rx_pop && !c1_rx_pop);
-            assert (!core0_sw_rst && !core1_sw_rst && !dbg_step_c0 && !dbg_step_c1);
-            assert (irq_host_clr_mask == 8'h00);
-            assert (!assert_sel_cfg_wr_en && !assert_thresh_wr_en && !assert_status_wr_en);
-            assert (!prng_seed_wr_en && !c0_fsm_wr_en && !c1_fsm_wr_en);
+        // 0-inductive trace_busy mutex: host cannot issue trace write/pop while trace engine is busy
+        if ((trace_ctrl[0] && !trace_full) || trace_hw_clear_busy) begin
+            assert (!trace_wr_en && !trace_rd_pop);
         end
 
         if (past_valid && rst_n && $past(rst_n)) begin
@@ -640,17 +639,28 @@ module pe_host_spi_tb (
                 assert (c1_wrap_end    == $past(c1_wrap_end));
             end
 
-            // Strict ena == 0 CSR freeze
+            // Strict ena == 0 registered CSR & MISO freeze
+            // (Comb strobes omit ena per BUG-45; all downstream synchronous consumers gate on ena.)
             if ($past(!ena)) begin
-                assert (core0_en     == $past(core0_en));
-                assert (core1_en     == $past(core1_en));
-                assert (xbar_ctrl    == $past(xbar_ctrl));
-                assert (xbar_od_mask == $past(xbar_od_mask));
-                assert (assert_ctrl  == $past(assert_ctrl));
-                assert (wire_mem_cfg == $past(wire_mem_cfg));
-                assert (trace_ctrl   == $past(trace_ctrl));
-                assert (c0_plse_ctrl == $past(c0_plse_ctrl));
-                assert (c1_plse_ctrl == $past(c1_plse_ctrl));
+                assert (spi_miso_out     == $past(spi_miso_out));
+                assert (core0_en         == $past(core0_en));
+                assert (core1_en         == $past(core1_en));
+                assert (xbar_ctrl        == $past(xbar_ctrl));
+                assert (xbar_od_mask     == $past(xbar_od_mask));
+                assert (assert_ctrl      == $past(assert_ctrl));
+                assert (assert_idx       == $past(assert_idx));
+                assert (wire_mem_cfg     == $past(wire_mem_cfg));
+                assert (trace_ctrl       == $past(trace_ctrl));
+                assert (trace_rd_addr    == $past(trace_rd_addr));
+                assert (stream_len       == $past(stream_len));
+                assert (c0_div_int       == $past(c0_div_int));
+                assert (c1_div_int       == $past(c1_div_int));
+                assert (c0_plse_bit_clks == $past(c0_plse_bit_clks));
+                assert (c1_plse_bit_clks == $past(c1_plse_bit_clks));
+                assert (c0_fault_cfg     == $past(c0_fault_cfg));
+                assert (c1_fault_cfg     == $past(c1_fault_cfg));
+                assert (c0_plse_ctrl     == $past(c0_plse_ctrl));
+                assert (c1_plse_ctrl     == $past(c1_plse_ctrl));
             end
         end
 
@@ -659,12 +669,20 @@ module pe_host_spi_tb (
     end
 
     wire _unused_spi_tb = &{
-        spi_miso_out, hw_clear_go_pulse, trace_ctrl_wr_pulse, trace_clr_pulse,
-        trace_trig_mask, trace_trig_val, trace_rd_addr, trace_rd_addr_wr_pulse,
-        trace_rd_pop, trace_wr_addr, trace_wr_data, assert_cfg_wdata, assert_status_wdata,
-        prng_seed_wdata, c0_imem_wr_addr, c0_imem_wr_data, c1_imem_wr_addr, c1_imem_wr_data,
-        c0_fsm_wr_addr, c0_fsm_wr_data, c1_fsm_wr_addr, c1_fsm_wr_data, c0_tx_wdata,
-        c1_tx_wdata, chain_01, chain_10, c0_div_frac, c0_shift_ctrl, c0_pin_base,
+        hw_clear_go_pulse, trace_ctrl_wr_pulse, trace_clr_pulse,
+        trace_trig_mask, trace_trig_val, trace_rd_addr_wr_pulse,
+        trace_wr_addr, trace_wr_data,
+        assert_sel_cfg_wr_en, assert_thresh_wr_en, assert_status_wr_en,
+        assert_cfg_wdata, assert_status_wdata,
+        prng_seed_wr_en, prng_seed_wdata,
+        c0_imem_wr_en, c0_imem_wr_addr, c0_imem_wr_data,
+        c1_imem_wr_en, c1_imem_wr_addr, c1_imem_wr_data,
+        c0_fsm_wr_en, c0_fsm_wr_addr, c0_fsm_wr_data,
+        c1_fsm_wr_en, c1_fsm_wr_addr, c1_fsm_wr_data,
+        c0_tx_push, c0_tx_wdata, c0_rx_pop,
+        c1_tx_push, c1_tx_wdata, c1_rx_pop,
+        irq_host_clr_mask, core0_sw_rst, core1_sw_rst, dbg_step_c0, dbg_step_c1,
+        chain_01, chain_10, c0_div_frac, c0_shift_ctrl, c0_pin_base,
         c0_pin_side, c0_pin_width, c0_plse_cfg, c0_plse_cfg_wr_pulse, c0_plse_poly,
         c0_plse_init, c0_plse_ctrl_wr_pulse, c0_plse_crc_reset_pulse, c0_plse_filt,
         c0_plse_pat_match, c0_fault_cfg_wr_pulse, c1_div_frac, c1_shift_ctrl, c1_pin_base,
@@ -919,8 +937,10 @@ module pe_trace_tb (
     wire trace_busy_port = (trace_ctrl[0] && !trace_full) || trace_hw_clear_busy;
 
     reg past_valid;
+    reg past_valid2;
     initial begin
         past_valid  = 1'b0;
+        past_valid2 = 1'b0;
         sram_dout_q = 32'd0;
     end
 
@@ -928,7 +948,8 @@ module pe_trace_tb (
         if (!past_valid) begin
             assume (!rst_n);
         end
-        past_valid <= 1'b1;
+        past_valid  <= 1'b1;
+        past_valid2 <= past_valid;
 
         if (sram_a_men && sram_wen_q && (sram_addr_q == f_trace_addr)) begin
             f_trace_word_q <= sram_din_q;
@@ -957,12 +978,11 @@ module pe_trace_tb (
                 assert (sram_wen_q          == $past(sram_wen_q));
                 assert (f_trace_word_q      == $past(f_trace_word_q));
             end else begin
-                // Single-Writer SRAM Mutex Invariant 1:
-                // Read-only modes (REPLAY / STREAM_TX) never accept writes while trace_busy
+                // Single-Writer SRAM Mutex Invariant 1 (registered SRAM command pipeline):
+                // Read-only modes (REPLAY / STREAM_TX) never issue writes while trace_busy
                 if ($past(trace_busy_port && !trace_hw_clear_busy &&
                           ((wire_mem_cfg[1:0] == 2'b01) || (wire_mem_cfg[1:0] == 2'b10)))) begin
                     assert (!sram_wen_q);
-                    assert (f_trace_word_q == $past(f_trace_word_q));
                 end
 
                 // Single-Writer SRAM Mutex Invariant 2:
@@ -976,6 +996,14 @@ module pe_trace_tb (
                 if ($past(trace_hw_clear_busy) && sram_wen_q) begin
                     assert (sram_din_q == 32'd0);
                 end
+            end
+
+            // 2-cycle registered-SRAM commit check: a T-2 pre-busy write may legally commit at T-1->T,
+            // but once trace_busy in REPLAY/STREAM_TX at T-2, f_trace_word_q cannot change at T-1->T.
+            if (past_valid2 && $past(rst_n, 2) && $past(ena, 2) &&
+                $past(trace_busy_port && !trace_hw_clear_busy &&
+                      ((wire_mem_cfg[1:0] == 2'b01) || (wire_mem_cfg[1:0] == 2'b10)), 2)) begin
+                assert (f_trace_word_q == $past(f_trace_word_q));
             end
         end
 

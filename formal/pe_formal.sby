@@ -32,7 +32,7 @@ crossbar_cover: depth 10
 host_spi_prove: mode prove
 host_spi_prove: depth 6
 host_spi_cover: mode cover
-host_spi_cover: depth 48
+host_spi_cover: depth 56
 prng_prove: mode prove
 prng_prove: depth 6
 prng_cover: mode cover
