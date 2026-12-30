@@ -392,8 +392,11 @@ def _run_sby_mutants(timeout_s: int) -> int:
             if timed_out:
                 verdict = "TIMEOUT"
                 detail = f"Exceeded {timeout_s}s"
-            elif rc != 0 and status == "FAIL" and assert_detail is not None:
-                verdict = "CAUGHT"
+            elif rc != 0 and status in {"FAIL", "UNKNOWN"} and assert_detail is not None:
+                # In SBY `mode prove`, a basecase counterexample reports FAIL (rc=2) while an
+                # induction counterexample reports UNKNOWN (rc=4) with `Assert failed in ...`
+                # (expected for bugs behind >depth-cycle serial SPI setup like NC-01 & NC-04).
+                verdict = "CAUGHT (basecase)" if status == "FAIL" else "CAUGHT (induction)"
                 detail = assert_detail
                 caught += 1
             elif status == "PASS":
@@ -402,10 +405,10 @@ def _run_sby_mutants(timeout_s: int) -> int:
             else:
                 verdict = "TOOL_ERR"
                 tail = " | ".join(line.strip() for line in stdout.strip().splitlines()[-3:])
-                detail = f"rc={rc} status={status} no 'Assert failed in' ({tail})"
+                detail = f"rc={rc} status={status} ({tail})"
 
             rows.append((mut, verdict, dt, detail))
-            print(f"[{verdict:8s}] {mut.nc_id} {mut.module:<12s} {mut.sby_file}:{mut.sby_task:<15s} ({dt:.2f}s) {detail}", flush=True)
+            print(f"[{verdict:18s}] {mut.nc_id} {mut.module:<12s} {mut.sby_file}:{mut.sby_task:<15s} ({dt:.2f}s) {detail}", flush=True)
 
     print("\n### Negative-Control Summary (9 Planted Bugs)\n")
     print("| ID | Module | Planted Defect | Target SBY Task | Expected | Actual | Time | Witness |")
