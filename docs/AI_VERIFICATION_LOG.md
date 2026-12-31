@@ -20,8 +20,9 @@ To eliminate shared blind spots during **Milestone `T2.5`**:
 
 ### 1.1 Frozen Specification Hash & Silicon Respin Policy
 
-- **Frozen Normative Spec:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (anchored at Gate 2 freeze candidate tag **`v3.6-freeze-candidate`**, silicon commit `7ce2d3f`, frozen **`2026-12-30`** — **do not edit** without re-hashing & re-notifying clean-room verification):
-  - **`SHA-256`:** `07783fa21180b7be8b5a4cccfa3267671024c21328604f2a14549717f5640525`
+- **Frozen Normative Spec:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (anchored at Gate 2 freeze candidate tag **`v3.6-freeze-candidate`**, silicon commit `7ce2d3f`; **`0` `src/` edits** during `T4.1` triage — **do not edit** without re-hashing & re-notifying clean-room verification):
+  - **Current Normative `SHA-256` (`2026-12-31`, post-`T4.1` `D1..D6` `SPEC_AMENDED`):** `0d8064c96c190fd1cff95ffef99bc350db3bd4816dd0ecdf3abd503168f6d8de`
+  - **Prior Gate 2 Baseline `SHA-256` (`2026-12-30`, pre-`T4.1` triage):** `07783fa21180b7be8b5a4cccfa3267671024c21328604f2a14549717f5640525`
 - **Silicon Respin Policy (Before Jan 7, 2027 vs. Documented Erratum + Firmware Workaround):**
   - **Justifies a GDS Respin (P0 Silicon Blocker, strictly before Jan 7, 2027):**
     1. Unrecoverable functional corruption in core execution, `pe_fetch` SRAM/Skid pipeline, Host SPI CDC, or `ena == 0` isolation with no viable firmware/host workaround.
@@ -103,9 +104,9 @@ Every entry below is an observed defect caught by automated verification or phys
 
 ---
 
-## 3. Specification Underspecification Ledger (`SPEC-01` .. `SPEC-31`)
+## 3. Specification Underspecification Ledger (`SPEC-01` .. `SPEC-37`)
 
-Authoring `test/clean_golden.py` solely from [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) and diffing `1,132,180+` clock edges against Verilator exposed **24 subtle architectural/timing contracts** that were previously implicit in RTL. Locking all 24 into [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) §7.3–§7.4 ensures any future clean-room model or third-party SDK can reproduce bit-exact chip behavior without reading RTL.
+Authoring `test/clean_golden.py` solely from [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) and diffing `1,132,180+` clock edges against Verilator exposed **37 subtle architectural/timing contracts** (`SPEC-01..SPEC-24` in `T2.5`, `SPEC-25..SPEC-31` in `T3.4b`, and `SPEC-32..SPEC-37` in `T4.1`) that were previously implicit in RTL. Locking all 37 into [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) §§4.1–4.2, §§5.2–5.4, and §§7.3–7.4 ensures any future clean-room model or third-party SDK can reproduce bit-exact chip behavior without reading RTL.
 
 | ID | Phase | Contract Surface | Underspecified Behavior Closed in `docs/ARCHITECTURE.md` |
 | :--- | :--- | :--- | :--- |
@@ -123,6 +124,29 @@ Authoring `test/clean_golden.py` solely from [`docs/ARCHITECTURE.md`](ARCHITECTU
 | **`SPEC-24`** | `T2.5` Cycle `1071438` | §7.4.4 Full 24b `ext_bus` | Crossbar input `ext_bus[23:0]` exposes all bits `{ui_in_sync1[7:0], uo_out[7:0], uio_in_sync1[7:0]}` (including `uo_out[1:0]` `MISO`/`STATUS_IRQ` and 2-FF synced `ui_in[2:0]`). |
 | **`SPEC-25`..`SPEC-30`** | `T3.4b` clean-room | §6.1 `pe_trace` Contracts | Clamped `STREAM_LEN[9:0] == 0 \|\| >= 512 -> 512` (`pe_trace.sv`), locked `REPLAY` `wr_ptr` per-record advance + `replay_loop` `la_wrapped`, `STREAM_RX` `[0..eff_len-1]` addressing, `CAPTURE` `trig_src` priority `01 (C0_mark) > 10 (C1_mark) > 00 (pin_chg_or_trig) > 11 (delta_ovf)` + `arm_la` / `!cap_active` reset, and `REPLAY` crossbar muxing prior to `XBAR_OD_MASK`/`BYPASS_PADS`. |
 | **`SPEC-31`** | `T3.4b` `test_5` Cycle `14896` | §7.4.2 1-Cycle Control Pulses | Locked `hw_clear_go_pulse`, `trace_ctrl_wr_pulse`, and `trace_clr_pulse` onto the same `T -> T+1 -> T+2` registered pulse pipeline as `trace_rd_addr_wr_pulse`, resolving a 1-cycle early `STATUS_IRQ` drop in [`test/clean_golden.py`](../test/clean_golden.py). |
+| **`SPEC-32`** | `T4.1` (`D1`) | §4.1 & §7.4.3 Side-Set Implicit OE | Documented that `SHIFT_CTRL[14]` (`ss_en=1`) implicitly asserts `pin_oe_mask=1, pin_oe_val=1` on `ss_pin_a`/`ss_pin_b < 8` without prior `PINDIRS` or `SS_OE`, with within-cycle priority `ss_pin_a -> ss_pin_b -> ss_oe_pin -> opcode PINS/PINDIRS -> U-PLSE override`. |
+| **`SPEC-33`** | `T4.1` (`D2`) | §5.2(1) Shared TX/RX `half_bit_en` | Documented that `PLSE_CFG[7]` (`half_bit_en`) also gates TX `sym_h2`: when `half_bit_en==0` (or `BIT_CLKS<=1`), TX holds `sym_h1` for the entire bit period. |
+| **`SPEC-34`** | `T4.1` (`D3`) | §5.2(1) & §7.4.3 TX Shaper Implicit OE | Documented that when `shaping_active && (next_active_tx \|\| next_force_raw)`, `pe_plse` autonomously drives `oe=1` on `ovr_mask` for `SYM_0`, `SYM_1`, `SYM_SE0`, `SET/MOV PINS` (`force_raw`), and `SET PLSE[2]=1` (and `oe=0` for `SYM_HIZ`), without requiring `PINDIRS`. |
+| **`SPEC-35`** | `T4.1` (`D4`) | §5.4 RX `bit_valid` & Destuffer Handshake | Documented TX-only `plse_hold`, `IN PINS, 1`-only RX interception, non-stalling `rx_valid_out==0` handling (`next_stalled=0`, skips `ISR`/`autopush`/RX CRC, still steps RX FSM & destuffer), exact `stuff_pol=0/1` run-length rules, and 1-cycle registered `line_err`/`stuff_err` latency. |
+| **`SPEC-36`** | `T4.1` (`D5`) | §5.3 & §7.3 `cdr_edge_mode[11:10]` Table | Added explicit 4-entry `cdr_edge_mode[11:10]` table distinguishing `half_bit_en=1` mid-bit lock (`00/01/10`: boundary-blanked, `rx_phase_cnt<=MID+1`) from optional mid-bit blanking (`11`: boundary lock, `rx_phase_cnt<=1`), exact `rx_cdr_armed_q`/`IDLE_TH` rules, and 10BASE-T `DIV_INT=6, BIT_CLKS=6, cdr_phase_offs=-1` config. |
+| **`SPEC-37`** | `T4.1` (`D6`) | §4.2 `SET PLSE imm5[4:0]` Table | Added explicit 5-bit `SET PLSE` table covering `[0]=crc_rst`, `[1]=crc_en`, `[2]=tx_rst`, `[3]=rx_rst`, and `[4]=rx_crc_inv` (and documented `PLSE_CFG`/`PLSE_CRC_CTRL`/`FAULT_CFG` 1-cycle write-pulse pipeline in §7.4.2). |
+
+### 3.1 `T4.1` Full-PHY Clean-Room Triage Table (`RTL_BUG_FIXED` vs. `SPEC_AMENDED`)
+
+- **Target Silicon Commit:** `v3.6-freeze-candidate` (`7ce2d3f`, `git diff 7ce2d3f -- src/` == **`0` lines**)
+- **Old `docs/ARCHITECTURE.md` SHA-256 (Pre-Triage):** `07783fa21180b7be8b5a4cccfa3267671024c21328604f2a14549717f5640525`
+- **New `docs/ARCHITECTURE.md` SHA-256 (Post-Triage):** `0d8064c96c190fd1cff95ffef99bc350db3bd4816dd0ecdf3abd503168f6d8de`
+- **`T4.1` Verdict:** **`0` `RTL_BUG_FIXED` / `6` `SPEC_AMENDED` (`D1..D6`)** — zero Respin-Policy P0 silicon blockers found.
+- **Cumulative Clean-Room Totals (`T2.5` + `T3.4b` + `T4.1`):** **`2` `RTL_BUG_FIXED`** (`BUG-07`, `BUG-08`) / **`37` `SPEC_AMENDED`** (`SPEC-01..SPEC-37`).
+
+| ID | Reproducer | RTL Reference (`7ce2d3f`) | Classification | Spec Ref | Adjudication & Hardware Rationale |
+| :---: | :--- | :--- | :---: | :---: | :--- |
+| **`D1`** | `7B_s2_parity_failsafe` / `Probe 3` | `src/pe_core.sv:1346-1356` | **`SPEC_AMENDED`** | §4.1, §7.4.3 (`SPEC-32`) | Intentional Side-Set design: `ss_en=1` implicitly asserts `pin_oe_mask=1, pin_oe_val=1` on `ss_pin_a`/`ss_pin_b < 8` without requiring `PINDIRS`/`SS_OE` (`ss_oe_en=1` overrides if aliased). |
+| **`D2`** | `7G_tx_mealy_fsm_and_bit_clks` | `src/pe_plse.sv:126-127, 572-580, 795-807` | **`SPEC_AMENDED`** | §5.2(1), §7.3 (`SPEC-33`) | Intentional shared TX/RX control (matches `tools/linecode_verify.py:345`): `PLSE_CFG[7]` (`half_bit_en=0`) or `BIT_CLKS<=1` holds `sym_h1` for the full bit duration instead of switching to `sym_h2`. |
+| **`D3`** | `7K_tx_shaper_implicit_oe` (Seeds `101`/`107`) | `src/pe_plse.sv:123, 132-162, 608-619, 730-745, 871-907` | **`SPEC_AMENDED`** | §5.2(1), §7.4.3 (`SPEC-34`) | Intentional U-PLSE TX shaper behavior: when `shaping_active && (next_active_tx \|\| next_force_raw)`, `pe_plse` drives `oe=1` on `ovr_mask` for non-`SYM_HIZ` symbols (`SYM_0`/`SYM_1`/`SYM_SE0`), `SET/MOV PINS` (`force_raw`), and `SET PLSE[2]=1`, and `oe=0` for `SYM_HIZ`. |
+| **`D4`** | `7J_rx_mealy_fsm_and_destuffer` / `Probe 4` (Seeds `100,105,109,111`) | `src/pe_core.sv:234, 309-325, 1188-1191, 1322`; `src/pe_plse.sv:409-413, 453-481, 636-674, 851-855` | **`SPEC_AMENDED`** | §5.4 (`SPEC-35`) | Intentional non-deadlocking RX contract: `plse_hold` is TX-only (global RX hold on `rx_expect_stuff=1` would deadlock `IN PINS, 1`). U-PLSE RX intercepts only `IN PINS, 1`; `rx_valid_out==0` skips `ISR`/`autopush`/RX CRC with `next_stalled=0` while advancing RX FSM/destuffer; `line_err`/`stuff_err` are 1-cycle registered FFs (`T -> T+1`) preserving Invariant #4. |
+| **`D5`** | `7M_cdr_half_bit_blanking` (Seed `20261230`) | `src/pe_plse.sv:435-456, 591-603, 1003`; `src/pe_core.sv:798-806, 914-917` | **`SPEC_AMENDED`** | §5.3, §7.3 (`SPEC-36`) | Intentional dual-mode CDR encoding: with `half_bit_en=1`, `cdr_edge_mode=00/01/10` perform **mid-bit lock** (boundary-blanked, `rx_phase_cnt<=MID+1`) required for IEEE/Thomas Manchester (10BASE-T preamble has zero boundary transitions!), while `11` enables **optional mid-bit blanking** (boundary lock, `rx_phase_cnt<=1`). **Verified on Verilator RTL (`7ce2d3f`):** full 1,526 B (`12,208`-bit) 10BASE-T MTU RX at 60 MHz (`DIV_INT=6, BIT_CLKS=6, cdr_edge_mode=00, half_bit_en=1, cdr_phase_offs=-1`) recovered **`12,208/12,208` bits (`line_err=0`)** across `-3.5%, -3.0%, -2.5%, 0.0%, +2.5%, +3.0%, +3.5%` clock skew. |
+| **`D6`** | `7F_set_plse_inline` / `Probes 7, 9` | `src/pe_plse.sv:397, 604-634, 851-868` | **`SPEC_AMENDED`** | §4.2, §7.4.2 (`SPEC-37`) | Specification completeness omission: added explicit 5-bit `SET PLSE imm5[4:0]` table (`[0]=crc_rst`, `[1]=crc_en`, `[2]=tx_rst`, `[3]=rx_rst`, `[4]=rx_crc_inv`) and listed `PLSE_CFG`/`PLSE_CRC_CTRL`/`FAULT_CFG` on the 1-cycle write-pulse pipeline. |
 
 ---
 
