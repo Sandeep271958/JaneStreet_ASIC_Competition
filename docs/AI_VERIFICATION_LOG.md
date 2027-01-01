@@ -21,7 +21,7 @@ To eliminate shared blind spots during **Milestone `T2.5`**:
 ### 1.1 Frozen Specification Hash & Silicon Respin Policy
 
 - **Frozen Normative Spec:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (anchored at Gate 2 freeze candidate tag **`v3.6-freeze-candidate`**, silicon commit `7ce2d3f`; **`0` `src/` edits** during `T4.1` triage — **do not edit** without re-hashing & re-notifying clean-room verification):
-  - **Current Non-Normative §9 Roadmap Sync `SHA-256` (`2027-01-01`, `0` line diffs in §§1–8 normative hardware spec vs. `b4da8ab4...`):** `d69c461e8f08475022bf0d8aa4267e1fb92256d8c1cc82c1601fc2d95e59730a`
+  - **Current Non-Normative §9 Roadmap Sync `SHA-256` (`2027-01-01`, `0` line diffs in §§1–8 normative hardware spec vs. `b4da8ab4...`):** `13fc26d41bed4671289ac3e2d70ab61bc303f2b969c64bb9929cfa4e324bf317`
   - **Normative Spec `SHA-256` (`2027-01-01`, post-`T4.1` Round 2 `D7..D12` `SPEC_AMENDED`, §§1–8 unchanged):** `b4da8ab47f569e06b6cd97a495af5a1b54a3df4c68ebfb13c7907f5610920dca`
   - **Prior `T4.1` Round 1 `SHA-256` (`2026-12-31`, post-`D1..D6` `SPEC_AMENDED`):** `0d8064c96c190fd1cff95ffef99bc350db3bd4816dd0ecdf3abd503168f6d8de`
   - **Prior Gate 2 Baseline `SHA-256` (`2026-12-30`, pre-`T4.1` triage):** `07783fa21180b7be8b5a4cccfa3267671024c21328604f2a14549717f5640525`
