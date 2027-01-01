@@ -21,7 +21,8 @@ To eliminate shared blind spots during **Milestone `T2.5`**:
 ### 1.1 Frozen Specification Hash & Silicon Respin Policy
 
 - **Frozen Normative Spec:** [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (anchored at Gate 2 freeze candidate tag **`v3.6-freeze-candidate`**, silicon commit `7ce2d3f`; **`0` `src/` edits** during `T4.1` triage — **do not edit** without re-hashing & re-notifying clean-room verification):
-  - **Current Normative `SHA-256` (`2027-01-01`, post-`T4.1` Round 2 `D7..D12` `SPEC_AMENDED`):** `b4da8ab47f569e06b6cd97a495af5a1b54a3df4c68ebfb13c7907f5610920dca`
+  - **Current Non-Normative §9 Roadmap Sync `SHA-256` (`2027-01-01`, `0` line diffs in §§1–8 normative hardware spec vs. `b4da8ab4...`):** `d69c461e8f08475022bf0d8aa4267e1fb92256d8c1cc82c1601fc2d95e59730a`
+  - **Normative Spec `SHA-256` (`2027-01-01`, post-`T4.1` Round 2 `D7..D12` `SPEC_AMENDED`, §§1–8 unchanged):** `b4da8ab47f569e06b6cd97a495af5a1b54a3df4c68ebfb13c7907f5610920dca`
   - **Prior `T4.1` Round 1 `SHA-256` (`2026-12-31`, post-`D1..D6` `SPEC_AMENDED`):** `0d8064c96c190fd1cff95ffef99bc350db3bd4816dd0ecdf3abd503168f6d8de`
   - **Prior Gate 2 Baseline `SHA-256` (`2026-12-30`, pre-`T4.1` triage):** `07783fa21180b7be8b5a4cccfa3267671024c21328604f2a14549717f5640525`
 - **Silicon Respin Policy (Before Jan 7, 2027 vs. Documented Erratum + Firmware Workaround):**
@@ -32,7 +33,7 @@ To eliminate shared blind spots during **Milestone `T2.5`**:
   - **Documented Erratum + Firmware Workaround (NO Respin):**
     1. Protocol corner-case limitations avoidable via `.pasm` microcode, clock-as-parameter (`48` / `49.152 MHz`), or host driver ordering (e.g., `F-03`: host **MUST** load IMEM before asserting `c*_en`).
     2. Non-critical observability/scope reductions already approved at Gate 2 (`[DROPPED BUG-43]` HW reflex / drive-fight hooks; `ASSERT_CTRL` mask `16'h3333`).
-    3. Any defect discovered **after Jan 7, 2027** unless catastrophic (requires explicit user override; zero edits to `src/`, SDC, or GDS configs after **`v3.6-silicon-freeze`**, Jan 10, 2027 23:59 AoE).
+    3. Any defect discovered **after Jan 7, 2027** unless catastrophic (requires explicit user override; zero edits to `src/`, SDC, or GDS configs after **`v3.6-silicon-freeze`**, target early freeze **Jan 3, 2027** on `main`, hard cap Jan 10, 2027 23:59 AoE).
 
 ---
 
@@ -184,6 +185,7 @@ All pre-silicon simulation suites execute on Verilator (`--x-initial unique --x-
 | **Gate 2 4-State GL Audit (`gate2-gl-audit`)** | `test.yaml` Run [`52599717582`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52599717582) (Job `162762153462`, Icarus v13.0 on frozen `7ce2d3f` `.nl.v` `sha256: de4668c8...`) | **2 / 2 PASS** | **Simulated (4-state GL).** `test_xscrub_gl` **PASS**: `1000/1000` unprogrammed cycles zero `X`/`Z` (`uio_oe==0x00`), `1000/1000` `ena`-toggle cycles zero `X`/`Z` (`uio_oe==0x00`); **`F-03` X-filled SRAM empirical probe (`c1_en=1`)**: `40/40` `X` cycles starting `cyc=0`, `('XXXXXXX0', 'XXXXXXXX', 'XXXXXXXX')`, `C1_DBG_STATUS_raw=0XXX00XX_XXXXXXXX`, `SYS_STATUS_raw=X000XX01_0101X0X0` (proves host MUST load IMEM before asserting `c*_en`), clean `20/20` zero-`X` `rst_n` recovery. `test_firmware_reflex_gl` **PASS** (zero-pad-RT internal `STATUS_IRQ` on `ext_bus[9]`): `JMP_PIN` `T_hiz-T_irq=4 cyc (66.67 ns)` / `T_flip-T_irq=6 cyc`; `WAIT_1_GPIO_9` `T_hiz-T_irq=2 cyc (33.33 ns)` / `T_flip-T_irq=4 cyc`; `WAIT_1_GPIO_9_SIDE_OE` `T_hiz-T_irq=2 cyc (33.33 ns)` / `T_flip-T_irq=3 cyc`. |
 | **Phase 2 `T4.2` Formal + 9 Negative Controls (`F5`)** | `test.yaml` Run [`52722726550`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52722726550) (Job `163172268808`, commit `90ff2de`, frozen `src/` `7ce2d3f`) | **20 / 20 POS PASS + 9 / 9 NC CAUGHT** | **Simulated (SymbiYosys `smtbmc bitwuzla`).** **9/9** subsystems proved unbounded via `mode prove` (`k-induction`, incl. `pe_fetch`+`pe_host_spi` zero wrap assumptions, `pe_trace`, `pe_plse`, `pe_core`), **2** bounded `BMC` checks (`fifo_order_bmc` depth `16`, `top_bmc` depth `6`), **9/9** cover suites (**40/40** witnesses reached), **`9/9`** planted-bug negative controls caught in `12.50s` total (`formal/run_neg_controls.py`), **`9/9`** `z3` line-code presets `PROVED` (+`MLT-3` `TX_ONLY`), plus `golden-and-verilator` (`2m46s`, incl. 10/10 `-Wall -DFORMAL --assert` & 9/9 mutant lints) and `cocotb-rtl` (`3m47s`) **PASS**. See §5. |
 | **Phase 2 `T4.1` Full-PHY Clean-Room (`F2`)** | `c780072` / merge `be037c4` (`test` Run [`53095941906`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53095941906), `docs` Run [`53095941929`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53095941929), frozen `src/` `7ce2d3f`) | **8 / 8 PASS (`27/27` bins, `0` mismatches)** | **Simulated (isolated clean-room `test/clean_golden.py`).** Full 1M-cycle campaign: **`1,020,134`** active randomized `test_8` cycles (`5,912,715` total `test_8` edges, `+106,100` in `test_3`), `19/19` directed subtests (`7A..7S`), **`27/27`** functional coverage bins, **`0` mismatches**, **`0` RTL bugs**, **`12` `SPEC_AMENDED`** (`D1..D12` in `docs/ARCHITECTURE.md` SHA-256 `b4da8ab4...`). Default CI mode: `111,310` active `test_8` cycles in **`72.37s`**. See §6 & [`docs/t41_cleanroom_report.md`](t41_cleanroom_report.md). |
+| **Phase 2 `T4.3` External Oracles (`sigrok-cli`/`dumps`/`scapy`)** | `e9c78c1` (`test` Run [`53107705063`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53107705063), Job `164454471142`; `docs` Run [`53107705095`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53107705095); frozen `src/` `7ce2d3f`) | **15 / 15 PASS (`0` RTL bugs)** | **Simulated (unmodified third-party oracles).** `sigrok-cli 0.7.2` (`libsigrokdecode 0.5.3`): **`7/7` RTL** (UART, SPI M0/M3, I2C, Classical CAN 2.0B, USB-LS, 1-Wire) + **`2/2` frozen `7ce2d3f` 4-state GL** (UART `1 Mbps`, SPI M0; `.nl.v` SHA-256 `de4668c8...` OK); **`3/3` real-HW `sigrok-dumps` RX replays** (Macronix SPI Flash, DS1307 I2C `20/20 B`, STM32 UART `42/42 B` w/ CDR); **`3/3` `scapy 2.8.0` + `zlib.crc32`** 10BASE-T Ethernet (`72 B`, `1,526 B` full MTU, 1-bit corrupt negctrl). See §7. |
 
 ---
 
@@ -244,3 +246,51 @@ Full-PHY isolated clean-room differential verification (`test/clean_golden.py` a
 | **Full 1M-Cycle Campaign** | `python3 test/test_t25_clean_room.py --cycles 1000000` | **`1,020,134`** *(+`106,100` in `test_3`)* | **`5,912,715`** | **`27/27`** | **`0`** | `187.75s` | **PASS** |
 
 - **Empirical Triage Tally (`T4.1`):** **`0` RTL bugs (`RTL_BUG_FIXED`)**, **`12` specification ambiguities (`SPEC_AMENDED`: `D1..D12`)** resolved strictly via `docs/ARCHITECTURE.md` amendments (final SHA-256 `b4da8ab47f569e06b6cd97a495af5a1b54a3df4c68ebfb13c7907f5610920dca`), plus `1` clean-room Python self-fix (`BYPASS_PADS` vs. `XBAR_OD_MASK` ordering). All pre-silicon results are **simulated**.
+
+---
+
+## 7. Phase 2 — `T4.3` Unmodified Third-Party External CI Oracles
+
+All external oracle suites executed automatically on commit **`e9c78c1`** (branch `s3/uplse-v36`, `git diff 7ce2d3f -- src/` strictly **`0` lines**) against frozen silicon candidate **`7ce2d3f`** (`v3.6-freeze-candidate`, Attempt #17 GDS Run `52513514220`). **All pre-silicon results are simulated.** Upstream `sigrok-cli` is used strictly for decoders it supports (never claimed for CAN-FD or MIPI I3C).
+
+- **Green CI Runs:**
+  - `test.yaml` Run [`53107705063`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53107705063) — **`success`**: `external-oracles` (`164454471142`, `1m58s`), `golden-and-verilator` (`164454471412`, `3m35s`), `cocotb-rtl` (`164454471402`, `5m4s`), `formal-symbiyosys` (`164454471363`, `10m14s`). (`gate2-pd-audit` and `gate2-gl-audit` skipped as expected.)
+  - `docs.yaml` Run [`53107705095`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53107705095) — **`success`** (`39s`).
+  - `gds.yaml` — **not triggered** (latest run remains `52513514220`).
+- **Unmodified CI Tool Versions (Ubuntu 24.04):** `sigrok-cli 0.7.2`, `libsigrok 0.5.2`, `libsigrokdecode 0.5.3`, `scapy 2.8.0`, `cocotb 2.1.0`, `Icarus Verilog 13.0 (stable)`.
+- **Frozen GL Netlist Verification:** `test/gate_level_netlist.v: OK` (`sha256: de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d`).
+- **Triage Outcome:** **`15 / 15 PASS`**, **`0` RTL bugs**.
+
+### 7.1 `test/test_sigrok.py` — Unmodified `sigrok-cli` VCD Oracle (`7/7` RTL + `2/2` Frozen `7ce2d3f` 4-State GL = `9/9 PASS`)
+
+| Target | Mode / Rate | Exact Decoded Output (CI Job `164454471142`) | Status |
+| :--- | :--- | :--- | :---: |
+| **`UART_RTL`** | Verilator, `115,200` baud | `decoded=['4A', '53', '36', 'A5']` | **PASS** |
+| **`SPI_M0_RTL`** | Verilator, `CPOL=0, CPHA=0` | `MOSI=['9F', 'A5', '3C'], MISO=['FF', 'C2', '20']` | **PASS** |
+| **`SPI_M3_RTL`** | Verilator, `CPOL=1, CPHA=1` | `MOSI=['3C', 'A5', '5A'], MISO=['99', '66', 'F0']` | **PASS** |
+| **`I2C_RTL`** | Verilator, `~400 kHz` open-drain | `Start, Address write: 50, ACK, Data write: 42, ACK, Data write: A5, ACK, Stop` | **PASS** |
+| **`CAN_RTL`** | Verilator, `1.000 Mbps` Classical CAN 2.0B (`nominal_bitrate=1000000`) | `ID=0x123 DLC=4 DATA=['0x00', '0xFF', '0x55', '0xA5'] CRC15=0x4416 stuffed_bits=70`, `0` CAN warnings | **PASS** |
+| **`USB_LS_RTL`** | Verilator, `1.500 Mbps` NRZI LUT, `stuff_n=6`, HW CRC-16 | `SYNC, DATA0, DATA=['0x3F', '0xFF'], CRC16=0xFFAF, stuff_bits=4, EOP` | **PASS** |
+| **`1WIRE_RTL`** | Verilator, open-drain standard speed | `Reset/presence: true, Match ROM (0x55), ROM=0x0CFFEEDDCCBBAA28`, `0` link warnings | **PASS** |
+| **`UART_GL_7ce2d3f`** | Frozen 4-state Icarus v13.0 GL, `1.000 Mbps`, `157,252.04 ns` sim (`9.54 s` real), `0` X/Z | `decoded=['4A', '53']` | **PASS** |
+| **`SPI_M0_GL_7ce2d3f`** | Frozen 4-state Icarus v13.0 GL, `CPOL=0, CPHA=0`, `184,850.94 ns` sim (`11.00 s` real), `0` X/Z | `MOSI=['A5', '3C'], MISO=['5A', 'C3']` | **PASS** |
+
+### 7.2 `test/test_sigrok_dumps.py` — Real-Hardware `.sr` RX Replay (`3/3 PASS`)
+
+Unmodified public-domain captures from `sigrokproject/sigrok-dumps@0ad13477abc959d37fc9a5acbd23901c371c9c76`, replayed through U-PLSE's physical RX pins (`2-FF` sync + `PLSE_FILT=0x01` deglitcher + HW RX CDR for UART) and checked live against unmodified `sigrok-cli`:
+
+| Fixture (`SHA-256` prefix) | Hardware / Replay Rate | Recovered Real-World Bytes (CI Job `164454471142`) | Status |
+| :--- | :--- | :--- | :---: |
+| `spi_mx25l1605d_0x9f.sr` (`51326b79...`) | Macronix MX25L1605D, `25 MHz` -> `2.5 MHz` dual-core + 2-FF + deglitch | `MOSI=['0x9F', '0xFF', '0xFF', '0xFF'], MISO=['0x00', '0xC2', '0x20', '0x15']` | **PASS** |
+| `i2c_ds1307_200khz.sr` (`963b2d1d...`) | Dallas DS1307 RTC, `1:1` `200 kHz` + 2-FF + deglitch (`20/20` B) | `Tx1/Tx2: 0xD0/A 0x00/A  Sr  0xD1/A 0x30/A 0x35/A 0x23/A 0x01/A 0x10/A 0x03/A 0x13/N` | **PASS** |
+| `uart_stm32_115200.sr` (`e72b96ef...`) | Olimex STM32-H103, `1:1` `1 MHz` + 2-FF + deglitch + CDR `cdr_en=1` (`42/42` B) | `b'Hello World!\r\nHello World!\r\nHello World!\r\n'` | **PASS** |
+
+### 7.3 `test/test_scapy_eth.py` — Unmodified `scapy 2.8.0` + `zlib.crc32` 10BASE-T Ethernet (`3/3 PASS`)
+
+Both Core 0 TX and Core 1 RX strictly gate HW CRC-32 ON after the 8-byte Preamble/SFD (`0x55*7 + 0xD5`), so CRC-32 covers only the Ethernet II body and matches unmodified `zlib.crc32` and residue `0xDEBB20E3`:
+
+| Test Case | Frame / SRAM Geometry | Verified Oracle Result (CI Job `164454471142`) | Status |
+| :--- | :--- | :--- | :---: |
+| **`ETH_MIN_72B`** | `72 B` wire (`60 B` body) | `Ether 02:55:aa:13:37:42->02:de:ad:be:ef:01, IP 10.60.0.1->10.60.0.2, UDP 4242->10000`, `FCS=0x8CBE90BF`, RX residue `0xDEBB20E3` | **PASS** |
+| **`ETH_MTU_1526B`** | `1,526 B` full-MTU wire (`1,514 B` body, `382` SRAM words, `odd_halfword_last=1`) | `Ether 02:55:aa:13:37:42->02:de:ad:be:ef:01, IP 10.60.0.1->10.60.0.2, UDP 4242->10000`, `FCS=0x7D469221`, RX residue `0xDEBB20E3` | **PASS** |
+| **`ETH_CORRUPT_NEGCTRL`** | 1-bit wire flip after SFD | Caught by HW CRC-32 (`residue=0x51E30FF0`, `crc_mismatch=1`, `SYS_STATUS[15]=1`) & `zlib.crc32` | **PASS** |
