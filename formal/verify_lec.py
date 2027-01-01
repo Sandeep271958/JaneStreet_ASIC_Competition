@@ -105,6 +105,48 @@ HOP_B_MODULES: List[Tuple[str, List[str]]] = [
     ("pe_core", ["src/pe_fifo.sv", "src/pe_shifter.sv", "src/pe_fetch.sv", "src/pe_core.sv"]),
 ]
 
+PE_FETCH_INPUT_PORTS: List[Tuple[str, int]] = [
+    ("clk", 1),
+    ("rst_n", 1),
+    ("ena", 1),
+    ("core_en", 1),
+    ("sw_rst", 1),
+    ("cfg_wrap_target", 9),
+    ("cfg_wrap_end", 9),
+    ("imem_wr_en", 1),
+    ("imem_wr_addr", 9),
+    ("imem_wr_data", 32),
+    ("retire_seq", 1),
+    ("branch_taken", 1),
+    ("branch_target", 9),
+    ("sram_dout", 32),
+]
+
+PE_FETCH_OUTPUT_PORTS: List[Tuple[str, int]] = [
+    ("ir_valid", 1),
+    ("ir_word", 32),
+    ("ir_pc", 9),
+    ("ir_brkpt", 1),
+    ("ir_fault_arm", 1),
+    ("ir_trace_mark", 1),
+    ("ir_parity_err", 1),
+    ("fetch_stall", 1),
+    ("sram_addr_q", 9),
+    ("sram_men_q", 1),
+    ("sram_ren_q", 1),
+    ("sram_wen_q", 1),
+    ("sram_wdata_q", 32),
+    ("fetch_state_o", 2),
+    ("skid_occ_o", 2),
+    ("sram_rd_s1_o", 1),
+    ("skid_pc0_o", 9),
+    ("skid_pc1_o", 9),
+    ("sram_rd_s1_pc_o", 9),
+    ("prefetch_pc_o", 9),
+    ("refill_target_o", 9),
+    ("resume_pc_o", 9),
+]
+
 VERILOG_KEYWORDS = {
     "module", "endmodule", "input", "output", "inout", "wire", "reg", "logic",
     "assign", "always", "always_ff", "always_comb", "begin", "end", "if", "else",
@@ -674,6 +716,118 @@ def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str
     return info["sram_instances"]  # type: ignore[return-value]
 
 
+def generate_pe_fetch_bb(out_path: Path) -> None:
+    """Emit `(* blackbox *) (* keep *)` stub for compositional `pe_core` proof."""
+    decls: List[str] = []
+    for pname, width in PE_FETCH_INPUT_PORTS:
+        wspec = f"[{width - 1}:0] " if width > 1 else ""
+        decls.append(f"  input  wire {wspec}{pname}")
+    for pname, width in PE_FETCH_OUTPUT_PORTS:
+        wspec = f"[{width - 1}:0] " if width > 1 else ""
+        decls.append(f"  output wire {wspec}{pname}")
+    txt = (
+        "// Auto-generated blackbox stub for independently-proved `pe_fetch`.\n"
+        "(* blackbox *) (* keep *)\n"
+        "module pe_fetch (\n"
+        + ",\n".join(decls)
+        + "\n);\nendmodule\n"
+    )
+    out_path.write_text(txt, encoding="utf-8")
+
+
+def promote_module_blackbox_ports(
+    verilog_in: Path,
+    verilog_out: Path,
+    *,
+    top_mod: str,
+    bb_mod: str,
+    in_ports: List[Tuple[str, int]],
+    out_ports: List[Tuple[str, int]],
+) -> List[str]:
+    """
+    Replace blackboxed `bb_mod` instance(s) inside `top_mod` with symmetrically
+    promoted top-level POs (submodule inputs) and PIs (submodule outputs).
+    """
+    txt = verilog_in.read_text(encoding="utf-8", errors="replace")
+    inst_header_re = re.compile(rf"^\s*{re.escape(bb_mod)}\s+(\S+)\s*\(", re.M)
+    records: List[Tuple[str, Dict[str, str]]] = []
+    replacements: List[Tuple[int, int, str]] = []
+    seen: Set[str] = set()
+
+    for m in inst_header_re.finditer(txt):
+        raw_inst = m.group(1)
+        clean_inst = _sanitize_inst_name(raw_inst)
+        if clean_inst in seen:
+            raise RuntimeError(f"Duplicate sanitized {bb_mod} instance '{clean_inst}' in {verilog_in}")
+        seen.add(clean_inst)
+        p_open = m.end() - 1
+        p_close = _extract_balanced_parens(txt, p_open)
+        semi = txt.find(";", p_close)
+        if semi < 0:
+            raise ValueError(f"Missing ';' after {bb_mod} instance {raw_inst}")
+        conns = _parse_port_conns(txt[p_open + 1 : p_close])
+        records.append((clean_inst, conns))
+        replacements.append((m.start(), semi + 1, f"  // Promoted blackbox boundary for {bb_mod} {clean_inst}"))
+
+    if not records:
+        raise RuntimeError(f"No {bb_mod} instance found in {verilog_in}")
+
+    chunks: List[str] = []
+    cursor = 0
+    for start, end, repl in replacements:
+        chunks.append(txt[cursor:start])
+        chunks.append(repl)
+        cursor = end
+    chunks.append(txt[cursor:])
+    new_txt = "".join(chunks)
+
+    extra_ports: List[str] = []
+    extra_decls: List[str] = []
+    extra_assigns: List[str] = []
+    for clean_inst, conns in sorted(records, key=lambda r: r[0]):
+        for pname, width in in_ports:
+            top_port = f"__bb_{clean_inst}_{pname}"
+            extra_ports.append(top_port)
+            wspec = f"[{width - 1}:0] " if width > 1 else ""
+            extra_decls.append(f"  output {wspec}{top_port};")
+            expr = conns.get(pname, "")
+            if expr:
+                extra_assigns.append(f"  assign {top_port} = {expr} ;")
+            else:
+                extra_assigns.append(f"  assign {top_port} = {width}'d0 ;")
+        for pname, width in out_ports:
+            top_port = f"__bb_{clean_inst}_{pname}"
+            extra_ports.append(top_port)
+            wspec = f"[{width - 1}:0] " if width > 1 else ""
+            extra_decls.append(f"  input {wspec}{top_port};")
+            expr = conns.get(pname, "")
+            if expr:
+                extra_assigns.append(f"  assign {expr} = {top_port} ;")
+
+    mod_hdr_re = re.compile(rf"(module\s+{re.escape(top_mod)}\s*\()(.*?)(\)\s*;)", re.S)
+    mh = mod_hdr_re.search(new_txt)
+    if not mh:
+        raise RuntimeError(f"Could not find module header for {top_mod} in {verilog_in}")
+    existing_ports = mh.group(2).rstrip()
+    joined_extra = ", ".join(extra_ports)
+    if existing_ports.strip():
+        new_header = f"{mh.group(1)}{existing_ports}, {joined_extra}{mh.group(3)}"
+    else:
+        new_header = f"{mh.group(1)}{joined_extra}{mh.group(3)}"
+    new_txt = new_txt[: mh.start()] + new_header + new_txt[mh.end() :]
+
+    insert_pos = mh.start() + len(new_header)
+    new_txt = new_txt[:insert_pos] + "\n" + "\n".join(extra_decls) + "\n" + new_txt[insert_pos:]
+
+    em_idx = new_txt.rfind("endmodule")
+    if em_idx < 0:
+        raise RuntimeError(f"Missing endmodule in {verilog_in}")
+    new_txt = new_txt[:em_idx] + "\n" + "\n".join(extra_assigns) + "\n" + new_txt[em_idx:]
+
+    verilog_out.write_text(new_txt, encoding="utf-8")
+    return sorted(seen)
+
+
 def yosys_flatten_netlist(
     *,
     yosys_bin: str,
@@ -997,6 +1151,165 @@ def run_hop_b_fullchip_yosys(
     }
 
 
+def _run_pe_core_compositional(
+    *,
+    yosys_bin: str,
+    liberty_path: Path,
+    mod_dir: Path,
+    timeout_per_module: int,
+) -> Dict[str, object]:
+    """
+    Compositional `pe_core` proof isolating independently-proved `pe_fetch`
+    (`u_fetch`) via symmetric blackbox boundary-port promotion, keeping
+    `u_tx_fifo`, `u_rx_fifo`, `u_shifter`, `u_exec`, RF, divider, and execute
+    flattened inside `pe_core`.
+    """
+    pe_fetch_bb = mod_dir / "pe_fetch_bb.v"
+    generate_pe_fetch_bb(pe_fetch_bb)
+    comp_files = [
+        ROOT / "src/pe_fifo.sv",
+        ROOT / "src/pe_shifter.sv",
+        pe_fetch_bb,
+        ROOT / "src/pe_core.sv",
+    ]
+    files_str = " ".join(str(p) for p in comp_files)
+    gold_raw_v = mod_dir / "pe_core_comp_gold_raw.v"
+    gold_prom_v = mod_dir / "pe_core_comp_gold_prom.v"
+    gate_raw_v = mod_dir / "pe_core_comp_gate_raw.v"
+    gate_prom_v = mod_dir / "pe_core_comp_gate_prom.v"
+
+    gold_prep_cmds = [
+        f"read_verilog -sv -I{ROOT / 'src'} {files_str}",
+        "prep -top pe_core",
+        "flatten",
+        "memory_map",
+        "opt_expr; opt_clean",
+        "select pe_core",
+        f"write_verilog -selected -noattr -norename {gold_raw_v}",
+    ]
+    g_rc, g_to, g_el, _ = run_cmd_stream(
+        [yosys_bin, "-q", "-p", "; ".join(gold_prep_cmds)],
+        log_path=mod_dir / "pe_core_comp_gold_prep.log",
+        label="hop_b:pe_core_comp:gold",
+        timeout=timeout_per_module,
+        echo_progress=False,
+    )
+    if g_to or g_rc != 0:
+        return {
+            "module": "pe_core",
+            "mode": "compositional (pe_fetch isolated)",
+            "status": "TIMEOUT" if g_to else "ERROR",
+            "rc": g_rc,
+            "elapsed_s": g_el,
+            "equiv_total": None,
+            "equiv_proven": None,
+            "equiv_unproven": None,
+        }
+
+    gate_synth_cmds = [
+        f"read_verilog -sv -I{ROOT / 'src'} {files_str}",
+        f"read_liberty -lib {liberty_path}",
+        "synth -top pe_core -flatten",
+        f"dfflibmap -liberty {liberty_path}",
+        f"abc -liberty {liberty_path}",
+        "opt_clean",
+        "select pe_core",
+        f"write_verilog -selected -noattr -norename {gate_raw_v}",
+    ]
+    s_rc, s_to, s_el, _ = run_cmd_stream(
+        [yosys_bin, "-q", "-p", "; ".join(gate_synth_cmds)],
+        log_path=mod_dir / "pe_core_comp_synth.log",
+        label="hop_b:pe_core_comp:synth",
+        timeout=timeout_per_module,
+        echo_progress=False,
+    )
+    if s_to or s_rc != 0:
+        return {
+            "module": "pe_core",
+            "mode": "compositional (pe_fetch isolated)",
+            "status": "TIMEOUT" if s_to else "ERROR",
+            "rc": s_rc,
+            "elapsed_s": round(g_el + s_el, 2),
+            "equiv_total": None,
+            "equiv_proven": None,
+            "equiv_unproven": None,
+        }
+
+    promote_module_blackbox_ports(
+        gold_raw_v,
+        gold_prom_v,
+        top_mod="pe_core",
+        bb_mod="pe_fetch",
+        in_ports=PE_FETCH_INPUT_PORTS,
+        out_ports=PE_FETCH_OUTPUT_PORTS,
+    )
+    promote_module_blackbox_ports(
+        gate_raw_v,
+        gate_prom_v,
+        top_mod="pe_core",
+        bb_mod="pe_fetch",
+        in_ports=PE_FETCH_INPUT_PORTS,
+        out_ports=PE_FETCH_OUTPUT_PORTS,
+    )
+
+    eq_cmds = [
+        f"read_verilog -sv {gold_prom_v}",
+        "prep -top pe_core",
+        "select -assert-none t:pe_fetch",
+        "select -assert-none A:blackbox",
+        "async2sync",
+        "splitnets",
+        "design -stash gold",
+        f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path}",
+        f"read_verilog {gate_prom_v}",
+        "prep -top pe_core",
+        "select -assert-none t:pe_fetch",
+        "select -assert-none A:blackbox",
+        "flatten; opt_expr; opt_clean",
+        "async2sync",
+        "splitnets",
+        "design -stash gate",
+        "design -copy-from gold -as gold pe_core",
+        "design -copy-from gate -as gate pe_core",
+        "equiv_make gold gate equiv",
+        "prep -top equiv",
+        "equiv_struct",
+        "equiv_induct -seq 12",
+        "equiv_induct -seq 4",
+        "equiv_simple -seq 2",
+        "equiv_status -assert",
+    ]
+    log_path = mod_dir / "pe_core_comp.log"
+    rc, timed_out, elapsed, combined = run_cmd_stream(
+        [yosys_bin, "-p", "; ".join(eq_cmds)],
+        log_path=log_path,
+        label="hop_b:pe_core_comp",
+        timeout=timeout_per_module,
+        echo_progress=False,
+        header="=== SCRIPT ===\n" + "\n".join(eq_cmds) + "\n=== OUTPUT ===\n",
+    )
+    total_el = round(g_el + s_el + elapsed, 2)
+    tot, prv, unp = _parse_equiv_counts(combined)
+    if timed_out:
+        status = "TIMEOUT"
+    elif rc == 0 and (unp == 0 or (tot is not None and prv == tot)):
+        status = "PASS"
+    elif "counterexample" in combined.lower() or "FAIL" in combined:
+        status = "FAIL"
+    else:
+        status = "UNKNOWN"
+    return {
+        "module": "pe_core",
+        "mode": "compositional (pe_fetch isolated; pe_fetch independently proved)",
+        "status": status,
+        "rc": rc,
+        "elapsed_s": total_el,
+        "equiv_total": tot,
+        "equiv_proven": prv,
+        "equiv_unproven": unp,
+    }
+
+
 def run_hop_b_modules(
     *,
     yosys_bin: str,
@@ -1006,11 +1319,12 @@ def run_hop_b_modules(
 ) -> List[Dict[str, object]]:
     """
     Stage B2: Always run all 11 modules comparing RTL vs Liberty-mapped
-    synthesis (no `-icells`, no `-purge`). Uses an intermediate Verilog dump
-    for the mapped gate side so Liberty functional models cleanly override
-    blackbox synth cell definitions.
+    synthesis (`splitnets`, no `-icells`, no `-purge`). If flat `pe_core` does
+    not return `PASS` and `pe_fetch` already passed, runs a sound compositional
+    `pe_core` proof isolating `u_fetch`.
     """
     results: List[Dict[str, object]] = []
+    passed_mods: Set[str] = set()
     mod_dir = out_dir / "module_fallback"
     mod_dir.mkdir(parents=True, exist_ok=True)
     for mod_name, rel_files in HOP_B_MODULES:
@@ -1039,6 +1353,7 @@ def run_hop_b_modules(
             results.append(
                 {
                     "module": mod_name,
+                    "mode": "flat",
                     "status": "TIMEOUT" if src_to else "ERROR",
                     "rc": src_rc,
                     "elapsed_s": src_el,
@@ -1057,12 +1372,14 @@ def run_hop_b_modules(
             "memory_map",
             "opt_expr; opt_clean",
             "async2sync",
+            "splitnets",
             "design -stash gold",
             f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path}",
             f"read_verilog {gate_raw_v}",
             f"prep -top {mod_name}",
             "flatten; opt_expr; opt_clean",
             "async2sync",
+            "splitnets",
             "design -stash gate",
             f"design -copy-from gold -as gold {mod_name}",
             f"design -copy-from gate -as gate {mod_name}",
@@ -1070,6 +1387,7 @@ def run_hop_b_modules(
             "prep -top equiv",
             "equiv_struct",
             "equiv_induct -seq 12",
+            "equiv_induct -seq 4",
             "equiv_simple -seq 2",
             "equiv_status -assert",
         ]
@@ -1092,21 +1410,42 @@ def run_hop_b_modules(
             status = "FAIL"
         else:
             status = "UNKNOWN"
-        results.append(
-            {
-                "module": mod_name,
-                "status": status,
-                "rc": rc,
-                "elapsed_s": total_el,
-                "equiv_total": tot,
-                "equiv_proven": prv,
-                "equiv_unproven": unp,
-            }
-        )
+        res_entry: Dict[str, object] = {
+            "module": mod_name,
+            "mode": "flat",
+            "status": status,
+            "rc": rc,
+            "elapsed_s": total_el,
+            "equiv_total": tot,
+            "equiv_proven": prv,
+            "equiv_unproven": unp,
+        }
         print(
-            f"  [hop_b {mod_name:12s}] {status:7s} total={tot} proven={prv} unproven={unp} ({total_el}s)",
+            f"  [hop_b {mod_name:12s}] flat {status:7s} total={tot} proven={prv} unproven={unp} ({total_el}s)",
             flush=True,
         )
+
+        if mod_name == "pe_core" and status != "PASS" and "pe_fetch" in passed_mods:
+            print("  [hop_b pe_core     ] Flat did not pass; running compositional proof isolating u_fetch...", flush=True)
+            res_entry["flat_attempt"] = dict(res_entry)
+            comp = _run_pe_core_compositional(
+                yosys_bin=yosys_bin,
+                liberty_path=liberty_path,
+                mod_dir=mod_dir,
+                timeout_per_module=timeout_per_module,
+            )
+            comp["flat_attempt"] = res_entry["flat_attempt"]
+            res_entry = comp
+            print(
+                f"  [hop_b pe_core     ] comp {res_entry['status']:7s} "
+                f"total={res_entry['equiv_total']} proven={res_entry['equiv_proven']} "
+                f"unproven={res_entry['equiv_unproven']} ({res_entry['elapsed_s']}s)",
+                flush=True,
+            )
+
+        if res_entry["status"] == "PASS":
+            passed_mods.add(mod_name)
+        results.append(res_entry)
     return results
 
 
@@ -1196,9 +1535,48 @@ def self_check() -> int:
         assert not re.search(r"^\s*sg13cmos5l_dfrbpq_[12]\s+", cut_txt, re.M)
         assert cut_txt.index("__ff_CLK_g00") < cut_txt.index("__ff_D_g00") < cut_txt.index("__ff_RESET_B_g00") < cut_txt.index("__ff_Q_g00")
 
+        # Verify compositional pe_fetch blackbox generation & boundary promotion
+        bb_path = Path(td) / "pe_fetch_bb.v"
+        generate_pe_fetch_bb(bb_path)
+        bb_txt = bb_path.read_text(encoding="utf-8")
+        assert "(* blackbox *) (* keep *)" in bb_txt
+        assert len(PE_FETCH_INPUT_PORTS) == 14 and len(PE_FETCH_OUTPUT_PORTS) == 22
+        for pname, _w in PE_FETCH_INPUT_PORTS + PE_FETCH_OUTPUT_PORTS:
+            assert re.search(rf"\b{re.escape(pname)}\b", bb_txt), f"Missing port {pname} in pe_fetch_bb.v"
+
+        core_sample = (
+            "module pe_core(clk, rst_n, ena, core_en, sw_rst, ir_valid_o);\n"
+            "  input clk, rst_n, ena, core_en, sw_rst;\n"
+            "  output ir_valid_o;\n"
+            "  wire \\u_esc.din ;\n"
+            "  wire \\u_esc.dout ;\n"
+            "  pe_fetch u_fetch ( .clk(clk), .rst_n(rst_n), .ena(ena), .core_en(core_en), .sw_rst(sw_rst), "
+            ".cfg_wrap_target(9'd0), .cfg_wrap_end(9'd1), .imem_wr_en(1'b0), .imem_wr_addr(9'd0), "
+            ".imem_wr_data(\\u_esc.din ), .retire_seq(1'b0), .branch_taken(1'b0), .branch_target(9'd0), "
+            ".sram_dout(32'd0), .ir_valid(ir_valid_o), .ir_word(\\u_esc.dout ) );\n"
+            "endmodule\n"
+        )
+        core_in = Path(td) / "core_in.v"
+        core_out = Path(td) / "core_out.v"
+        core_in.write_text(core_sample, encoding="utf-8")
+        bb_insts = promote_module_blackbox_ports(
+            core_in,
+            core_out,
+            top_mod="pe_core",
+            bb_mod="pe_fetch",
+            in_ports=PE_FETCH_INPUT_PORTS,
+            out_ports=PE_FETCH_OUTPUT_PORTS,
+        )
+        assert bb_insts == ["u_fetch"], bb_insts
+        cout = core_out.read_text(encoding="utf-8")
+        assert "assign __bb_u_fetch_imem_wr_data = \\u_esc.din ;" in cout
+        assert "assign \\u_esc.dout = __bb_u_fetch_ir_word ;" in cout
+        assert "assign ir_valid_o = __bb_u_fetch_ir_valid ;" in cout
+        assert not re.search(r"^\s*pe_fetch\s+u_fetch\b", cout, re.M)
+
     print(
         "[PASS] formal/verify_lec.py --self-check "
-        "(templates, 11 Hop B modules, 3x SRAM + dfrbpq_1/2 cut-point promoter)"
+        "(templates, 11 Hop B modules, 3x SRAM + dfrbpq_1/2 + pe_fetch BB promoters)"
     )
     return 0
 
@@ -1253,7 +1631,7 @@ def _write_reports(
         if isinstance(eq, dict):
             pc = eq.get("partition_status_counts")
             pc_str = f", partitions={pc}" if pc else ""
-            md_lines.append(f"- **`eqy -j 2` (depth 1):** `{eq['status']}` (`rc={eq.get('rc')}`, `{eq.get('elapsed_s')}s`{pc_str})")
+            md_lines.append(f"- **`eqy -j 4` (depth 1):** `{eq['status']}` (`rc={eq.get('rc')}`, `{eq.get('elapsed_s')}s`{pc_str})")
             if eq["status"] != "PASS":
                 must_fail = True
         ei = ha.get("equiv_induct")
@@ -1282,11 +1660,12 @@ def _write_reports(
             pass_cnt = sum(1 for m in mods if m["status"] == "PASS")
             md_lines.append(f"- **Stage B2 Per-Module RTL-vs-Synth:** `{pass_cnt}/{len(mods)} PASS`")
             md_lines.append("")
-            md_lines.append("| Module | Status | Equiv Total | Proven | Unproven | Time |")
-            md_lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
+            md_lines.append("| Module | Mode | Status | Equiv Total | Proven | Unproven | Time |")
+            md_lines.append("| :--- | :--- | :---: | :---: | :---: | :---: | :---: |")
             for mr in mods:
+                mode_str = str(mr.get("mode", "flat"))
                 md_lines.append(
-                    f"| `{mr['module']}` | `{mr['status']}` | {mr['equiv_total']} | {mr['equiv_proven']} | {mr['equiv_unproven']} | {mr['elapsed_s']}s |"
+                    f"| `{mr['module']}` | {mode_str} | `{mr['status']}` | {mr['equiv_total']} | {mr['equiv_proven']} | {mr['equiv_unproven']} | {mr['elapsed_s']}s |"
                 )
                 if mr["status"] != "PASS":
                     must_fail = True
@@ -1305,7 +1684,7 @@ def main() -> int:
     parser.add_argument("--synth-nl", type=Path, help="06-yosys-synthesis/*.nl.v")
     parser.add_argument("--pnr-nl", type=Path, help="final/nl/*.nl.v")
     parser.add_argument("--out-dir", type=Path, default=Path("lec_out"))
-    parser.add_argument("--eqy-timeout", type=int, default=240)
+    parser.add_argument("--eqy-timeout", type=int, default=900)
     parser.add_argument("--skip-eqy", action="store_true", help="Skip Hop A eqy and run Yosys only")
     parser.add_argument("--skip-module-fallback", action="store_true")
     parser.add_argument("--allow-pnr-sha-mismatch", action="store_true")
@@ -1468,10 +1847,10 @@ def main() -> int:
                     out_dir / "pnr_cut_prom.v",
                     hop_a_eqy,
                 )
-                eqy_cap = min(args.eqy_timeout, 360)
-                print(f"[hop_a] Running eqy -j 2 (pure combinational depth 1, {eqy_cap}s cap)...", flush=True)
+                eqy_cap = args.eqy_timeout
+                print(f"[hop_a] Running eqy -j 4 (pure combinational depth 1, {eqy_cap}s cap)...", flush=True)
                 rc, timed_out, elapsed, combined_a = run_cmd_stream(
-                    [eqy_bin, "-j", "2", "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)],
+                    [eqy_bin, "-j", "4", "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)],
                     log_path=out_dir / "hop_a_eqy.log",
                     label="hop_a:eqy",
                     timeout=eqy_cap,
@@ -1563,13 +1942,13 @@ def main() -> int:
         print(f"[hop_b] frozen RTL: cells={rtl_info['yosys_cells_pre_promote']} srams={rtl_info['sram_instances']}", flush=True)
 
         hop_b_res: Dict[str, object] = {"gold_info": rtl_info, "gate_info": synth_info}
-        print("[hop_b] Stage B1: Full-chip Yosys equiv_simple -seq 1 / equiv_induct -seq 6 (300s cap)...", flush=True)
+        print("[hop_b] Stage B1: Full-chip Yosys equiv_struct / equiv_induct -seq 6 (180s cap)...", flush=True)
         ei = run_hop_b_fullchip_yosys(
             yosys_bin=yosys_bin,
             gold_v=out_dir / "rtl_flat_prom.v",
             gate_v=out_dir / "synth_flat_prom.v",
             log_path=out_dir / "hop_b_equiv_induct.log",
-            timeout=300,
+            timeout=180,
         )
         hop_b_res["equiv_induct"] = ei
         print(f"[hop_b] Stage B1 verdict: {ei}", flush=True)

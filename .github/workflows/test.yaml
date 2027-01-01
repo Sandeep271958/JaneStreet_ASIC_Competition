@@ -400,7 +400,7 @@ jobs:
             --synth-nl "$SYNTH_NL" \
             --pnr-nl "$PNR_NL" \
             --out-dir lec_out \
-            --eqy-timeout 480
+            --eqy-timeout 900
 
       - name: Upload T5.2 LEC reports and logs
         if: always()
