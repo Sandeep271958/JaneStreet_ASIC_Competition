@@ -27,6 +27,9 @@ select -module tt_um_sandeep271958_uplse w:* i:* %d o:* %d
 rename -hide
 select -clear
 
+[collect *]
+@COLLECT_RULES@
+
 [strategy simple]
 use sat
 depth 1

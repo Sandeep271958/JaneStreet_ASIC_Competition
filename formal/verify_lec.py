@@ -971,9 +971,19 @@ def promote_and_check_netlist(
     return prom
 
 
-def render_eqy(template_path: Path, gold_v: Path, gate_v: Path, out_eqy: Path) -> None:
+def render_eqy(
+    template_path: Path,
+    gold_v: Path,
+    gate_v: Path,
+    out_eqy: Path,
+    collect_rules: List[str] | None = None,
+) -> None:
     txt = template_path.read_text(encoding="utf-8")
-    txt = txt.replace("@GOLD_V@", str(gold_v)).replace("@GATE_V@", str(gate_v))
+    txt = (
+        txt.replace("@GOLD_V@", str(gold_v))
+        .replace("@GATE_V@", str(gate_v))
+        .replace("@COLLECT_RULES@", "\n".join(collect_rules or []))
+    )
     out_eqy.write_text(txt, encoding="utf-8")
 
 
@@ -1252,6 +1262,9 @@ def _run_pe_core_compositional(
         out_ports=PE_FETCH_OUTPUT_PORTS,
     )
 
+    hide_next_internal = (
+        "select -module pe_core w:next_* w:u_exec.next_* %u i:* %d o:* %d; rename -hide; select -clear"
+    )
     eq_cmds = [
         f"read_verilog -sv {gold_prom_v}",
         "prep -top pe_core",
@@ -1259,6 +1272,7 @@ def _run_pe_core_compositional(
         "select -assert-none A:blackbox",
         "async2sync",
         "splitnets",
+        hide_next_internal,
         "design -stash gold",
         f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path}",
         f"read_verilog {gate_prom_v}",
@@ -1268,6 +1282,7 @@ def _run_pe_core_compositional(
         "flatten; opt_expr; opt_clean",
         "async2sync",
         "splitnets",
+        hide_next_internal,
         "design -stash gate",
         "design -copy-from gold -as gold pe_core",
         "design -copy-from gate -as gate pe_core",
@@ -1460,6 +1475,7 @@ def self_check() -> int:
     hop_a_txt = (ROOT / "formal" / "uplse_hop_a.eqy").read_text(encoding="utf-8")
     assert "async2sync" not in hop_a_txt, "Hop A template must be pure combinational"
     assert "rename -hide" in hop_a_txt, "Hop A template must hide internal non-port wires"
+    assert "[collect *]" in hop_a_txt and "@COLLECT_RULES@" in hop_a_txt
     assert "depth 1" in hop_a_txt
     assert "splitnets off" in hop_a_txt
     for rel in RTL_SOURCES + ["src/sram_bb.v"]:
@@ -1573,6 +1589,19 @@ def self_check() -> int:
         assert "assign \\u_esc.dout = __bb_u_fetch_ir_word ;" in cout
         assert "assign ir_valid_o = __bb_u_fetch_ir_valid ;" in cout
         assert not re.search(r"^\s*pe_fetch\s+u_fetch\b", cout, re.M)
+
+        # Verify render_eqy expands @COLLECT_RULES@
+        rendered_eqy = Path(td) / "rendered_hop_a.eqy"
+        render_eqy(
+            ROOT / "formal" / "uplse_hop_a.eqy",
+            pout_cut,
+            pout_cut,
+            rendered_eqy,
+            collect_rules=["group __ff_CLK_*", "group __ff_D_g00*"],
+        )
+        rtxt = rendered_eqy.read_text(encoding="utf-8")
+        assert "@COLLECT_RULES@" not in rtxt
+        assert "group __ff_CLK_*\ngroup __ff_D_g00*" in rtxt
 
     print(
         "[PASS] formal/verify_lec.py --self-check "
@@ -1841,11 +1870,23 @@ def main() -> int:
 
             if not args.skip_eqy and eqy_bin:
                 hop_a_eqy = out_dir / "uplse_hop_a.eqy"
+                num_chunks = (int(ff_bij["synth_count"]) + FF_CHUNK_SIZE - 1) // FF_CHUNK_SIZE
+                collect_rules = [
+                    "group __ff_CLK_*",
+                    "group __ff_RESET_B_*",
+                    "group __sram_u_sram_imem0_*",
+                    "group __sram_u_sram_imem1_*",
+                    "group __sram_u_sram_trace_*",
+                    "group uo_out*",
+                    "group uio_out*",
+                    "group uio_oe*",
+                ] + [f"group __ff_D_g{k:02d}*" for k in range(num_chunks)]
                 render_eqy(
                     ROOT / "formal" / "uplse_hop_a.eqy",
                     out_dir / "synth_cut_prom.v",
                     out_dir / "pnr_cut_prom.v",
                     hop_a_eqy,
+                    collect_rules=collect_rules,
                 )
                 eqy_cap = args.eqy_timeout
                 print(f"[hop_a] Running eqy -j 4 (pure combinational depth 1, {eqy_cap}s cap)...", flush=True)
