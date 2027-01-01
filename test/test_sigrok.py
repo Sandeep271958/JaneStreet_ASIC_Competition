@@ -824,7 +824,7 @@ async def run_sigrok_can(dut: _BaseDut) -> None:
     assert sof_cyc is not None, "[CAN_RTL] SOF edge never observed on uio[4]"
     with tempfile.TemporaryDirectory() as td:
         vcd = rec.write(Path(td) / "can.vcd")
-        out = run_sigrok_cli(vcd, "can:rx=can_rx:bitrate=1000000:sample_point=75")
+        out = run_sigrok_cli(vcd, "can:can_rx=can_rx:bitrate=1000000:sample_point=75")
         _probe_no_errors(out, ["stuff error", "form error", "bit error", "bad crc", "crc error", "warning"], "CAN_RTL")
         id_ok = (f"0x{can_id:x}" in out.lower()) or (f"0x{can_id:03x}" in out.lower()) or (f"identifier: {can_id}" in out.lower())
         assert id_ok, f"[CAN_RTL] Missing ID 0x{can_id:03X} in sigrok-cli output:\n{out}"
