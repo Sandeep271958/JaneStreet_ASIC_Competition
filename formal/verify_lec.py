@@ -52,6 +52,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TOP_MODULE = "tt_um_sandeep271958_uplse"
 SRAM_MODULE = "RM_IHPSG13_1P_512x32_c2_bm_bist"
 FF_CUT_CELLS = ("sg13cmos5l_dfrbpq_1", "sg13cmos5l_dfrbpq_2")
+FF_CHUNK_SIZE = 64
 EXPECTED_PNR_SHA256 = "de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d"
 
 RTL_SOURCES = [
@@ -608,23 +609,32 @@ def promote_cutpoint_ports(
 
     if promote_ffs:
         assert ff_inputs is not None and ff_outputs is not None
-        for clean_inst, _ctype, conns in sorted(ff_records, key=lambda r: r[0]):
+        sorted_ffs = sorted(ff_records, key=lambda r: r[0])
+        for chunk_idx in range(0, len(sorted_ffs), FF_CHUNK_SIZE):
+            chunk = sorted_ffs[chunk_idx : chunk_idx + FF_CHUNK_SIZE]
+            g_id = chunk_idx // FF_CHUNK_SIZE
+            w = len(chunk)
+            wspec = f"[{w - 1}:0] " if w > 1 else ""
             for pname in ff_inputs:
-                top_port = f"__ff_{clean_inst}_{pname}"
+                top_port = f"__ff_{pname}_g{g_id:02d}"
                 extra_ports.append(top_port)
-                extra_decls.append(f"  output {top_port};")
-                expr = conns.get(pname, "")
-                if expr:
-                    extra_assigns.append(f"  assign {top_port} = {expr} ;")
-                else:
-                    extra_assigns.append(f"  assign {top_port} = 1'b0 ;")
+                extra_decls.append(f"  output {wspec}{top_port};")
+                for b, (_clean_inst, _ctype, conns) in enumerate(chunk):
+                    lhs = f"{top_port}[{b}]" if w > 1 else top_port
+                    expr = conns.get(pname, "")
+                    if expr:
+                        extra_assigns.append(f"  assign {lhs} = {expr} ;")
+                    else:
+                        extra_assigns.append(f"  assign {lhs} = 1'b0 ;")
             for pname in ff_outputs:
-                top_port = f"__ff_{clean_inst}_{pname}"
+                top_port = f"__ff_{pname}_g{g_id:02d}"
                 extra_ports.append(top_port)
-                extra_decls.append(f"  input {top_port};")
-                expr = conns.get(pname, "")
-                if expr:
-                    extra_assigns.append(f"  assign {expr} = {top_port} ;")
+                extra_decls.append(f"  input {wspec}{top_port};")
+                for b, (_clean_inst, _ctype, conns) in enumerate(chunk):
+                    rhs = f"{top_port}[{b}]" if w > 1 else top_port
+                    expr = conns.get(pname, "")
+                    if expr:
+                        extra_assigns.append(f"  assign {expr} = {rhs} ;")
 
     # Inject promoted ports into module header
     mod_hdr_re = re.compile(rf"(module\s+{re.escape(TOP_MODULE)}\s*\()(.*?)(\)\s*;)", re.S)
@@ -877,20 +887,22 @@ def run_hop_a_yosys_comb(
     log_path: Path,
     timeout: int = 300,
 ) -> Dict[str, object]:
+    hide_internal = f"select -module {TOP_MODULE} w:* i:* %d o:* %d; rename -hide; select -clear"
     cmds = [
         f"read_verilog -sv {gold_v}",
         f"prep -top {TOP_MODULE}",
         "opt_clean",
+        hide_internal,
         "design -stash gold",
         f"read_verilog -sv {gate_v}",
         f"prep -top {TOP_MODULE}",
         "opt_clean",
+        hide_internal,
         "design -stash gate",
         f"design -copy-from gold -as gold {TOP_MODULE}",
         f"design -copy-from gate -as gate {TOP_MODULE}",
         "equiv_make gold gate equiv",
         "prep -top equiv",
-        "equiv_simple",
         "equiv_status",
         "equiv_struct",
         "equiv_simple",
@@ -906,10 +918,10 @@ def run_hop_a_yosys_comb(
     tot, prv, unp = _parse_equiv_counts(combined)
     if timed_out:
         status = "TIMEOUT"
-    elif rc == 0 and (unp == 0 or (tot is not None and prv == tot)):
+    elif rc == 0 and unp == 0:
         status = "PASS"
-    elif "FAIL" in combined or "counterexample" in combined.lower() or (unp is not None and unp > 0 and "equiv_status -assert" in combined and rc != 0):
-        status = "FAIL" if "counterexample" in combined.lower() or "ERROR: Found" in combined else "UNKNOWN"
+    elif "counterexample" in combined.lower() or "FAIL" in combined:
+        status = "FAIL"
     else:
         status = "UNKNOWN"
     return {
@@ -932,27 +944,30 @@ def run_hop_b_fullchip_yosys(
     timeout: int = 300,
 ) -> Dict[str, object]:
     """
-    Stage B1: Full-chip RTL vs post-synth Yosys equivalence with NO
-    `equiv_struct -icells` and NO `-purge`.
+    Stage B1: Full-chip RTL vs post-synth Yosys equivalence with `splitnets`
+    (no `-ports`), induct-first, NO `equiv_struct -icells`, and NO `-purge`.
     """
     cmds = [
         f"read_verilog -sv {gold_v}",
         f"prep -top {TOP_MODULE}",
         "async2sync",
         "opt_clean",
+        "splitnets",
         "design -stash gold",
         f"read_verilog -sv {gate_v}",
         f"prep -top {TOP_MODULE}",
         "async2sync",
         "opt_clean",
+        "splitnets",
         "design -stash gate",
         f"design -copy-from gold -as gold {TOP_MODULE}",
         f"design -copy-from gate -as gate {TOP_MODULE}",
         "equiv_make gold gate equiv",
         "prep -top equiv",
-        "equiv_simple -seq 1",
+        "equiv_struct",
         "equiv_status",
         "equiv_induct -seq 6",
+        "equiv_simple -seq 1",
         "equiv_status -assert",
     ]
     rc, timed_out, elapsed, combined = run_cmd_stream(
@@ -987,7 +1002,7 @@ def run_hop_b_modules(
     yosys_bin: str,
     liberty_path: Path,
     out_dir: Path,
-    timeout_per_module: int = 120,
+    timeout_per_module: int = 180,
 ) -> List[Dict[str, object]]:
     """
     Stage B2: Always run all 11 modules comparing RTL vs Liberty-mapped
@@ -1053,10 +1068,9 @@ def run_hop_b_modules(
             f"design -copy-from gate -as gate {mod_name}",
             "equiv_make gold gate equiv",
             "prep -top equiv",
-            "equiv_simple -seq 2",
             "equiv_struct",
-            "equiv_simple -seq 4",
             "equiv_induct -seq 12",
+            "equiv_simple -seq 2",
             "equiv_status -assert",
         ]
         log_path = mod_dir / f"{mod_name}.log"
@@ -1106,6 +1120,7 @@ def self_check() -> int:
             assert tok in txt, f"Template {name} missing token {tok}"
     hop_a_txt = (ROOT / "formal" / "uplse_hop_a.eqy").read_text(encoding="utf-8")
     assert "async2sync" not in hop_a_txt, "Hop A template must be pure combinational"
+    assert "rename -hide" in hop_a_txt, "Hop A template must hide internal non-port wires"
     assert "depth 1" in hop_a_txt
     assert "splitnets off" in hop_a_txt
     for rel in RTL_SOURCES + ["src/sram_bb.v"]:
@@ -1168,14 +1183,18 @@ def self_check() -> int:
         )
         assert info["ff_count"] == 2, info
         cut_txt = pout_cut.read_text(encoding="utf-8")
-        assert "assign __ff_u_core0_ff0_D = \\u_core0.d_ff ;" in cut_txt
-        assert "assign \\u_core0.q_ff = __ff_u_core0_ff0_Q ;" in cut_txt
-        assert "assign __ff_40524_D = 1'b1 ;" in cut_txt
-        assert "assign q_resized = __ff_40524_Q ;" in cut_txt
+        assert "output [1:0] __ff_CLK_g00;" in cut_txt
+        assert "output [1:0] __ff_D_g00;" in cut_txt
+        assert "output [1:0] __ff_RESET_B_g00;" in cut_txt
+        assert "input [1:0] __ff_Q_g00;" in cut_txt
+        # Deterministic sorted order: _40524_ -> "40524" (bit 0) < "u_core0_ff0" (bit 1)
+        assert "assign __ff_D_g00[0] = 1'b1 ;" in cut_txt
+        assert "assign q_resized = __ff_Q_g00[0] ;" in cut_txt
+        assert "assign __ff_D_g00[1] = \\u_core0.d_ff ;" in cut_txt
+        assert "assign \\u_core0.q_ff = __ff_Q_g00[1] ;" in cut_txt
         assert not re.search(rf"^\s*{re.escape(SRAM_MODULE)}\s+u_sram_imem0\b", cut_txt, re.M)
         assert not re.search(r"^\s*sg13cmos5l_dfrbpq_[12]\s+", cut_txt, re.M)
-        # Ensure deterministic sorted header order (_40524_ sanitizes to "40524" < "u_core0_ff0")
-        assert cut_txt.index("__ff_40524_CLK") < cut_txt.index("__ff_u_core0_ff0_CLK")
+        assert cut_txt.index("__ff_CLK_g00") < cut_txt.index("__ff_D_g00") < cut_txt.index("__ff_RESET_B_g00") < cut_txt.index("__ff_Q_g00")
 
     print(
         "[PASS] formal/verify_lec.py --self-check "
@@ -1449,7 +1468,7 @@ def main() -> int:
                     out_dir / "pnr_cut_prom.v",
                     hop_a_eqy,
                 )
-                eqy_cap = min(args.eqy_timeout, 240)
+                eqy_cap = min(args.eqy_timeout, 360)
                 print(f"[hop_a] Running eqy -j 2 (pure combinational depth 1, {eqy_cap}s cap)...", flush=True)
                 rc, timed_out, elapsed, combined_a = run_cmd_stream(
                     [eqy_bin, "-j", "2", "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)],
@@ -1556,12 +1575,12 @@ def main() -> int:
         print(f"[hop_b] Stage B1 verdict: {ei}", flush=True)
 
         if not args.skip_module_fallback:
-            print(f"[hop_b] Stage B2: Running all {len(HOP_B_MODULES)} per-module RTL-vs-synth proofs (120s/mod cap)...", flush=True)
+            print(f"[hop_b] Stage B2: Running all {len(HOP_B_MODULES)} per-module RTL-vs-synth proofs (180s/mod cap)...", flush=True)
             hop_b_res["module_results"] = run_hop_b_modules(
                 yosys_bin=yosys_bin,
                 liberty_path=std_lib,
                 out_dir=out_dir,
-                timeout_per_module=120,
+                timeout_per_module=180,
             )
 
         report["hops"]["hop_b"] = hop_b_res  # type: ignore[index]

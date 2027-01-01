@@ -14,12 +14,18 @@ read_verilog -sv @GOLD_V@
 hierarchy -check -top tt_um_sandeep271958_uplse
 prep -top tt_um_sandeep271958_uplse
 opt_clean
+select -module tt_um_sandeep271958_uplse w:* i:* %d o:* %d
+rename -hide
+select -clear
 
 [gate]
 read_verilog -sv @GATE_V@
 hierarchy -check -top tt_um_sandeep271958_uplse
 prep -top tt_um_sandeep271958_uplse
 opt_clean
+select -module tt_um_sandeep271958_uplse w:* i:* %d o:* %d
+rename -hide
+select -clear
 
 [strategy simple]
 use sat
