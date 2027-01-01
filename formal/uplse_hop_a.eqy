@@ -12,16 +12,15 @@ splitnets off
 read_verilog -sv @GOLD_V@
 hierarchy -check -top tt_um_sandeep271958_uplse
 prep -top tt_um_sandeep271958_uplse
+async2sync
 opt_clean -purge
 
 [gate]
 read_verilog -sv @GATE_V@
 hierarchy -check -top tt_um_sandeep271958_uplse
 prep -top tt_um_sandeep271958_uplse
+async2sync
 opt_clean -purge
-
-[collect *]
-group * *
 
 [strategy simple]
 use sat

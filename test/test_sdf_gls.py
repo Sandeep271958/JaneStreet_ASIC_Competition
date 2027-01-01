@@ -68,7 +68,7 @@ def preflight_inspect(std_v: Path, sdf_slow: Path, out_dir: Path) -> Dict[str, o
     specify_count = len(re.findall(r"\bspecify\b", std_txt))
     ifndef_func_count = len(re.findall(r"`ifndef\s+FUNCTIONAL", std_txt))
     setuphold_count = len(re.findall(r"\$setuphold\b", std_txt))
-    delayed_port_count = len(re.findall(r"_delayed\b|_DELAY\b", std_txt))
+    delayed_port_count = len(re.findall(r"\bdelayed_[A-Za-z0-9_]+|_delayed\b|_DELAY\b", std_txt))
 
     dly_blk = extract_cell_block(std_txt, "sg13cmos5l_dlygate4sd3_1")
     dff_blk = extract_cell_block(std_txt, "sg13cmos5l_dfrbpq_1")
@@ -182,7 +182,7 @@ module tb;
   );
 
   initial begin
-    $sdf_annotate("{sdf_path}", tb.user_project, , "{sdf_log}", "{mtm_spec}");
+    $sdf_annotate("{sdf_path}", tb.user_project);
   end
 
   integer i, pad_xz_cnt, mismatch_cnt, delay_samples;
@@ -219,11 +219,12 @@ module tb;
       e_uio_out = vec[31:24];
       e_uio_oe  = vec[23:16];
       rst_n = v_rst_n; ena = v_ena; ui_in = v_ui; uio_in = v_uio;
-      #8.333;
+      #4.666;
       last_posedge_t = $realtime;
       clk = 1'b1;
       #8.333;
       clk = 1'b0;
+      #3.667;
       if (v_rst_n === 1'b1) begin
         if ((^uo_out === 1'bx) || (^uio_out === 1'bx) || (^uio_oe === 1'bx)) begin
           pad_xz_cnt = pad_xz_cnt + 1;
@@ -257,6 +258,7 @@ endmodule
         "iverilog",
         "-g2012",
         "-gspecify",
+        "-ginterconnect",
         t_flag,
         "-DSIM",
         "-DGL_TEST",
@@ -294,12 +296,30 @@ endmodule
     (cdir / "run.log").write_text(combined, encoding="utf-8")
 
     sdf_warn_txt = sdf_log.read_text(encoding="utf-8", errors="replace") if sdf_log.is_file() else ""
+    all_diag = sdf_warn_txt + "\n" + combined
+    warn_lines = [
+        ln.strip()
+        for ln in all_diag.splitlines()
+        if re.search(r"SDF\s+(?:WARNING|ERROR)|WARNING:|ERROR:", ln, re.I)
+    ]
+    unique_warns: List[str] = []
+    seen_w = set()
+    for ln in warn_lines:
+        # Collapse line numbers to summarize unique warning/error shapes cleanly
+        key = re.sub(r":\d+:", ":<L>:", ln)
+        if key not in seen_w:
+            seen_w.add(key)
+            unique_warns.append(ln)
+            if len(unique_warns) >= 20:
+                break
     warn_counts = {
-        "interconnect_warns": len(re.findall(r"INTERCONNECT", sdf_warn_txt, re.I)),
-        "cond_warns": len(re.findall(r"COND", sdf_warn_txt, re.I)),
-        "negative_warns": len(re.findall(r"negative", sdf_warn_txt, re.I)),
-        "not_found_warns": len(re.findall(r"unable to match|not found|could not find", sdf_warn_txt + "\n" + combined, re.I)),
-        "total_sdf_warnings": len(re.findall(r"SDF\s+WARNING|WARNING:", sdf_warn_txt + "\n" + combined, re.I)),
+        "sdf_error_lines": len(re.findall(r"SDF\s+ERROR", all_diag, re.I)),
+        "interconnect_warns": len(re.findall(r"INTERCONNECT|intermodpath", all_diag, re.I)),
+        "cond_warns": len(re.findall(r"COND", all_diag, re.I)),
+        "negative_warns": len(re.findall(r"negative", all_diag, re.I)),
+        "not_found_warns": len(re.findall(r"unable to match|not found|could not find", all_diag, re.I)),
+        "total_sdf_warnings": len(re.findall(r"SDF\s+WARNING|WARNING:", all_diag, re.I)),
+        "unique_diag_samples": unique_warns,
     }
 
     m = re.search(

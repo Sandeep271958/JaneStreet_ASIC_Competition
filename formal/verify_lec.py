@@ -363,7 +363,7 @@ def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str
             extra_decls.append(f"  output {wspec}{top_port};")
             expr = conns.get(pname, "")
             if expr:
-                extra_assigns.append(f"  assign {top_port} = {expr};")
+                extra_assigns.append(f"  assign {top_port} = {expr} ;")
             else:
                 extra_assigns.append(f"  assign {top_port} = {width}'d0;")
         for pname, width in SRAM_OUTPUT_PORTS:
@@ -373,7 +373,7 @@ def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str
             extra_decls.append(f"  input {wspec}{top_port};")
             expr = conns.get(pname, "")
             if expr:
-                extra_assigns.append(f"  assign {expr} = {top_port};")
+                extra_assigns.append(f"  assign {expr} = {top_port} ;")
         replacements.append((m.start(), semi + 1, "\n".join(comment_lines)))
 
     for start, end, repl in reversed(replacements):
@@ -447,7 +447,8 @@ def yosys_flatten_netlist(
         cmds.append(f"read_verilog {files_str}")
         cmds.append(f"hierarchy -check -top {TOP_MODULE}")
         cmds.append("proc; flatten; opt_expr; opt_clean -purge")
-    cmds.append(f"write_verilog -noattr -norename {out_raw_v}")
+    cmds.append(f"select {TOP_MODULE}")
+    cmds.append(f"write_verilog -selected -noattr -norename {out_raw_v}")
     cmds.append(f"stat -top {TOP_MODULE}")
 
     script = "\n".join(cmds) + "\n"
@@ -474,8 +475,18 @@ def yosys_flatten_netlist(
         timeout=300,
     )
     if chk.returncode != 0:
+        err_msg = f"{chk.stdout}\n{chk.stderr}"
+        ctx_lines: List[str] = []
+        m_ln = re.search(rf"{re.escape(out_promoted_v.name)}:(\d+):", err_msg)
+        if m_ln and out_promoted_v.is_file():
+            lineno = int(m_ln.group(1))
+            all_lines = out_promoted_v.read_text(encoding="utf-8", errors="replace").splitlines()
+            lo = max(0, lineno - 6)
+            hi = min(len(all_lines), lineno + 5)
+            ctx_lines = [f"  {k + 1}: {all_lines[k]}" for k in range(lo, hi)]
+        ctx_str = ("\n--- Context ---\n" + "\n".join(ctx_lines)) if ctx_lines else ""
         raise RuntimeError(
-            f"Unexpected blackbox(es) remain in {out_promoted_v}:\n{chk.stdout}\n{chk.stderr}"
+            f"Unexpected blackbox(es) or syntax error in {out_promoted_v}:\n{err_msg}{ctx_str}"
         )
 
     # Extract basic cell count
@@ -494,11 +505,21 @@ def render_eqy(template_path: Path, gold_v: Path, gate_v: Path, out_eqy: Path) -
     out_eqy.write_text(txt, encoding="utf-8")
 
 
-def parse_eqy_summary(stdout: str, stderr: str) -> Dict[str, object]:
+def parse_eqy_summary(stdout: str, stderr: str, work_dir: Path | None = None) -> Dict[str, object]:
     combined = stdout + "\n" + stderr
     pass_n = len(re.findall(r"\bPASS\b", combined))
     fail_n = len(re.findall(r"FAIL|Failed to prove", combined))
     unk_n = len(re.findall(r"\bUNKNOWN\b", combined))
+    part_counts: Dict[str, int] = {"PASS": 0, "FAIL": 0, "UNKNOWN": 0}
+    if work_dir is not None and (work_dir / "strategies").is_dir():
+        for sp in sorted((work_dir / "strategies").glob("*/status")):
+            st_txt = sp.read_text(encoding="utf-8", errors="replace").strip().upper()
+            if "PASS" in st_txt:
+                part_counts["PASS"] += 1
+            elif "FAIL" in st_txt:
+                part_counts["FAIL"] += 1
+            elif "UNKNOWN" in st_txt:
+                part_counts["UNKNOWN"] += 1
     if "Successfully proved designs equivalent" in combined:
         status = "PASS"
     elif "Failed to prove designs equivalent" in combined or "DONE (FAIL" in combined:
@@ -507,7 +528,13 @@ def parse_eqy_summary(stdout: str, stderr: str) -> Dict[str, object]:
         status = "UNKNOWN"
     else:
         status = "ERROR"
-    return {"status": status, "pass_mentions": pass_n, "fail_mentions": fail_n, "unknown_mentions": unk_n}
+    return {
+        "status": status,
+        "pass_mentions": pass_n,
+        "fail_mentions": fail_n,
+        "unknown_mentions": unk_n,
+        "partition_status_counts": part_counts,
+    }
 
 
 def run_yosys_equiv_induct(
@@ -718,8 +745,10 @@ def self_check() -> int:
         "  input clk;\n  output [7:0] uo_out;\n"
         "  wire [31:0] d0, d1, d2;\n"
         "  wire [8:0] a0;\n"
+        "  wire \\u_core0.a_din[0] ;\n"
+        "  wire \\u_core0.dout ;\n"
         f"  {SRAM_MODULE} u_sram_imem0 ( .A_CLK(clk), .A_MEN(1'b1), .A_WEN(1'b0), .A_REN(1'b1), "
-        ".A_ADDR(a0), .A_DIN(32'd0), .A_DLY(1'b1), .A_DOUT(d0), .A_BM(32'd0), "
+        ".A_ADDR(a0), .A_DIN(\\u_core0.a_din[0] ), .A_DLY(1'b1), .A_DOUT(\\u_core0.dout ), .A_BM(32'd0), "
         ".A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0), "
         ".A_BIST_REN(1'b0), .A_BIST_ADDR(9'd0), .A_BIST_DIN(32'd0), .A_BIST_BM(32'd0) );\n"
         f"  {SRAM_MODULE} u_sram_imem1 ( .A_CLK(clk), .A_MEN(1'b1), .A_WEN(1'b0), .A_REN(1'b1), "
@@ -740,8 +769,9 @@ def self_check() -> int:
         assert insts == ["u_sram_imem0", "u_sram_imem1", "u_sram_trace"], insts
         out_txt = pout.read_text(encoding="utf-8")
         assert "__sram_u_sram_imem0_A_DOUT" in out_txt
-        assert "assign d0 = __sram_u_sram_imem0_A_DOUT;" in out_txt
-        assert "assign __sram_u_sram_imem0_A_DLY = 1'b1;" in out_txt
+        assert "assign __sram_u_sram_imem0_A_DIN = \\u_core0.a_din[0] ;" in out_txt
+        assert "assign \\u_core0.dout = __sram_u_sram_imem0_A_DOUT ;" in out_txt
+        assert "assign __sram_u_sram_imem0_A_DLY = 1'b1 ;" in out_txt
         assert not re.search(rf"^\s*{re.escape(SRAM_MODULE)}\s+u_sram_imem0\b", out_txt, re.M)
     # Also check eqy uses the flattened promoted netlists cleanly
     eqy_txt = (ROOT / "formal" / "uplse_hop_a.eqy").read_text(encoding="utf-8")
@@ -845,14 +875,14 @@ def main() -> int:
             print("[hop_a] Running eqy (post-synth vs final post-PnR)...")
             t0 = time.monotonic()
             try:
-                proc = run_cmd([eqy_bin, "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)], timeout=args.eqy_timeout)
+                proc = run_cmd([eqy_bin, "-j", "4", "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)], timeout=args.eqy_timeout)
                 elapsed = round(time.monotonic() - t0, 2)
                 (out_dir / "hop_a_eqy.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
-                eqy_sum = parse_eqy_summary(proc.stdout, proc.stderr)
+                eqy_sum = parse_eqy_summary(proc.stdout, proc.stderr, out_dir / "eqy_hop_a")
                 eqy_sum["elapsed_s"] = elapsed
                 eqy_sum["rc"] = proc.returncode
                 hop_a_res["eqy"] = eqy_sum
-                print(f"[hop_a] eqy verdict: {eqy_sum['status']} (rc={proc.returncode}, {elapsed}s)")
+                print(f"[hop_a] eqy verdict: {eqy_sum['status']} (rc={proc.returncode}, {elapsed}s, partitions={eqy_sum['partition_status_counts']})")
             except subprocess.TimeoutExpired:
                 hop_a_res["eqy"] = {"status": "TIMEOUT", "elapsed_s": args.eqy_timeout}
                 print(f"[hop_a] eqy TIMEOUT after {args.eqy_timeout}s")
@@ -898,14 +928,14 @@ def main() -> int:
             print("[hop_b] Running eqy (frozen RTL vs post-synth)...")
             t0 = time.monotonic()
             try:
-                proc = run_cmd([eqy_bin, "-f", "-d", str(out_dir / "eqy_hop_b"), str(hop_b_eqy)], timeout=args.eqy_timeout)
+                proc = run_cmd([eqy_bin, "-j", "4", "-f", "-d", str(out_dir / "eqy_hop_b"), str(hop_b_eqy)], timeout=args.eqy_timeout)
                 elapsed = round(time.monotonic() - t0, 2)
                 (out_dir / "hop_b_eqy.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
-                eqy_sum = parse_eqy_summary(proc.stdout, proc.stderr)
+                eqy_sum = parse_eqy_summary(proc.stdout, proc.stderr, out_dir / "eqy_hop_b")
                 eqy_sum["elapsed_s"] = elapsed
                 eqy_sum["rc"] = proc.returncode
                 hop_b_res["eqy"] = eqy_sum
-                print(f"[hop_b] eqy verdict: {eqy_sum['status']} (rc={proc.returncode}, {elapsed}s)")
+                print(f"[hop_b] eqy verdict: {eqy_sum['status']} (rc={proc.returncode}, {elapsed}s, partitions={eqy_sum['partition_status_counts']})")
             except subprocess.TimeoutExpired:
                 hop_b_res["eqy"] = {"status": "TIMEOUT", "elapsed_s": args.eqy_timeout}
                 print(f"[hop_b] eqy TIMEOUT after {args.eqy_timeout}s")
@@ -954,7 +984,9 @@ def main() -> int:
         md_lines.append(f"## {hkey.upper()}")
         if "eqy" in hval:
             e = hval["eqy"]
-            md_lines.append(f"- **`eqy`:** `{e['status']}` (`rc={e.get('rc')}`, `{e.get('elapsed_s')}s`)")
+            pc = e.get("partition_status_counts")
+            pc_str = f", partitions={pc}" if pc else ""
+            md_lines.append(f"- **`eqy`:** `{e['status']}` (`rc={e.get('rc')}`, `{e.get('elapsed_s')}s`{pc_str})")
             if e["status"] == "FAIL":
                 any_fail = True
         if "equiv_induct" in hval:
