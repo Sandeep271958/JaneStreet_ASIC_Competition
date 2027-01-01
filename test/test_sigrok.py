@@ -1091,7 +1091,7 @@ if HAS_COCOTB:
 
     @cocotb.test()
     async def test_sigrok_uart_gl(dut) -> None:
-        cocotb.start_soon(Clock(dut.clk, 16667, unit="ps").start())
+        cocotb.start_soon(Clock(dut.clk, 16666, unit="ps").start())
         await run_sigrok_uart(
             _CocotbGlAdapter(dut, check_xz=True),
             div_int=7,
@@ -1104,7 +1104,7 @@ if HAS_COCOTB:
 
     @cocotb.test()
     async def test_sigrok_spi_gl(dut) -> None:
-        cocotb.start_soon(Clock(dut.clk, 16667, unit="ps").start())
+        cocotb.start_soon(Clock(dut.clk, 16666, unit="ps").start())
         await run_sigrok_spi(
             _CocotbGlAdapter(dut, check_xz=True),
             cpol=0,
