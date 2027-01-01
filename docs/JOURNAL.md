@@ -969,3 +969,16 @@
   - `docs/BLIND_TRIAL.md` (hardened 20-protocol wire-level pool, SHA-256 `d5f03860a99fc08ce2cf336faa91314db8fa0e679ef5d91c695f4ce96293ca42`).
   - `info.yaml` (`title` and `description` refined; `discord: ""` kept blank awaiting confirmation before `main` promotion; all hardware/pinout fields identical to `7ce2d3f`).
 - **Status:** **STOPPED** right before merging `s3/uplse-v36 -> main` or tagging `v3.6-silicon-freeze` for final user review.
+
+### 2027-01-02 — Early Silicon Freeze on `main` (`v3.6-silicon-freeze`, `ca2ad81`)
+- **Metadata & Promotion:** Set `info.yaml` `discord: "Sandeep271958"` (`262a6f2`), keeping all hardware/pinout fields identical to `7ce2d3f`. Merged `s3/uplse-v36` into `main` via `--no-ff` as **`ca2ad81`** (`ca2ad81994618bbe51b02aea1c31a867790100ad`), keeping `v3.5-t35-green` permanently untouched at `b025bc6` (`0` lines changed in `src/`, SDCs, GDS/PDN configs vs. `7ce2d3f`).
+- **Unified `main` CI (`100%` GREEN, simulated nominal-RC):**
+  - `gds.yaml` Run [`53181206758`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53181206758): `gds` (`164685126199`) **`success`** (`+1.3422 ns` slow setup, `+0.2116 ns` fast hold, `34,569` stdcells, `2,275,981 µm` WL, `0.508 mV` worst IR drop, `0` DRC/LVS/slew/cap/antenna/overlap), `precheck` (`164732678435`) **`10/10 PASS`**, `gl_test` (`164732678519`) **`49/49 PASS`** (`0` errors/failures/skipped; `viewer` skipped on private repo).
+  - `test.yaml` Run [`53181206651`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53181206651): **`4/4` active jobs `success`** (`golden-and-verilator`, `formal-symbiyosys`, `cocotb-rtl`, `external-oracles`).
+  - `docs.yaml` Run [`53181206720`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53181206720): **`success`**.
+- **Archived Frozen Digests (`tt_submission` artifact `18423921034`):**
+  - `tt_um_sandeep271958_uplse.gds` (`final/gds`): `c120c1d16843d6b0afceabb9eb6cc72a1b50130dc67fe4b5d8bffc2b416ea164`
+  - `tt_um_sandeep271958_uplse.oas`: `500bd3807294b5a8264c3cc885cccc2503a73eb988b1ceb471e52ee118d1dfba`
+  - `tt_um_sandeep271958_uplse.v` (`final/nl`): `de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d` (byte-for-byte identical to Attempt #17 `7ce2d3f`)
+  - `docs/BLIND_TRIAL.md` (pre-committed 20-protocol pool): `d5f03860a99fc08ce2cf336faa91314db8fa0e679ef5d91c695f4ce96293ca42`
+- **Status:** Annotated tag **`v3.6-silicon-freeze`** locked on `main` (hard freeze: zero edits to `src/`, SDCs, or GDS/PDN configs). **STOPPED before Step 2.**

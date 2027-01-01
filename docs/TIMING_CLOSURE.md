@@ -525,4 +525,10 @@ Executed on frozen Attempt #17 flattened post-PnR netlist `de4668c89c014d935cd14
    - Under `iverilog -gspecify -ginterconnect` (unmodified SRAM compiled without `-DFUNCTIONAL`), `0` SDF errors and `0` annotation warnings were emitted, then `vvp` aborted (`rc=-6`, `15.98s`) with `ERROR: NULL handle passed to vpi_scan. vvp: vpi_iter.cc:71: __vpiHandle* vpi_scan(vpiHandle): Assertion '0' failed.`
    - **Coverage Boundary:** Tiny Tapeout Icarus Verilog v13.0 does not evaluate `$setuphold`/`$recrem`/`$width` timing checks (delayed signals behave as copies). Post-route stdcell + interconnect + SRAM timing closure rests on **OpenSTA 3.1.0** (`+1.3422 ns` `nom_slow` setup / `+0.2116 ns` `nom_fast` hold + ±5%/±10% OCV derates in §6.22), while `T5.2` LEC (`55/55` `eqy` + `3,124/3,124` Yosys comb + `11/11` Hop B modules) proves post-PnR logical equivalence and `T5.3` Random-Init confirms 4-state reset recovery.
 
+3. **Official `main` Promotion & `v3.6-silicon-freeze` Archive (`ca2ad81`, `gds.yaml` Run `53181206758`, Simulated, Nominal-RC):**
+   - `gds` (`164685126199`): `+1.3422 ns` (`1.3422188185250488 ns`) `nom_slow` setup, `+0.2116 ns` (`0.2116294421828584 ns`) `nom_fast` hold, `34,569` stdcells (`59.81%` total / `49.89%` stdcell util), `2,275,981 µm` WL, `0.508 mV` worst IR drop, `0` DRC / LVS / slew / cap / antenna / illegal overlap; `precheck` (`164732678435`) `10/10` PASS; `gl_test` (`164732678519`) `49/49` PASS.
+   - `tt_um_sandeep271958_uplse.gds` (`final/gds`) SHA-256: `c120c1d16843d6b0afceabb9eb6cc72a1b50130dc67fe4b5d8bffc2b416ea164` (`tt_submission` artifact `18423921034`).
+   - `tt_um_sandeep271958_uplse.oas` SHA-256: `500bd3807294b5a8264c3cc885cccc2503a73eb988b1ceb471e52ee118d1dfba`.
+   - `tt_um_sandeep271958_uplse.v` (`final/nl`) SHA-256: `de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d` (byte-identical to Attempt #17 `7ce2d3f`).
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
