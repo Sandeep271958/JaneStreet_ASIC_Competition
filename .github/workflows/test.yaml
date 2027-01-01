@@ -27,6 +27,8 @@ jobs:
           python3 test/test_golden.py
           python3 tools/linecode_verify.py --check-all
           python3 test/test_linecode_verify.py
+          python3 formal/verify_lec.py --self-check
+          python3 -m py_compile test/test_random_init_gl.py test/test_sdf_gls.py
 
       - name: Run Verilator strict lint & formal assertion lint
         run: |
@@ -339,3 +341,162 @@ jobs:
           cd test
           PDK_ROOT="$RESOLVED_PDK_ROOT" PDK=ihp-sg13cmos5l make GATES=yes SIM=icarus MODULE=test_gate2_gl_audit
           python3 -m cocotb_tools.check_results results.xml
+
+  pre-freeze-lec-eqy:
+    if: contains(github.event.head_commit.message, '[run-step1-proofs]') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OSS CAD Suite (eqy, yosys, sby, bitwuzla, z3)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=$(gh api repos/YosysHQ/oss-cad-suite-build/releases/latest --jq .tag_name)
+          gh release download "$TAG" -R YosysHQ/oss-cad-suite-build -p "oss-cad-suite-linux-x64-*.tgz" -O oss-cad.tgz
+          tar -xzf oss-cad.tgz
+          rm -f oss-cad.tgz
+          echo "$PWD/oss-cad-suite/bin" >> $GITHUB_PATH
+
+      - name: Setup IHP sg13cmos5l PDK (exact Attempt #17 version)
+        uses: TinyTapeout/ciel-action@v1
+        with:
+          pdk_name: ihp-sg13cmos5l
+          pdk_version: e73adb4045731ddec21634146d536380057f6a26
+          pdk_root: /home/runner/pdk
+
+      - name: Download Attempt #17 GDS_logs artifact (Run 52513514220)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p audit_gds
+          gh run download 52513514220 -R Sandeep271958/JaneStreet_ASIC_Competition -n GDS_logs -D audit_gds
+          SYNTH_NL=$(find audit_gds -path '*/06-yosys-synthesis/tt_um_sandeep271958_uplse.nl.v' | head -n 1)
+          PNR_NL=$(find audit_gds -path '*/final/nl/tt_um_sandeep271958_uplse.nl.v' | head -n 1)
+          echo "SYNTH_NL=$SYNTH_NL"
+          echo "PNR_NL=$PNR_NL"
+          test -n "$SYNTH_NL" && test -n "$PNR_NL"
+          sha256sum "$PNR_NL"
+
+      - name: Run T5.2 Two-Hop Post-PnR Formal Equivalence (eqy + equiv_induct fallback)
+        run: |
+          export PYTHONUNBUFFERED=1
+          PDK_DIR=$(find /home/runner/pdk -maxdepth 5 -type d -name ihp-sg13cmos5l | head -n 1)
+          test -n "$PDK_DIR"
+          RESOLVED_PDK_ROOT=$(dirname "$PDK_DIR")
+          SYNTH_NL=$(find audit_gds -path '*/06-yosys-synthesis/tt_um_sandeep271958_uplse.nl.v' | head -n 1)
+          PNR_NL=$(find audit_gds -path '*/final/nl/tt_um_sandeep271958_uplse.nl.v' | head -n 1)
+          which yosys eqy sby bitwuzla || true
+          yosys -V
+          eqy --version || true
+          python3 formal/verify_lec.py \
+            --hop both \
+            --pdk-root "$RESOLVED_PDK_ROOT" \
+            --synth-nl "$SYNTH_NL" \
+            --pnr-nl "$PNR_NL" \
+            --out-dir lec_out \
+            --eqy-timeout 900
+
+      - name: Upload T5.2 LEC reports and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: t52-lec-report
+          path: |
+            lec_out/lec_report.json
+            lec_out/lec_report.md
+            lec_out/*.log
+            lec_out/phys_stubs.v
+            lec_out/module_fallback/*.log
+
+  pre-freeze-gl-randinit-sdf:
+    if: contains(github.event.head_commit.message, '[run-step1-proofs]') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Tiny Tapeout Icarus Verilog v13.0 & Cocotb deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make wget
+          wget -q https://github.com/TinyTapeout/iverilog/releases/download/v13.0/iverilog_13.0-1_amd64.deb
+          sudo apt-get install -y ./iverilog_13.0-1_amd64.deb
+          rm -f iverilog_13.0-1_amd64.deb
+          iverilog -V | head -n 2
+          python3 -m pip install --no-cache-dir -r test/requirements.txt
+
+      - name: Setup IHP sg13cmos5l PDK (exact Attempt #17 version)
+        uses: TinyTapeout/ciel-action@v1
+        with:
+          pdk_name: ihp-sg13cmos5l
+          pdk_version: e73adb4045731ddec21634146d536380057f6a26
+          pdk_root: /home/runner/pdk
+
+      - name: Download & verify frozen Attempt #17 GL netlist & SDFs (Run 52513514220)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXPECTED_GL_SHA256="de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d"
+          mkdir -p audit_gds
+          gh run download 52513514220 -R Sandeep271958/JaneStreet_ASIC_Competition -n GDS_logs -D audit_gds
+          NL_FILE=$(find audit_gds -path '*/final/nl/tt_um_sandeep271958_uplse.nl.v' | head -n 1)
+          test -n "$NL_FILE"
+          cp "$NL_FILE" test/gate_level_netlist.v
+          echo "${EXPECTED_GL_SHA256}  test/gate_level_netlist.v" | sha256sum -c -
+          ls -la audit_gds/runs/wokwi/final/sdf/*/
+
+      - name: Run T5.3 Random-Init / All-0 / All-1 4-State Post-Layout GLS (7 modes)
+        run: |
+          export PYTHONUNBUFFERED=1
+          PDK_DIR=$(find /home/runner/pdk -maxdepth 5 -type d -name ihp-sg13cmos5l | head -n 1)
+          test -n "$PDK_DIR"
+          RESOLVED_PDK_ROOT=$(dirname "$PDK_DIR")
+          python3 test/test_random_init_gl.py \
+            --netlist test/gate_level_netlist.v \
+            --pdk-root "$RESOLVED_PDK_ROOT" \
+            --out-dir randinit_out
+
+      - name: Run T5.3 Post-Route SDF Timing GLS Box (preflight + iverilog -gspecify)
+        run: |
+          export PYTHONUNBUFFERED=1
+          PDK_DIR=$(find /home/runner/pdk -maxdepth 5 -type d -name ihp-sg13cmos5l | head -n 1)
+          test -n "$PDK_DIR"
+          RESOLVED_PDK_ROOT=$(dirname "$PDK_DIR")
+          SDF_DIR=$(find audit_gds -type d -path '*/final/sdf' | head -n 1)
+          test -n "$SDF_DIR"
+          python3 test/test_sdf_gls.py \
+            --netlist test/gate_level_netlist.v \
+            --sdf-dir "$SDF_DIR" \
+            --pdk-root "$RESOLVED_PDK_ROOT" \
+            --out-dir sdf_out \
+            --timeout-per-corner 600
+
+      - name: Upload T5.3 Random-Init & SDF reports and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: t53-gl-randinit-sdf-report
+          path: |
+            randinit_out/*.json
+            randinit_out/*.md
+            randinit_out/*.log
+            randinit_out/primary_ff_snippet.v
+            sdf_out/*.json
+            sdf_out/*.md
+            sdf_out/*.txt
+            sdf_out/*/*.log

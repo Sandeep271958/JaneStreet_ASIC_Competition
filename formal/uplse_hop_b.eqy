@@ -1,0 +1,33 @@
+# T5.2 Hop B — Frozen RTL (src/*.sv) vs. Attempt #17 Yosys Post-Synth Netlist
+# Rendered by formal/verify_lec.py (replaces @...@ placeholders).
+# Handles opt_merge merged FFs and opt_dff constant-removed flops (e.g.,
+# err_byte[7], reserved CSR bits) via structural/inductive strategies rather
+# than naive name-only matching. All 3x RM_IHPSG13_1P_512x32 SRAM macro ports
+# are symmetrically promoted to top-level PO/PI boundaries.
+
+[options]
+splitnets off
+
+[gold]
+read_verilog -sv @GOLD_V@
+hierarchy -check -top tt_um_sandeep271958_uplse
+prep -top tt_um_sandeep271958_uplse
+opt_clean -purge
+
+[gate]
+read_verilog -sv @GATE_V@
+hierarchy -check -top tt_um_sandeep271958_uplse
+prep -top tt_um_sandeep271958_uplse
+opt_clean -purge
+
+[collect *]
+group * *
+
+[strategy simple]
+use sat
+depth 5
+
+[strategy sby]
+use sby
+depth 10
+engine smtbmc bitwuzla
