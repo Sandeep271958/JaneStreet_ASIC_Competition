@@ -186,6 +186,8 @@ All pre-silicon simulation suites execute on Verilator (`--x-initial unique --x-
 | **Phase 2 `T4.2` Formal + 9 Negative Controls (`F5`)** | `test.yaml` Run [`52722726550`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52722726550) (Job `163172268808`, commit `90ff2de`, frozen `src/` `7ce2d3f`) | **20 / 20 POS PASS + 9 / 9 NC CAUGHT** | **Simulated (SymbiYosys `smtbmc bitwuzla`).** **9/9** subsystems proved unbounded via `mode prove` (`k-induction`, incl. `pe_fetch`+`pe_host_spi` zero wrap assumptions, `pe_trace`, `pe_plse`, `pe_core`), **2** bounded `BMC` checks (`fifo_order_bmc` depth `16`, `top_bmc` depth `6`), **9/9** cover suites (**40/40** witnesses reached), **`9/9`** planted-bug negative controls caught in `12.50s` total (`formal/run_neg_controls.py`), **`9/9`** `z3` line-code presets `PROVED` (+`MLT-3` `TX_ONLY`), plus `golden-and-verilator` (`2m46s`, incl. 10/10 `-Wall -DFORMAL --assert` & 9/9 mutant lints) and `cocotb-rtl` (`3m47s`) **PASS**. See §5. |
 | **Phase 2 `T4.1` Full-PHY Clean-Room (`F2`)** | `c780072` / merge `be037c4` (`test` Run [`53095941906`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53095941906), `docs` Run [`53095941929`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53095941929), frozen `src/` `7ce2d3f`) | **8 / 8 PASS (`27/27` bins, `0` mismatches)** | **Simulated (isolated clean-room `test/clean_golden.py`).** Full 1M-cycle campaign: **`1,020,134`** active randomized `test_8` cycles (`5,912,715` total `test_8` edges, `+106,100` in `test_3`), `19/19` directed subtests (`7A..7S`), **`27/27`** functional coverage bins, **`0` mismatches**, **`0` RTL bugs**, **`12` `SPEC_AMENDED`** (`D1..D12` in `docs/ARCHITECTURE.md` SHA-256 `b4da8ab4...`). Default CI mode: `111,310` active `test_8` cycles in **`72.37s`**. See §6 & [`docs/t41_cleanroom_report.md`](t41_cleanroom_report.md). |
 | **Phase 2 `T4.3` External Oracles (`sigrok-cli`/`dumps`/`scapy`)** | `e9c78c1` (`test` Run [`53107705063`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53107705063), Job `164454471142`; `docs` Run [`53107705095`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53107705095); frozen `src/` `7ce2d3f`) | **15 / 15 PASS (`0` RTL bugs)** | **Simulated (unmodified third-party oracles).** `sigrok-cli 0.7.2` (`libsigrokdecode 0.5.3`): **`7/7` RTL** (UART, SPI M0/M3, I2C, Classical CAN 2.0B, USB-LS, 1-Wire) + **`2/2` frozen `7ce2d3f` 4-state GL** (UART `1 Mbps`, SPI M0; `.nl.v` SHA-256 `de4668c8...` OK); **`3/3` real-HW `sigrok-dumps` RX replays** (Macronix SPI Flash, DS1307 I2C `20/20 B`, STM32 UART `42/42 B` w/ CDR); **`3/3` `scapy 2.8.0` + `zlib.crc32`** 10BASE-T Ethernet (`72 B`, `1,526 B` full MTU, 1-bit corrupt negctrl). See §7. |
+| **Step 1 `T5.2` Two-Hop Post-PnR LEC (`eqy` + Yosys)** | `5b9b499` (`test` Run [`53162479764`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53162479764), Job `164625995845`, art `18411373104`; frozen `src/` & `.nl.v` `7ce2d3f`) | **PASS (`55/55` `eqy`, `11/11` mod)** | **Simulated (Yosys `0.72+165`, EQY `v0.72`, Liberty NO `-lib`, 3× SRAM promoted).** **Hop A:** `2,964/2,964` FF bijection (`26` resized `dfrbpq_1 -> dfrbpq_2`), Yosys combinational **`3,124/3,124` (`0` unproven, `74.43s`)**, `eqy -j 4` **`55/55` partitions PASS (`0` fail / `0` unknown, `517.29s`)**. **Hop B:** Stage B1 full-chip `TIMEOUT` (`3/1,788`, `180.21s`); Stage B2 **`11/11` modules PASS (`3,281/3,281`, `0` unproven; `pe_core` compositional isolating independently-proved `pe_fetch`)**. See §8. |
+| **Step 1 `T5.3` Random-Init 4-State GLS + 4-hr SDF Box** | `5b9b499` (`test` Run [`53162479764`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53162479764), Job `164625995945`, art `18410908304`; frozen `.nl.v` `de4668c8...`) | **`7/7` Rand-Init PASS; SDF Blocked** | **Simulated (Icarus v13.0 4-state GL).** Force-init `2,964/2,964` FFs (`all0`, `all1`, `seed1..5`), `2,964/2,964` post-release readback match, `20,822` cycles, `0` pad X/Z, `0` `xscrub` `uio_oe!=0`, `0` golden mismatches, `2/3` reflex. SDF (`-gspecify -ginterconnect`, unmodified SRAM): `84` `specify`, `50/50` `CELLTYPE`s, `0` SDF warnings, aborted at `vpi_iter.cc:71` (`rc=-6`, `15.98s`) — **`SDF_BLOCKED_BY_ICARUS_VPI`**. OpenSTA 3.1.0 covers timing. See §9. |
 
 ---
 
@@ -294,3 +296,74 @@ Both Core 0 TX and Core 1 RX strictly gate HW CRC-32 ON after the 8-byte Preambl
 | **`ETH_MIN_72B`** | `72 B` wire (`60 B` body) | `Ether 02:55:aa:13:37:42->02:de:ad:be:ef:01, IP 10.60.0.1->10.60.0.2, UDP 4242->10000`, `FCS=0x8CBE90BF`, RX residue `0xDEBB20E3` | **PASS** |
 | **`ETH_MTU_1526B`** | `1,526 B` full-MTU wire (`1,514 B` body, `382` SRAM words, `odd_halfword_last=1`) | `Ether 02:55:aa:13:37:42->02:de:ad:be:ef:01, IP 10.60.0.1->10.60.0.2, UDP 4242->10000`, `FCS=0x7D469221`, RX residue `0xDEBB20E3` | **PASS** |
 | **`ETH_CORRUPT_NEGCTRL`** | 1-bit wire flip after SFD | Caught by HW CRC-32 (`residue=0x51E30FF0`, `crc_mismatch=1`, `SYS_STATUS[15]=1`) & `zlib.crc32` | **PASS** |
+
+---
+
+## 8. Step 1 — `T5.2` Two-Hop Post-PnR Formal Equivalence (`formal/verify_lec.py`)
+
+Executed in GitHub Actions `test.yaml` Run [`53162479764`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53162479764) (`pre-freeze-lec-eqy` Job `164625995845`, artifact `t52-lec-report` ID `18411373104`; `docs.yaml` Run [`53162479737`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53162479737) `success`) on branch `s3/uplse-v36` (commit `5b9b499`), strictly against frozen Attempt #17 (`7ce2d3f`, `gds.yaml` Run `52513514220`) synthesis and post-PnR artifacts with `git diff 7ce2d3f -- src/` strictly **empty**. **All formal equivalence metrics are simulated** (OSS CAD Suite Yosys `0.72+165`, EQY `v0.72`, exact Attempt #17 PDK `e73adb4045731ddec21634146d536380057f6a26`).
+
+- **Frozen Post-PnR Netlist SHA-256:** `de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d`
+- **Liberty Cell Model (loaded WITHOUT `-lib`):** `sg13cmos5l_stdcell_typ_1p20V_25C.lib` (`51` Liberty-backed cell types, **`0` missing-function cells**, `func_stubs: []`)
+- **Zero-Output Physical-Only Stubs (`5`):** `sg13cmos5l_antennanp`, `sg13cmos5l_decap_4`, `sg13cmos5l_decap_8`, `sg13cmos5l_fill_1`, `sg13cmos5l_fill_2`
+- **SRAM Isolation:** All `3 × RM_IHPSG13_1P_512x32_c2_bm_bist` macros (`u_sram_imem0`, `u_sram_imem1`, `u_sram_trace`) isolated identically via symmetric boundary-port promotion (`0` undriven wires).
+
+### 8.1 Hop A — Post-Synth (`06-yosys-synthesis/*.nl.v`) vs. Final Post-PnR (`final/nl/*.nl.v`)
+
+- **FF Instance Bijection (`sg13cmos5l_dfrbpq_1/2`, inputs `['CLK', 'D', 'RESET_B']`, outputs `['Q']`):** **`OK`** (`synth=2964` `dfrbpq_1`, `pnr=2938` `dfrbpq_1` + `26` `dfrbpq_2` drive-strength resized, `0` missing, `0` extra).
+- **Cut-Point Representation:** All `3` SRAMs + all `2,964` FFs packed symmetrically into 64-bit vector banks (`g00..g46`), yielding pure combinational DAGs across every FF `{CLK, D, RESET_B}` cone, SRAM input bus, and chip output pad (`uo_out`, `uio_out`, `uio_oe`). Internal non-port wires hidden via `rename -hide` to eliminate false commutative-pin-swap / net-split internal aliases.
+- **Yosys Pure-Combinational `equiv_make` / `equiv_struct` / `equiv_simple`:** **`PASS`** (`3,124 / 3,124` `$equiv` cells proven, `0` unproven, `74.43s`).
+- **`eqy -j 4` (pure combinational `depth 1`, `[collect *]` bank grouping):** **`PASS`** (`rc=0`, `517.29s`, **`{'PASS': 55, 'FAIL': 0, 'UNKNOWN': 0}`**).
+
+### 8.2 Hop B — Frozen RTL (`src/*.sv`) vs. Post-Synth
+
+- **Stage B1 (Full-Chip Diagnostic, `splitnets`, `180s` cap):** **`TIMEOUT`** (`total=1788`, `proven=3`, `unproven=1785`, `180.21s`). Reported candidly; full RTL-vs-Liberty-mapped-synthesis coverage is established by Stage B2 across all 11 modules below (`3,281 / 3,281` `$equiv` proven, `0` unproven).
+- **Stage B2 (Per-Module RTL vs. Liberty-Mapped Synthesis, `11 / 11 PASS`):**
+
+| Module | Mode | Status | Equiv Total | Proven | Unproven | Time |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `pe_fifo` | flat | **`PASS`** | `90` | `90` | `0` | `0.47s` |
+| `pe_shifter` | flat | **`PASS`** | `83` | `83` | `0` | `0.99s` |
+| `pe_fetch` | flat | **`PASS`** | `203` | `203` | `0` | `1.78s` |
+| `pe_core_exec` | flat | **`PASS`** | `61` | `61` | `0` | `1.59s` |
+| `pe_plse` | flat | **`PASS`** | `524` | `524` | `0` | `8.8s` |
+| `pe_crossbar` | flat | **`PASS`** | `104` | `104` | `0` | `0.47s` |
+| `pe_trace` | flat | **`PASS`** | `281` | `281` | `0` | `3.39s` |
+| `pe_assert` | flat | **`PASS`** | `291` | `291` | `0` | `3.29s` |
+| `pe_prng` | flat | **`PASS`** | `77` | `77` | `0` | `0.37s` |
+| `pe_host_spi` | flat | **`PASS`** | `874` | `874` | `0` | `10.56s` |
+| `pe_core` | compositional (`pe_fetch` isolated; `pe_fetch` independently proved; non-port `next_*` locals hidden) | **`PASS`** | `693` | `693` | `0` | `118.1s` |
+| **Total (`11/11`)** | `10` flat + `1` compositional | **`PASS`** | **`3,281`** | **`3,281`** | **`0`** | `150.11s` |
+
+- **Overall `T5.2` Exit Verdict:** **`PASS`** (zero `src/` edits, zero genuine logic mismatches; prior diagnostic runs documented during LEC script bring-up: `53123196806`, `53124617516`, `53146332448`, `53148757691`, `53151686173`, `53154321149`, `53156855294`).
+
+---
+
+## 9. Step 1 — `T5.3` Random-Init / All-0 / All-1 4-State GLS & Post-Route SDF Timing Box
+
+Executed in GitHub Actions `test.yaml` Run [`53162479764`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53162479764) (`pre-freeze-gl-randinit-sdf` Job `164625995945`, artifact `t53-gl-randinit-sdf-report` ID `18410908304`) on frozen Attempt #17 flattened post-PnR netlist `de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d` under Tiny Tapeout Icarus Verilog v13.0 (**simulated**, 4-state).
+
+### 9.1 `test/test_random_init_gl.py` — Force-Initialized 4-State Sweep (`7 / 7 PASS`)
+
+All `2,964` sequential instances (`2,938 × sg13cmos5l_dfrbpq_1` + `26 × sg13cmos5l_dfrbpq_2`) were force-initialized prior to `rst_n`, released, and read back on `.Q` *before* `rst_n = 0` (`rst_sync_pipe[1]` held at `1` during `seed1..5` so async reset does not wipe random seeds before readback; `all0` tests `2'b00`). Active stimulus spans `20,822` cycles (`rst_n=0` x10 -> `xscrub` 200 unprogrammed + 200 `ena`-toggle -> `pe_trace` `hw_clear_go` 513-cycle wipe -> `uart_tx.pasm` `1 Mbps` `'J','S'` -> SPI Mode 0 full-duplex `0xA5,0x3C` / `0x5A,0xC3` -> `firmware_reflex_gl` `pe_assert` Rule 0 + `freeze_la_on_hit` + `WAIT 1 GPIO 9`).
+
+| Mode | Post-Release Match | Ones / Total FF | Active Cycles | Pad X/Z | `xscrub` `uio_oe!=0` | Golden Mismatches | Reflex `hiz`/`flip` | Time | Status |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `all0` | `2964/2964` | `0/2964` | `20822` | `0` | `0` | `0` | `2/3` | `17.85s` | **PASS** |
+| `all1` | `2964/2964` | `2964/2964` | `20822` | `0` | `0` | `0` | `2/3` | `17.55s` | **PASS** |
+| `seed1` | `2964/2964` | `1470/2964` | `20822` | `0` | `0` | `0` | `2/3` | `17.53s` | **PASS** |
+| `seed2` | `2964/2964` | `1485/2964` | `20822` | `0` | `0` | `0` | `2/3` | `17.42s` | **PASS** |
+| `seed3` | `2964/2964` | `1507/2964` | `20822` | `0` | `0` | `0` | `2/3` | `17.46s` | **PASS** |
+| `seed4` | `2964/2964` | `1468/2964` | `20822` | `0` | `0` | `0` | `2/3` | `17.55s` | **PASS** |
+| `seed5` | `2964/2964` | `1463/2964` | `20822` | `0` | `0` | `0` | `2/3` | `17.39s` | **PASS** |
+
+### 9.2 `test/test_sdf_gls.py` — Post-Route SDF Timing Box (`SDF_BLOCKED_BY_ICARUS_VPI`)
+
+- **PDK `specify` Preflight (`sg13cmos5l_stdcell.v`):** `grep -c specify == 84`, `ifndef FUNCTIONAL == 0`, `$setuphold == 55`, `delayed_port_refs == 254`; `dlygate4sd3_1`, `dfrbpq_1`, and `buf_4` all contain `specify` blocks.
+- **SDF Structure (`nom_slow_1p08V_125C`):** `77,690` `INTERCONNECT`, `117,080` `IOPATH`, `44,338` `COND`, `6,370` `neg_setuphold` lines; **`50 / 50`** unique SDF `(IOPATH ...)` `CELLTYPE`s (including `RM_IHPSG13_1P_512x32_c2_bm_bist`) verified with `specify=True`.
+- **Execution Verdict (`iverilog -gspecify -ginterconnect`, unmodified SRAM without `-DFUNCTIONAL`):** `0` SDF errors, `0` `INTERCONNECT`/`COND`/negative/`not_found` warnings, then `vvp` aborted (`rc=-6`, `15.98s`) with:
+  ```text
+  ERROR: NULL handle passed to vpi_scan.
+  vvp: vpi_iter.cc:71: __vpiHandle* vpi_scan(vpiHandle): Assertion `0' failed.
+  ```
+- **Coverage Attribution:** Tiny Tapeout Icarus Verilog v13.0 also does not evaluate `$setuphold`/`$recrem`/`$width` timing checks (delayed signals act as copies). Post-route stdcell + interconnect + SRAM timing sign-off is therefore covered by **OpenSTA 3.1.0** on Attempt #17's post-RCX SPEF/netlist (`+1.3422 ns` `nom_slow` setup / `+0.2116 ns` `nom_fast` hold, plus ±5%/±10% OCV derates — see `docs/TIMING_CLOSURE.md` §6.22–§6.23), while `T5.2` proves post-PnR equivalence and `T5.3` Random-Init verifies 4-state reset recovery across all `2,964` flip-flops.

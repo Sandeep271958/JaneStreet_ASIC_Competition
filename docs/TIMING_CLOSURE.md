@@ -511,4 +511,18 @@ All pre-silicon synthesis, placement, routing, STA, IR-drop, DRC/LVS, and simula
    - **Baseline Cross-Check:** `1.00/1.00` matches official `STAPostPNR` (`60-summary.rpt`) with **`delta = +0.0000 ns`** on both `nom_slow` setup (`+1.3422 ns`, worst path is core r2r `_42704_ -> _42209_`) and `nom_fast` hold (`+0.2116 ns`). *(Note: `sta_derate_audit.py`'s secondary `report_checks -from [all_registers]` regex column is omitted above; `Full Setup WNS` / `Full Hold WNS` from `report_worst_slack` are authoritative.)*
    - **OCV Assessment:** Under **±5% OCV (`0.95/1.05`)**, all 3 nominal-RC corners remain strictly positive (`+0.5080 ns` worst setup, `+0.1559 ns` worst hold, `0.0000 ns` TNS). Under aggressive **±10% OCV (`0.90/1.10`)**, hold remains positive everywhere (`+0.0931 ns` `nom_fast`) while `nom_slow` setup reaches `58.85 MHz` (`-0.3261 ns` WNS, `-0.3517 ns` TNS; easily absorbed by `48`/`49.152 MHz` clock-as-parameter if needed).
 
+### 6.23 Step 1 — `T5.3` Random-Init 4-State GLS & Post-Route SDF Timing Box (`test.yaml` Run `53162479764`, Job `164625995945`)
+
+Executed on frozen Attempt #17 flattened post-PnR netlist `de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d` (`7ce2d3f`, artifact `t53-gl-randinit-sdf-report` ID `18410908304`) under Tiny Tapeout Icarus Verilog v13.0 (**simulated**, 4-state, exact Attempt #17 PDK `e73adb4045731ddec21634146d536380057f6a26`):
+
+1. **Random-Init / All-0 / All-1 4-State Sweep (`test/test_random_init_gl.py`, `7 / 7 PASS`):**
+   - All `2,964` sequential instances (`2,938 × sg13cmos5l_dfrbpq_1` + `26 × sg13cmos5l_dfrbpq_2`) force-initialized, released, and verified via `.Q` readback (`2,964/2,964` match across `all0`, `all1`, `seed1..5`, ones counts `0`, `2964`, `1470`, `1485`, `1507`, `1468`, `1463`) before `rst_n = 0`.
+   - Over `20,822` active cycles (`xscrub` + `hw_clear_go` + `UART` `1 Mbps` + `SPI Mode 0` + `firmware_reflex_gl`): **`0` pad X/Z**, **`0` `xscrub` `uio_oe!=0`**, **`0` golden mismatches**, **`2/3` reflex cycles** across all 7 modes (`17.39–17.85s` each).
+
+2. **Post-Route SDF Preflight & `-gspecify -ginterconnect` Run (`test/test_sdf_gls.py`, `SDF_BLOCKED_BY_ICARUS_VPI`):**
+   - `sg13cmos5l_stdcell.v`: `grep -c specify == 84`, `ifndef FUNCTIONAL == 0`, `$setuphold == 55`, `delayed_port_refs == 254`; `dlygate4sd3_1`, `dfrbpq_1`, and `buf_4` all have `specify` blocks.
+   - `nom_slow_1p08V_125C` SDF: `77,690` `INTERCONNECT`, `117,080` `IOPATH`, `44,338` `COND`, `6,370` `neg_setuphold` lines; **`50 / 50`** unique SDF `(IOPATH ...)` `CELLTYPE`s (including `RM_IHPSG13_1P_512x32_c2_bm_bist`) verified with `specify=True`.
+   - Under `iverilog -gspecify -ginterconnect` (unmodified SRAM compiled without `-DFUNCTIONAL`), `0` SDF errors and `0` annotation warnings were emitted, then `vvp` aborted (`rc=-6`, `15.98s`) with `ERROR: NULL handle passed to vpi_scan. vvp: vpi_iter.cc:71: __vpiHandle* vpi_scan(vpiHandle): Assertion '0' failed.`
+   - **Coverage Boundary:** Tiny Tapeout Icarus Verilog v13.0 does not evaluate `$setuphold`/`$recrem`/`$width` timing checks (delayed signals behave as copies). Post-route stdcell + interconnect + SRAM timing closure rests on **OpenSTA 3.1.0** (`+1.3422 ns` `nom_slow` setup / `+0.2116 ns` `nom_fast` hold + ±5%/±10% OCV derates in §6.22), while `T5.2` LEC (`55/55` `eqy` + `3,124/3,124` Yosys comb + `11/11` Hop B modules) proves post-PnR logical equivalence and `T5.3` Random-Init confirms 4-state reset recovery.
+
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).

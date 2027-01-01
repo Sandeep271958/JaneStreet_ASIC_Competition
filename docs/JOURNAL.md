@@ -954,3 +954,18 @@
   5. **Hard Caps & Cut-Lines:** Protocols capped at **`22–25`** (hard stop Jan 5 PM; `1,526 B` Ethernet on Verilator + `72 B` on GL), `mcy` capped at **`100–120`** targeted mutants (1-day box Jan 10), `CUT-1` (`tools/proto_infer.py`) and `CUT-2` (`docs/showcase/index.html`) gated behind core deliverables to protect Jan 14–16 docs/video.
   6. **Dry Engineering Tone Rule:** Codified zero marketing/cost-replacement hyperbole across `AGENTS.md`, docs, code, and video scripts.
 - **Status:** Step 0 documentation aligned and pushed (`[skip ci]`) on `s3/uplse-v36`; entering Step 1 pre-freeze proofs (`T5.2` + `T5.3`).
+
+### 2027-01-01 — Step 1 Pre-Freeze Proofs Complete (`T5.2` + `T5.3` + `BLIND_TRIAL.md` + `info.yaml`, STOP Before `main` Merge)
+- **CI Verification (`5b9b499`, `git diff 7ce2d3f -- src/` strictly EMPTY, `gds.yaml` untriggered at `52513514220`):**
+  - `test.yaml` Run [`53162479764`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53162479764): **`6/6` active jobs `success`** (`golden-and-verilator`, `formal-symbiyosys`, `cocotb-rtl`, `external-oracles`, `pre-freeze-lec-eqy` `164625995845`, `pre-freeze-gl-randinit-sdf` `164625995945`).
+  - `docs.yaml` Run [`53162479737`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53162479737): **`success`**.
+- **`T5.2` Two-Hop Post-PnR Formal Equivalence (`PASS`, artifact `18411373104`, simulated):**
+  - **Hop A (post-synth vs. frozen `final/nl/*.nl.v` `de4668c8...`):** `2,964/2,964` FF bijection (`26` resized `dfrbpq_1 -> dfrbpq_2`), Yosys pure-combinational PO proof **`3,124/3,124 PASS`** (`0` unproven, `74.43s`), `eqy -j 4` (`[collect *]` bank grouping) **`55/55` partitions PASS** (`0` fail / `0` unknown, `517.29s`).
+  - **Hop B (frozen RTL `src/*.sv` vs. post-synth):** Stage B1 full-chip `TIMEOUT` (`3/1,788`, `180.21s`, candidly logged); Stage B2 **`11/11` modules PASS** (**`3,281/3,281` `$equiv` proven, `0` unproven**; `10` flat + compositional `pe_core` isolating independently-proved `pe_fetch`).
+- **`T5.3` Random-Init / All-0 / All-1 4-State GLS & SDF Timing Box (artifact `18410908304`, simulated):**
+  - **Random-Init (`test/test_random_init_gl.py`):** **`7/7 PASS`** (`all0`, `all1`, `seed1..5`), `2,964/2,964` post-release `.Q` readback match, `20,822` active cycles, `0` pad X/Z, `0` `xscrub` `uio_oe!=0`, `0` golden mismatches, `2/3` reflex.
+  - **SDF Box (`test/test_sdf_gls.py`):** **`SDF_BLOCKED_BY_ICARUS_VPI`** — `84` `specify` blocks, `50/50` SDF `IOPATH` `CELLTYPE`s verified (`77,690` `INTERCONNECT`, `117,080` `IOPATH`, `44,338` `COND`, `6,370` `neg_setuphold`), `0` SDF warnings under `-gspecify -ginterconnect`, `vvp` abort `rc=-6` at `vpi_iter.cc:71` (`15.98s`). Post-route timing covered by OpenSTA 3.1.0 (`+1.3422 ns` slow / `+0.2116 ns` fast + ±5%/±10% OCV).
+- **Pre-Freeze Assets Committed on `s3/uplse-v36`:**
+  - `docs/BLIND_TRIAL.md` (hardened 20-protocol wire-level pool, SHA-256 `d5f03860a99fc08ce2cf336faa91314db8fa0e679ef5d91c695f4ce96293ca42`).
+  - `info.yaml` (`title` and `description` refined; `discord: ""` kept blank awaiting confirmation before `main` promotion; all hardware/pinout fields identical to `7ce2d3f`).
+- **Status:** **STOPPED** right before merging `s3/uplse-v36 -> main` or tagging `v3.6-silicon-freeze` for final user review.
