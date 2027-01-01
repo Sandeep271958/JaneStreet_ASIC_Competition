@@ -277,6 +277,7 @@ def _tx_stream_frame(lib_path: Path, body_bytes: bytes, label: str) -> Tuple[Lis
         SET  PINS, 0                ; Differential TP_IDL (0,0)
         PULL BLOCK                  ; Pull (8*N - 2) Ethernet body bit count
         MOV  Y, OSR
+        PULL BLOCK                  ; Load first Preamble halfword (0x5555) from STREAM_TX
         SET  X, 30                  ; Preamble bits 0..30 (31 bits, CRC OFF)
     pre_a:
         OUT  PINS, 1
@@ -466,16 +467,14 @@ def _rx_stream_frame(
                 break
         assert seen_beacon, f"[{label}] Core 1 RX phase beacon uo_out[2] never rose!"
 
-        # Steps +1, +2: idle; step +3: pulse EXT_TRIG=1 (2-FF synced onto step +5 = exact div_cnt==0 -> W=+5).
-        # Steps +4, +5, +6: idle; step +7: start active_wire[0] (2-FF synced onto +9 = W+4, so
-        # H1=active_wire[1] lands at +10 = W+5 = rx_q1_pt=1 and H2=active_wire[4] lands at +13 = W+8 = rx_q3_pt=4).
-        _step(dut, 1, 1, 0x01, 0x00)  # +1
+        # Step +1: pulse EXT_TRIG=1 -> 2-FF synced onto step +3 (exact div_cnt==0 -> W=+3).
+        # Steps +2, +3, +4: idle; step +5: start active_wire[0] -> 2-FF synced onto +7 (rx_phase_cnt==0),
+        # placing H1 center (active_wire[1]) at +8 = rx_q1_pt=1 and H2 center (active_wire[4]) at +11 = rx_q3_pt=4.
+        _step(dut, 1, 1, 0x09, 0x00)  # +1 (EXT_TRIG pulse)
         _step(dut, 1, 1, 0x01, 0x00)  # +2
-        _step(dut, 1, 1, 0x09, 0x00)  # +3 (EXT_TRIG pulse)
+        _step(dut, 1, 1, 0x01, 0x00)  # +3 (W: WAIT 1 EXT_TRIG wakes)
         _step(dut, 1, 1, 0x01, 0x00)  # +4
-        _step(dut, 1, 1, 0x01, 0x00)  # +5 (W: WAIT 1 EXT_TRIG wakes)
-        _step(dut, 1, 1, 0x01, 0x00)  # +6
-        for c in range(len(active_wire)):
+        for c in range(len(active_wire)):  # +5 onwards
             _step(dut, 1, 1, 0x01, active_wire[c][0])
         for _ in range(40):
             _step(dut, 1, 1, 0x01, 0x00)
@@ -507,7 +506,11 @@ def run_all() -> None:
     assert min_rx_crc == ETH_CRC_RESIDUE, f"ETH_MIN_72B RX CRC residue 0x{min_rx_crc:08X} != 0x{ETH_CRC_RESIDUE:08X}"
     assert ((min_dbg1 >> 15) & 1) == 0 and ((min_dbg1 >> 11) & 1) == 0, f"ETH_MIN_72B C1_DBG=0x{min_dbg1:04X}"
     verify_scapy_and_crc32(min_rx_bytes[8:-4], int.from_bytes(min_rx_bytes[-4:], "little"), min_meta, "ETH_MIN_72B_RX")
-    print(f"[PASS] scapy+zlib ETH_MIN_72B: 72 B wire, FCS=0x{min_fcs:08X}, RX residue=0x{min_rx_crc:08X}")
+    print(
+        f"[PASS] scapy+zlib ETH_MIN_72B: 72 B wire, "
+        f"Ether {min_meta['src']}->{min_meta['dst']}, IP {min_meta['ip_src']}->{min_meta['ip_dst']}, "
+        f"UDP {min_meta['sport']}->{min_meta['dport']}, FCS=0x{min_fcs:08X}, RX residue=0x{min_rx_crc:08X}"
+    )
 
     # 2. Full-MTU 10BASE-T Ethernet frame: 8 B Preamble/SFD + 1,514 B body + 4 B FCS = 1,526 B
     mtu_body, mtu_meta = build_scapy_eth_frame(payload_len=1472, seed=202)  # 14+20+8+1472 = 1,514 B
@@ -520,7 +523,11 @@ def run_all() -> None:
     assert mtu_rx_crc == ETH_CRC_RESIDUE, f"ETH_MTU_1526B RX CRC residue 0x{mtu_rx_crc:08X} != 0x{ETH_CRC_RESIDUE:08X}"
     assert ((mtu_dbg1 >> 15) & 1) == 0 and ((mtu_dbg1 >> 11) & 1) == 0, f"ETH_MTU_1526B C1_DBG=0x{mtu_dbg1:04X}"
     verify_scapy_and_crc32(mtu_rx_bytes[8:-4], int.from_bytes(mtu_rx_bytes[-4:], "little"), mtu_meta, "ETH_MTU_1526B_RX")
-    print(f"[PASS] scapy+zlib ETH_MTU_1526B: 1,526 B wire (382 SRAM words), FCS=0x{mtu_fcs:08X}, RX residue=0x{mtu_rx_crc:08X}")
+    print(
+        f"[PASS] scapy+zlib ETH_MTU_1526B: 1,526 B wire (382 SRAM words), "
+        f"Ether {mtu_meta['src']}->{mtu_meta['dst']}, IP {mtu_meta['ip_src']}->{mtu_meta['ip_dst']}, "
+        f"UDP {mtu_meta['sport']}->{mtu_meta['dport']}, FCS=0x{mtu_fcs:08X}, RX residue=0x{mtu_rx_crc:08X}"
+    )
 
     # 3. Negative control: flip 1 Manchester bit inside payload (both half-bits inverted -> clean bit flip, line_err=0)
     bad_wire = list(min_wire)

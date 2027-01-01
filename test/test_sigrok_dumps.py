@@ -21,9 +21,9 @@ Tests:
        and `[0x00, 0xC2, 0x20, 0x15]`).
   2. `test_replay_real_i2c_bus`:
        Dallas DS1307 RTC (`200 kHz` LA capture, **1:1 real-time** = `300` `60 MHz`
-       clks/sample) -> passive I2C RX sniffer capturing Write (`9 B` w/ ACKs) +
-       Repeated-Start Read (`2 B` + `8 B` w/ ACKs and trailing NACK = **19 real bytes**)
-       matching `sigrok-cli`.
+       clks/sample) -> passive I2C RX sniffer capturing 2 complete Write (`2 B`) +
+       Repeated-Start Read (`8 B`) transactions (w/ ACKs and trailing NACKs =
+       **20 real bytes**) matching `sigrok-cli`.
   3. `test_replay_real_uart_cdr`:
        Olimex STM32-H103 `115,200` baud 8N1 (`1 MHz` LA capture, **1:1 real-time** =
        `60` `60 MHz` clks/sample) -> UART RX with `PLSE_FILT=0x01` + `cdr_en=1`
@@ -386,10 +386,10 @@ def test_replay_real_i2c_bus(lib_path: Path) -> None:
 
     gt_txt = run_sigrok_sr(sr_path, "i2c:scl=SCL:sda=SDA")
     segs = _parse_sigrok_i2c_txns(gt_txt)
-    assert len(segs) >= 3, f"Expected >=3 I2C segments from DS1307, got {len(segs)}:\n{gt_txt[:1000]}"
-    gt_tx1, gt_tx2a, gt_tx2b = segs[0], segs[1], segs[2]
-    assert len(gt_tx1) == 9 and len(gt_tx2a) == 2 and len(gt_tx2b) == 8, (
-        f"Unexpected segment lengths: {[len(x) for x in segs[:3]]}"
+    assert len(segs) == 14, f"Expected 14 I2C segments (7 complete W+Sr+R txns) from DS1307, got {len(segs)}:\n{gt_txt[:1000]}"
+    gt_tx1_w, gt_tx1_r, gt_tx2_w, gt_tx2_r = segs[0], segs[1], segs[2], segs[3]
+    assert [len(x) for x in segs[:4]] == [2, 8, 2, 8], (
+        f"Unexpected segment lengths: {[len(x) for x in segs[:4]]}"
     )
 
     asm_i2c = """
@@ -412,22 +412,24 @@ def test_replay_real_i2c_bus(lib_path: Path) -> None:
 
     dut = verilator_harness.VerilatorDut(lib_path)
     try:
-        # Tx1: Write 0xD0/A 0x00/A 0x30/A 0x35/A 0x23/A 0x01/A 0x10/A 0x03/A 0x13/A (samples 0..171)
-        got_tx1 = _replay_i2c_segment(dut, words, prog.wrap_target, prog.wrap_end, raw[0:171], b_scl, b_sda, gt_tx1, clks_per_sample)
-        assert got_tx1 == gt_tx1, f"I2C DS1307 Tx1 mismatch:\n  got={got_tx1}\n  gt ={gt_tx1}"
+        # Sample 0 begins mid-transaction (`trigger2=0`), so replay the first 2 complete
+        # Write (2 B) + Repeated-Start Read (8 B) transactions = 20 real-world bytes @ 1:1 200 kHz.
+        got_tx1_w = _replay_i2c_segment(dut, words, prog.wrap_target, prog.wrap_end, raw[250:323], b_scl, b_sda, gt_tx1_w, clks_per_sample)
+        assert got_tx1_w == gt_tx1_w, f"I2C DS1307 Tx1 W mismatch:\n  got={got_tx1_w}\n  gt ={gt_tx1_w}"
 
-        # Tx2a: Write addr+reg before Repeated START (samples 252..322)
-        got_tx2a = _replay_i2c_segment(dut, words, prog.wrap_target, prog.wrap_end, raw[252:322], b_scl, b_sda, gt_tx2a, clks_per_sample)
-        assert got_tx2a == gt_tx2a, f"I2C DS1307 Tx2a mismatch:\n  got={got_tx2a}\n  gt ={gt_tx2a}"
+        got_tx1_r = _replay_i2c_segment(dut, words, prog.wrap_target, prog.wrap_end, raw[321:475], b_scl, b_sda, gt_tx1_r, clks_per_sample)
+        assert got_tx1_r == gt_tx1_r, f"I2C DS1307 Tx1 R mismatch:\n  got={got_tx1_r}\n  gt ={gt_tx1_r}"
 
-        # Tx2b: Read after Repeated START including trailing NACK (samples 322..471)
-        got_tx2b = _replay_i2c_segment(dut, words, prog.wrap_target, prog.wrap_end, raw[322:471], b_scl, b_sda, gt_tx2b, clks_per_sample)
-        assert got_tx2b == gt_tx2b, f"I2C DS1307 Tx2b mismatch:\n  got={got_tx2b}\n  gt ={gt_tx2b}"
+        got_tx2_w = _replay_i2c_segment(dut, words, prog.wrap_target, prog.wrap_end, raw[3545:3608], b_scl, b_sda, gt_tx2_w, clks_per_sample)
+        assert got_tx2_w == gt_tx2_w, f"I2C DS1307 Tx2 W mismatch:\n  got={got_tx2_w}\n  gt ={gt_tx2_w}"
+
+        got_tx2_r = _replay_i2c_segment(dut, words, prog.wrap_target, prog.wrap_end, raw[3606:3760], b_scl, b_sda, gt_tx2_r, clks_per_sample)
+        assert got_tx2_r == gt_tx2_r, f"I2C DS1307 Tx2 R mismatch:\n  got={got_tx2_r}\n  gt ={gt_tx2_r}"
 
         fmt = lambda seq: " ".join(f"0x{b:02X}/{'N' if a else 'A'}" for b, a in seq)
-        print(f"[PASS] sigrok-dumps I2C DS1307 (1:1 200 kHz, 2-FF+deglitch, 19/19 bytes):")
-        print(f"       Tx1 : {fmt(got_tx1)}")
-        print(f"       Tx2a: {fmt(got_tx2a)}  Sr  Tx2b: {fmt(got_tx2b)}")
+        print("[PASS] sigrok-dumps I2C DS1307 (1:1 200 kHz, 2-FF+deglitch, 20/20 bytes):")
+        print(f"       Tx1 : {fmt(got_tx1_w)}  Sr  {fmt(got_tx1_r)}")
+        print(f"       Tx2 : {fmt(got_tx2_w)}  Sr  {fmt(got_tx2_r)}")
     finally:
         dut.close()
 

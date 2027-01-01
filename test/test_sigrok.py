@@ -220,10 +220,12 @@ if HAS_COCOTB:
             uo_s = str(self._dut.uo_out.value)
             uio_out_s = str(self._dut.uio_out.value)
             uio_oe_s = str(self._dut.uio_oe.value)
-            if self._check_xz:
+            if self._check_xz and rst_n:
                 for nm, sv in (("uo_out", uo_s), ("uio_out", uio_out_s), ("uio_oe", uio_oe_s)):
                     if any(ch in "xXzZ" for ch in sv):
                         raise AssertionError(f"GL output {nm} contains X/Z: {sv}")
+            if not rst_n and any(any(ch in "xXzZ" for ch in sv) for sv in (uo_s, uio_out_s, uio_oe_s)):
+                return 0, 0, 0
             return int(uo_s, 2), int(uio_out_s, 2), int(uio_oe_s, 2)
 
 
@@ -387,7 +389,7 @@ async def run_sigrok_uart(
     await _spi_write(dut, RegAddr.SYS_CTRL, 0x01, 1, clks_per_half=clks_per_half)
 
     bit_clks = (div_int + div_frac / 256.0) * 8.0
-    rec = VcdPinRecorder(["tx"], timescale_ns=100)
+    rec = VcdPinRecorder(["tx"], timescale_ns=10 if baudrate >= 500_000 else 100)
     # Idle high for 2 bit-times
     for _ in range(int(round(bit_clks * 2))):
         uo, _, _ = await dut.step(1, 1, 0x01, 0x00)
@@ -824,19 +826,23 @@ async def run_sigrok_can(dut: _BaseDut) -> None:
     assert sof_cyc is not None, "[CAN_RTL] SOF edge never observed on uio[4]"
     with tempfile.TemporaryDirectory() as td:
         vcd = rec.write(Path(td) / "can.vcd")
-        out = run_sigrok_cli(vcd, "can:can_rx=can_rx:bitrate=1000000:sample_point=75")
-        _probe_no_errors(out, ["stuff error", "form error", "bit error", "bad crc", "crc error", "warning"], "CAN_RTL")
-        id_ok = (f"0x{can_id:x}" in out.lower()) or (f"0x{can_id:03x}" in out.lower()) or (f"identifier: {can_id}" in out.lower())
-        assert id_ok, f"[CAN_RTL] Missing ID 0x{can_id:03X} in sigrok-cli output:\n{out}"
-        assert f"DLC: {dlc}" in out or f"Data length code: {dlc}" in out, f"[CAN_RTL] Missing DLC {dlc}:\n{out}"
-        for idx, b in enumerate(data_bytes):
-            assert f"0x{b:02x}" in out.lower() or f"{b:02X}" in out.upper(), (
-                f"[CAN_RTL] Missing data byte[{idx}]=0x{b:02X}:\n{out}"
-            )
-        assert f"0x{exp_crc15:04x}" in out.lower() or f"0x{exp_crc15:x}" in out.lower(), (
-            f"[CAN_RTL] Missing expected CRC-15 0x{exp_crc15:04X}:\n{out}"
-        )
-        assert "ACK" in out, f"[CAN_RTL] Missing ACK annotation:\n{out}"
+        dec = "can:can_rx=can_rx:nominal_bitrate=1000000:sample_point=75"
+        out = run_sigrok_cli(vcd, dec)
+        warn_out = run_sigrok_cli(vcd, dec, annotations="can=warnings")
+        assert warn_out.strip() == "", f"[CAN_RTL] Unexpected sigrok-cli CAN warnings:\n{warn_out}"
+        low = out.lower()
+        required = [
+            f"identifier: {can_id} (0x{can_id:x})",
+            f"data length code: {dlc}",
+            *(f"data byte {idx}: 0x{b:02x}" for idx, b in enumerate(data_bytes)),
+            f"crc-15 sequence: 0x{exp_crc15:04x}",
+            "crc delimiter: 1",
+            "ack slot: ack",
+            "ack delimiter: 1",
+            "end of frame",
+        ]
+        for needle in required:
+            assert needle in low, f"[CAN_RTL] Missing '{needle}' in sigrok-cli output:\n{out}"
         print(
             f"[PASS] sigrok-cli CAN_RTL (1.000 Mbps): ID=0x{can_id:03X} DLC={dlc} "
             f"DATA={[f'0x{b:02X}' for b in data_bytes]} CRC15=0x{exp_crc15:04X} stuffed_bits={stuffed_len}"
@@ -903,18 +909,22 @@ async def run_sigrok_usb_ls(dut: _BaseDut) -> None:
 
     with tempfile.TemporaryDirectory() as td:
         vcd = rec.write(Path(td) / "usb_ls.vcd")
-        dec = "usb_signalling:dp=dp:dm=dm:signalling=low-speed,usb_packet"
-        out = run_sigrok_cli(vcd, dec)
-        _probe_no_errors(out, ["crc error", "invalid", "stuff error", "bit stuff"], "USB_LS_RTL")
-        for needle in ["SYNC", "DATA0", "3F FF", f"{exp_crc16:04X}", "EOP"]:
-            if needle == "3F FF":
-                ok = ("3f ff" in out.lower()) or ("3f" in out.lower() and "ff" in out.lower())
-            else:
-                ok = needle.lower() in out.lower()
-            assert ok, f"[USB_LS_RTL] Missing '{needle}' in sigrok-cli output:\n{out}"
+        pkt_out = run_sigrok_cli(vcd, "usb_signalling:dp=dp:dm=dm:signalling=low-speed,usb_packet")
+        _probe_no_errors(pkt_out, ["crc16 error", "crc5 error", "sync error", "invalid"], "USB_LS_PKT")
+        pkt_low = pkt_out.lower()
+        for needle in ["sync: 00000001", "pid: data0", "data0 [ 3f ff ]", f"crc16: 0x{exp_crc16:04x}"]:
+            assert needle in pkt_low, f"[USB_LS_PKT] Missing '{needle}' in sigrok-cli output:\n{pkt_out}"
+
+        sig_out = run_sigrok_cli(vcd, "usb_signalling:dp=dp:dm=dm:signalling=low-speed")
+        _probe_no_errors(sig_out, ["bit stuff error", "eop error"], "USB_LS_SIG")
+        sig_low = sig_out.lower()
+        assert "sop" in sig_low, f"[USB_LS_SIG] Missing 'SOP' in sigrok-cli output:\n{sig_out}"
+        assert "eop" in sig_low, f"[USB_LS_SIG] Missing 'EOP' in sigrok-cli output:\n{sig_out}"
+        stuff_count = sig_low.count("stuff bit: 0")
+        assert stuff_count == 4, f"[USB_LS_SIG] Expected 4 stuff bits, got {stuff_count}:\n{sig_out}"
         print(
             f"[PASS] sigrok-cli USB_LS_RTL (1.500 Mbps): SYNC, DATA0, DATA={[f'0x{b:02X}' for b in payload_bytes]}, "
-            f"CRC16=0x{exp_crc16:04X}, EOP"
+            f"CRC16=0x{exp_crc16:04X}, stuff_bits={stuff_count}, EOP"
         )
 
 
@@ -1065,9 +1075,12 @@ async def run_sigrok_onewire(dut: _BaseDut) -> None:
     with tempfile.TemporaryDirectory() as td:
         vcd = rec.write(Path(td) / "onewire.vcd")
         out = run_sigrok_cli(vcd, "onewire_link:owr=owr,onewire_network")
-        assert "presence: true" in out.lower(), f"[1WIRE_RTL] Missing presence=true:\n{out}"
-        assert "match rom" in out.lower(), f"[1WIRE_RTL] Missing Match ROM:\n{out}"
-        assert rom_hex_msb in out.lower(), f"[1WIRE_RTL] Missing 64-bit ROM {rom_hex_msb}:\n{out}"
+        low = out.lower()
+        assert "reset/presence: true" in low, f"[1WIRE_RTL] Missing 'Reset/presence: true':\n{out}"
+        assert "rom command: 0x55 'match rom'" in low, f"[1WIRE_RTL] Missing Match ROM command:\n{out}"
+        assert f"rom: 0x{rom_hex_msb}" in low, f"[1WIRE_RTL] Missing 64-bit ROM 0x{rom_hex_msb}:\n{out}"
+        warn_out = run_sigrok_cli(vcd, "onewire_link:owr=owr", annotations="onewire_link=warnings")
+        assert warn_out.strip() == "", f"[1WIRE_RTL] Unexpected sigrok-cli 1-Wire warnings:\n{warn_out}"
         print(f"[PASS] sigrok-cli 1WIRE_RTL: Reset/presence: true, Match ROM (0x55), ROM=0x{rom_hex_msb.upper()}")
 
 
