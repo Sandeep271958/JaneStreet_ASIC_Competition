@@ -4,24 +4,31 @@ T5.2 Two-Hop Post-PnR Formal Equivalence Orchestrator (`formal/verify_lec.py`).
 
 Operates strictly on frozen Attempt #17 (`7ce2d3f`, Run `52513514220`) artifacts
 with zero edits to `src/` and all 3x `RM_IHPSG13_1P_512x32_c2_bm_bist` SRAM
-macros isolated identically on both sides (via symmetric boundary-port promotion,
-mathematically equivalent to blackboxing while avoiding blackbox-partition issues
-in `eqy` and Yosys `equiv_make`).
+macros isolated identically on both sides via symmetric boundary-port promotion.
 
 Hops:
-  - Hop A: Yosys post-synth (`06-yosys-synthesis/*.nl.v`) vs. final post-PnR
-           (`final/nl/*.nl.v`, SHA-256 verified == `de4668c8...`).
-  - Hop B: Frozen RTL (`src/*.sv`, `src/tt_um_sandeep271958_uplse.v`) vs.
-           Yosys post-synth (`06-yosys-synthesis/*.nl.v`).
+  - Hop A (FF + SRAM cut-point combinational equivalence):
+      Compares Yosys post-synth (`06-yosys-synthesis/*.nl.v`) vs. final post-PnR
+      (`final/nl/*.nl.v`, SHA-256 verified == `de4668c8...`).
+      Checks 1-to-1 FF instance bijection across `sg13cmos5l_dfrbpq_1/2`
+      (expected 2,964 == 2,964, tolerating `_1` <-> `_2` drive-strength resizing),
+      promotes all 3 SRAMs + all FFs symmetrically to top-level PO/PI boundaries,
+      and proves pure combinational equivalence of every FF `{CLK,D,RESET_B}`
+      cone, SRAM input bus, and chip output pad via Yosys `equiv_simple` AND
+      `eqy -j 2` (combinational `depth 1`).
+  - Hop B (Frozen RTL `src/*.sv` vs. Attempt #17 Yosys post-synth):
+      - Stage B1: Full-chip Yosys `equiv_make` -> `equiv_simple -seq 1` ->
+        `equiv_induct -seq 6` -> `equiv_status -assert` (plain `opt_clean`, no
+        `-purge`, no `equiv_struct -icells`, no 35k-cell `eqy`).
+      - Stage B2: Per-module RTL-vs-Liberty-mapped-synthesis equivalence across
+        all 11 modules (`pe_fifo`, `pe_shifter`, `pe_fetch`, `pe_core_exec`,
+        `pe_plse`, `pe_crossbar`, `pe_trace`, `pe_assert`, `pe_prng`,
+        `pe_host_spi`, `pe_core`).
 
-Fallbacks (strictly honest, zero hand-waving):
-  - If `eqy` returns UNKNOWN or times out on a full-chip hop, runs Yosys
-    `equiv_make` -> `equiv_struct` -> `equiv_simple` -> `equiv_induct` ->
-    `equiv_status` on the boundary-promoted netlists.
-  - For Hop B, if full-chip induction still leaves UNKNOWN cells, additionally
-    runs per-module RTL-vs-post-synth formal equivalence (`pe_fifo`, `pe_shifter`,
-    `pe_fetch`, `pe_plse`, `pe_crossbar`, `pe_trace`, `pe_assert`, `pe_prng`,
-    `pe_host_spi`, `pe_core`) and publishes exact proved vs. unresolved counts.
+Every external command runs through `run_cmd_stream`, which uses its own
+process group (`start_new_session=True`), streams key progress/verdict lines
+live to stdout, and sends SIGTERM -> 3s -> SIGKILL to the full process group
+on timeout so child `sby`/`bitwuzla`/`yosys` processes cannot leak RAM.
 """
 
 from __future__ import annotations
@@ -32,15 +39,19 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Set, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 TOP_MODULE = "tt_um_sandeep271958_uplse"
 SRAM_MODULE = "RM_IHPSG13_1P_512x32_c2_bm_bist"
+FF_CUT_CELLS = ("sg13cmos5l_dfrbpq_1", "sg13cmos5l_dfrbpq_2")
 EXPECTED_PNR_SHA256 = "de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d"
 
 RTL_SOURCES = [
@@ -79,10 +90,11 @@ SRAM_OUTPUT_PORTS: List[Tuple[str, int]] = [
     ("A_DOUT", 32),
 ]
 
-SUBMODULES_FALLBACK: List[Tuple[str, List[str]]] = [
+HOP_B_MODULES: List[Tuple[str, List[str]]] = [
     ("pe_fifo", ["src/pe_fifo.sv"]),
     ("pe_shifter", ["src/pe_shifter.sv"]),
     ("pe_fetch", ["src/pe_fetch.sv"]),
+    ("pe_core_exec", ["src/pe_fifo.sv", "src/pe_shifter.sv", "src/pe_fetch.sv", "src/pe_core.sv"]),
     ("pe_plse", ["src/pe_plse.sv"]),
     ("pe_crossbar", ["src/pe_crossbar.sv"]),
     ("pe_trace", ["src/pe_trace.sv"]),
@@ -100,6 +112,11 @@ VERILOG_KEYWORDS = {
     "endspecify", "initial",
 }
 
+PROGRESS_RE = re.compile(
+    r"PASS|FAIL|UNKNOWN|ERROR|Found .*\$equiv|Of those cells|Successfully|"
+    r"\bStep\b|Solving|Checking|Equivalence|unproven|proven|timeout|Timeout",
+)
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -109,8 +126,92 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def run_cmd(cmd: List[str], *, cwd: Path | None = None, timeout: int = 900) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout)
+def _kill_process_group(pid: int, proc: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_cmd_stream(
+    cmd: List[str],
+    *,
+    log_path: Path,
+    label: str = "",
+    cwd: Path | None = None,
+    timeout: int = 600,
+    echo_progress: bool = True,
+    max_echo_lines: int = 120,
+    header: str = "",
+) -> Tuple[int, bool, float, str]:
+    """
+    Execute `cmd` in its own process group, writing all stdout/stderr to
+    `log_path` while echoing matching progress/verdict lines live to stdout.
+    On timeout, kill the entire process group (SIGTERM -> 3s -> SIGKILL).
+    Returns `(returncode, timed_out, elapsed_s, full_output)`.
+    """
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    timed_out = False
+    echoed = 0
+    lines_buf: List[str] = []
+
+    with log_path.open("w", encoding="utf-8", errors="replace") as log_fh:
+        if header:
+            log_fh.write(header)
+            log_fh.flush()
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            bufsize=1,
+            start_new_session=True,
+        )
+
+        def _reader() -> None:
+            nonlocal echoed
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                log_fh.write(raw_line)
+                lines_buf.append(raw_line)
+                if echo_progress and echoed < max_echo_lines and PROGRESS_RE.search(raw_line):
+                    prefix = f"  [{label}] " if label else "  "
+                    print(f"{prefix}{raw_line.rstrip()}", flush=True)
+                    echoed += 1
+
+        reader = threading.Thread(target=_reader, daemon=True)
+        reader.start()
+
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            prefix = f"[{label}] " if label else ""
+            print(f"{prefix}TIMEOUT after {timeout}s — killing process group {proc.pid}", flush=True)
+            _kill_process_group(proc.pid, proc)
+            log_fh.write(f"\n[verify_lec] TIMEOUT after {timeout}s (process group killed)\n")
+
+        reader.join(timeout=3.0)
+        rc = -1 if timed_out else (proc.returncode if proc.returncode is not None else -1)
+
+    elapsed = round(time.monotonic() - t0, 2)
+    return rc, timed_out, elapsed, "".join(lines_buf)
 
 
 def find_stdcell_typ_lib(pdk_root: Path) -> Path:
@@ -127,7 +228,6 @@ def find_stdcell_typ_lib(pdk_root: Path) -> Path:
 def parse_liberty_cells(lib_path: Path) -> Dict[str, Dict[str, object]]:
     """Extract cell -> {'inputs', 'outputs', 'inouts', 'has_func', 'is_seq'} from Liberty."""
     text = lib_path.read_text(encoding="utf-8", errors="replace")
-    # Strip block comments
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     cells: Dict[str, Dict[str, object]] = {}
     i = 0
@@ -246,9 +346,7 @@ def generate_phys_stubs(
     """
     Generate empty non-blackbox Verilog stubs strictly for verified zero-output
     physical-only cells, plus exact foundry Boolean stubs for any known
-    dlygate/tie cells missing Liberty `function:` attributes. Fail loudly if
-    any other non-SRAM instantiated cell with output/inout pins lacks a
-    Liberty function.
+    dlygate/tie cells missing Liberty `function:` attributes.
     """
     used = scan_netlist_cell_ports(nl_paths)
     stubbed: List[str] = []
@@ -277,7 +375,10 @@ def generate_phys_stubs(
                 stubbed.append(ctype)
             elif out_pins and not lib_info["has_func"]:
                 miss_p = sorted(lib_info["out_missing_func"])  # type: ignore[arg-type]
-                print(f"[preflight][WARN] Liberty cell {ctype} missing `function:` on output(s) {miss_p} (is_seq={lib_info['is_seq']})")
+                print(
+                    f"[preflight][WARN] Liberty cell {ctype} missing `function:` on output(s) "
+                    f"{miss_p} (is_seq={lib_info['is_seq']})"
+                )
                 if re.search(r"dlygate4sd\d+_\d+$", ctype) and "X" in out_pins and "A" in in_pins:
                     lines.append(f"module {ctype}(output wire X, input wire A); assign X = A; endmodule")
                     func_stubbed.append(ctype)
@@ -303,16 +404,52 @@ def generate_phys_stubs(
                 missing_with_outputs.append(ctype)
 
     if missing_with_outputs:
-        raise RuntimeError(
-            f"Unrecognized non-SRAM cell(s) missing from Liberty: {missing_with_outputs}"
-        )
+        raise RuntimeError(f"Unrecognized non-SRAM cell(s) missing from Liberty: {missing_with_outputs}")
     if missing_func_cells:
-        raise RuntimeError(
-            f"Non-physical cell(s) missing Liberty `function:` attribute: {missing_func_cells}"
-        )
+        raise RuntimeError(f"Non-physical cell(s) missing Liberty `function:` attribute: {missing_func_cells}")
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return stubbed, func_stubbed, lib_backed
+
+
+def generate_ff_cut_blackbox(
+    lib_cells: Dict[str, Dict[str, object]],
+    cut_cells: Tuple[str, ...],
+    out_path: Path,
+) -> Tuple[List[str], List[str]]:
+    """
+    Validate FF cut-point cell pins from Liberty and emit `(* blackbox *)`
+    `(* keep *)` Verilog module stubs. Returns `(sorted_inputs, sorted_outputs)`.
+    """
+    ref_in: List[str] | None = None
+    ref_out: List[str] | None = None
+    lines: List[str] = [
+        "// Auto-generated FF cut-point blackboxes for Hop A combinational equivalence.",
+        "",
+    ]
+    for ctype in cut_cells:
+        info = lib_cells.get(ctype)
+        if info is None:
+            raise RuntimeError(f"FF cut-point cell {ctype} not found in Liberty")
+        if info["inouts"]:  # type: ignore[truthy-bool]
+            raise RuntimeError(f"FF cut-point cell {ctype} has unexpected inout pins: {info['inouts']}")
+        ins = sorted(info["inputs"])  # type: ignore[arg-type]
+        outs = sorted(info["outputs"])  # type: ignore[arg-type]
+        if ref_in is None:
+            ref_in, ref_out = ins, outs
+        elif ins != ref_in or outs != ref_out:
+            raise RuntimeError(
+                f"FF cut-point pin mismatch between {cut_cells[0]} ({ref_in} -> {ref_out}) "
+                f"and {ctype} ({ins} -> {outs})"
+            )
+        pdecl = ", ".join([f"input wire {p}" for p in ins] + [f"output wire {p}" for p in outs])
+        lines.append("(* blackbox *) (* keep *)")
+        lines.append(f"module {ctype} ({pdecl});")
+        lines.append("endmodule")
+        lines.append("")
+    assert ref_in is not None and ref_out is not None
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return ref_in, ref_out
 
 
 def _extract_balanced_parens(text: str, open_idx: int) -> int:
@@ -357,45 +494,99 @@ def _sanitize_inst_name(raw_name: str) -> str:
     return s
 
 
-def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str]:
+def scan_ff_instances(verilog_path: Path, ff_cells: Tuple[str, ...] = FF_CUT_CELLS) -> Dict[str, str]:
+    """Return `{sanitized_inst_name: cell_type}` for all `ff_cells` instances."""
+    txt = verilog_path.read_text(encoding="utf-8", errors="replace")
+    alt = "|".join(re.escape(c) for c in ff_cells)
+    inst_re = re.compile(rf"^\s*({alt})\s+(\S+)\s*\(", re.M)
+    found: Dict[str, str] = {}
+    for m in inst_re.finditer(txt):
+        ctype = m.group(1)
+        raw_inst = m.group(2)
+        clean_inst = _sanitize_inst_name(raw_inst)
+        if clean_inst in found:
+            raise RuntimeError(f"Duplicate sanitized FF instance name '{clean_inst}' in {verilog_path}")
+        found[clean_inst] = ctype
+    return found
+
+
+def promote_cutpoint_ports(
+    verilog_in: Path,
+    verilog_out: Path,
+    *,
+    promote_ffs: bool = False,
+    ff_cells: Tuple[str, ...] = FF_CUT_CELLS,
+    ff_inputs: List[str] | None = None,
+    ff_outputs: List[str] | None = None,
+) -> Dict[str, object]:
     """
-    Replace the 3x RM_IHPSG13_1P_512x32_c2_bm_bist blackbox instances in a
+    Replace the 3x RM_IHPSG13_1P_512x32_c2_bm_bist blackbox instances (and, when
+    `promote_ffs=True`, all `sg13cmos5l_dfrbpq_1/2` flip-flop instances) in a
     Yosys-flattened top-level Verilog file with symmetrically promoted top-level
-    POs (SRAM inputs) and PIs (SRAM A_DOUT). This is 100% mathematically
-    equivalent to blackboxing the 3 SRAM macros while eliminating blackbox
-    limitations in `eqy` and Yosys `equiv_make`.
+    POs (cut-point inputs) and PIs (cut-point outputs) in deterministic sorted
+    order.
     """
     txt = verilog_in.read_text(encoding="utf-8", errors="replace")
-    inst_header_re = re.compile(
-        rf"^\s*{re.escape(SRAM_MODULE)}\s+(\S+)\s*\(",
-        re.M,
-    )
-    matches = list(inst_header_re.finditer(txt))
-    if len(matches) != 3:
-        raise RuntimeError(
-            f"Expected exactly 3 {SRAM_MODULE} instances in {verilog_in}, found {len(matches)}"
-        )
 
-    extra_ports: List[str] = []
-    extra_decls: List[str] = []
-    extra_assigns: List[str] = []
-    inst_names: List[str] = []
+    target_types = [SRAM_MODULE]
+    if promote_ffs:
+        if ff_inputs is None or ff_outputs is None:
+            raise ValueError("ff_inputs and ff_outputs are required when promote_ffs=True")
+        target_types.extend(ff_cells)
+    alt = "|".join(re.escape(c) for c in target_types)
+    inst_header_re = re.compile(rf"^\s*({alt})\s+(\S+)\s*\(", re.M)
 
-    # Remove instances from back to front so offsets stay valid
-    new_txt = txt
+    sram_records: List[Tuple[str, str, Dict[str, str]]] = []
+    ff_records: List[Tuple[str, str, Dict[str, str]]] = []
     replacements: List[Tuple[int, int, str]] = []
-    for m in matches:
-        raw_inst = m.group(1)
+    seen_srams: Set[str] = set()
+    seen_ffs: Set[str] = set()
+
+    for m in inst_header_re.finditer(txt):
+        ctype = m.group(1)
+        raw_inst = m.group(2)
         clean_inst = _sanitize_inst_name(raw_inst)
-        inst_names.append(clean_inst)
         p_open = m.end() - 1
         p_close = _extract_balanced_parens(txt, p_open)
         semi = txt.find(";", p_close)
         if semi < 0:
-            raise ValueError(f"Missing ';' after {SRAM_MODULE} instance {raw_inst}")
+            raise ValueError(f"Missing ';' after {ctype} instance {raw_inst}")
         conns = _parse_port_conns(txt[p_open + 1 : p_close])
+        if ctype == SRAM_MODULE:
+            if clean_inst in seen_srams:
+                raise RuntimeError(f"Duplicate sanitized SRAM instance '{clean_inst}' in {verilog_in}")
+            seen_srams.add(clean_inst)
+            sram_records.append((clean_inst, ctype, conns))
+            repl = f"  // Promoted SRAM cut-point {ctype} {clean_inst}"
+        else:
+            if clean_inst in seen_ffs:
+                raise RuntimeError(f"Duplicate sanitized FF instance '{clean_inst}' in {verilog_in}")
+            seen_ffs.add(clean_inst)
+            ff_records.append((clean_inst, ctype, conns))
+            repl = f"  // Promoted FF cut-point {ctype} {clean_inst}"
+        replacements.append((m.start(), semi + 1, repl))
 
-        comment_lines = [f"  // Promoted blackbox boundary for {SRAM_MODULE} {clean_inst}"]
+    if len(sram_records) != 3:
+        raise RuntimeError(
+            f"Expected exactly 3 {SRAM_MODULE} instances in {verilog_in}, found {len(sram_records)}"
+        )
+
+    # Rebuild body in O(N) chunks
+    chunks: List[str] = []
+    cursor = 0
+    for start, end, repl in replacements:
+        chunks.append(txt[cursor:start])
+        chunks.append(repl)
+        cursor = end
+    chunks.append(txt[cursor:])
+    new_txt = "".join(chunks)
+
+    extra_ports: List[str] = []
+    extra_decls: List[str] = []
+    extra_assigns: List[str] = []
+
+    # Deterministic sorted order so gold & gate headers match bit-for-bit
+    for clean_inst, _ctype, conns in sorted(sram_records, key=lambda r: r[0]):
         for pname, width in SRAM_INPUT_PORTS:
             top_port = f"__sram_{clean_inst}_{pname}"
             extra_ports.append(top_port)
@@ -405,7 +596,7 @@ def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str
             if expr:
                 extra_assigns.append(f"  assign {top_port} = {expr} ;")
             else:
-                extra_assigns.append(f"  assign {top_port} = {width}'d0;")
+                extra_assigns.append(f"  assign {top_port} = {width}'d0 ;")
         for pname, width in SRAM_OUTPUT_PORTS:
             top_port = f"__sram_{clean_inst}_{pname}"
             extra_ports.append(top_port)
@@ -414,10 +605,26 @@ def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str
             expr = conns.get(pname, "")
             if expr:
                 extra_assigns.append(f"  assign {expr} = {top_port} ;")
-        replacements.append((m.start(), semi + 1, "\n".join(comment_lines)))
 
-    for start, end, repl in reversed(replacements):
-        new_txt = new_txt[:start] + repl + new_txt[end:]
+    if promote_ffs:
+        assert ff_inputs is not None and ff_outputs is not None
+        for clean_inst, _ctype, conns in sorted(ff_records, key=lambda r: r[0]):
+            for pname in ff_inputs:
+                top_port = f"__ff_{clean_inst}_{pname}"
+                extra_ports.append(top_port)
+                extra_decls.append(f"  output {top_port};")
+                expr = conns.get(pname, "")
+                if expr:
+                    extra_assigns.append(f"  assign {top_port} = {expr} ;")
+                else:
+                    extra_assigns.append(f"  assign {top_port} = 1'b0 ;")
+            for pname in ff_outputs:
+                top_port = f"__ff_{clean_inst}_{pname}"
+                extra_ports.append(top_port)
+                extra_decls.append(f"  input {top_port};")
+                expr = conns.get(pname, "")
+                if expr:
+                    extra_assigns.append(f"  assign {expr} = {top_port} ;")
 
     # Inject promoted ports into module header
     mod_hdr_re = re.compile(rf"(module\s+{re.escape(TOP_MODULE)}\s*\()(.*?)(\)\s*;)", re.S)
@@ -432,12 +639,10 @@ def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str
         new_header = f"{mh.group(1)}{joined_extra}{mh.group(3)}"
     new_txt = new_txt[: mh.start()] + new_header + new_txt[mh.end() :]
 
-    # Inject port declarations right after module header semicolon
     insert_pos = mh.start() + len(new_header)
     decl_block = "\n" + "\n".join(extra_decls) + "\n"
     new_txt = new_txt[:insert_pos] + decl_block + new_txt[insert_pos:]
 
-    # Inject assigns right before endmodule
     em_idx = new_txt.rfind("endmodule")
     if em_idx < 0:
         raise RuntimeError(f"Missing endmodule in {verilog_in}")
@@ -445,7 +650,18 @@ def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str
     new_txt = new_txt[:em_idx] + assign_block + new_txt[em_idx:]
 
     verilog_out.write_text(new_txt, encoding="utf-8")
-    return sorted(inst_names)
+    return {
+        "sram_instances": sorted(seen_srams),
+        "ff_count": len(ff_records),
+        "ff_cell_counts": dict(sorted(Counter(r[1] for r in ff_records).items())),
+        "promoted_port_count": len(extra_ports),
+    }
+
+
+def promote_sram_boundary_ports(verilog_in: Path, verilog_out: Path) -> List[str]:
+    """Compatibility wrapper for SRAM-only boundary promotion."""
+    info = promote_cutpoint_ports(verilog_in, verilog_out, promote_ffs=False)
+    return info["sram_instances"]  # type: ignore[return-value]
 
 
 def yosys_flatten_netlist(
@@ -455,93 +671,140 @@ def yosys_flatten_netlist(
     liberty_path: Path | None,
     phys_stubs: Path | None,
     stub_names: List[str] | None,
+    extra_bb_files: List[Path] | None,
     sram_bb: Path,
     out_raw_v: Path,
-    out_promoted_v: Path,
+    out_promoted_v: Path | None,
     is_rtl: bool,
     log_path: Path,
+    promote_ffs: bool = False,
+    ff_inputs: List[str] | None = None,
+    ff_outputs: List[str] | None = None,
 ) -> Dict[str, object]:
+    """
+    Flatten an RTL or gate-level netlist with plain `opt_clean` (NO `-purge` so
+    instance/FF names are preserved). Optionally promote SRAM (and FF) cut-points.
+    """
     cmds: List[str] = []
     if liberty_path is not None:
-        # Load Liberty WITHOUT -lib so Yosys builds functional cell models directly
         cmds.append(
             f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path}"
         )
+    if stub_names:
+        for sn in stub_names:
+            cmds.append(f"delete {sn}")
     if phys_stubs is not None:
-        if stub_names:
-            # Remove any zero-output physical-only Liberty defs before reading empty stubs
-            for sn in stub_names:
-                cmds.append(f"delete {sn}")
         cmds.append(f"read_verilog -sv {phys_stubs}")
+    if extra_bb_files:
+        for bf in extra_bb_files:
+            cmds.append(f"read_verilog -sv {bf}")
     cmds.append(f"read_verilog -sv {sram_bb}")
+    files_str = " ".join(str(p) for p in input_files)
     if is_rtl:
-        files_str = " ".join(str(p) for p in input_files)
         cmds.append(f"read_verilog -sv -I{ROOT / 'src'} {files_str}")
         cmds.append(f"hierarchy -check -top {TOP_MODULE}")
         cmds.append("proc; opt_expr; opt_clean")
         cmds.append("flatten")
         cmds.append("memory_map")
-        cmds.append("opt_clean -purge")
+        cmds.append("opt_clean")
     else:
-        files_str = " ".join(str(p) for p in input_files)
         cmds.append(f"read_verilog {files_str}")
         cmds.append(f"hierarchy -check -top {TOP_MODULE}")
-        cmds.append("proc; flatten; opt_expr; opt_clean -purge")
+        cmds.append("proc; flatten; opt_expr; opt_clean")
     cmds.append(f"select {TOP_MODULE}")
     cmds.append(f"write_verilog -selected -noattr -norename {out_raw_v}")
     cmds.append(f"stat -top {TOP_MODULE}")
 
     script = "\n".join(cmds) + "\n"
-    proc = run_cmd([yosys_bin, "-q", "-p", "; ".join(cmds)], timeout=600)
-    log_path.write_text(
-        f"=== SCRIPT ===\n{script}\n=== STDOUT ===\n{proc.stdout}\n=== STDERR ===\n{proc.stderr}\n",
-        encoding="utf-8",
+    rc, timed_out, elapsed, combined = run_cmd_stream(
+        [yosys_bin, "-q", "-p", "; ".join(cmds)],
+        log_path=log_path,
+        label=f"prep:{out_raw_v.stem}",
+        timeout=600,
+        echo_progress=False,
+        header=f"=== SCRIPT ===\n{script}=== OUTPUT ===\n",
     )
-    if proc.returncode != 0:
-        raise RuntimeError(f"Yosys flatten failed (rc={proc.returncode}); see {log_path}")
+    if timed_out or rc != 0:
+        raise RuntimeError(
+            f"Yosys flatten failed (rc={rc}, timed_out={timed_out}, {elapsed}s); see {log_path}"
+        )
 
-    # Promote 3x SRAM blackboxes to top-level PO/PI ports
-    sram_insts = promote_sram_boundary_ports(out_raw_v, out_promoted_v)
+    m_cells = re.search(r"Number of cells:\s+(\d+)", combined)
+    cell_count = int(m_cells.group(1)) if m_cells else None
+    info: Dict[str, object] = {
+        "raw_verilog": str(out_raw_v),
+        "yosys_cells_pre_promote": cell_count,
+        "elapsed_s": elapsed,
+    }
+    if out_promoted_v is not None:
+        prom = promote_and_check_netlist(
+            yosys_bin=yosys_bin,
+            raw_v=out_raw_v,
+            promoted_v=out_promoted_v,
+            promote_ffs=promote_ffs,
+            ff_inputs=ff_inputs,
+            ff_outputs=ff_outputs,
+            check_log=log_path.with_name(log_path.stem + "_check.log"),
+        )
+        info.update(prom)
+    return info
 
-    # Verify zero unexpected blackboxes, SRAM cells, or undriven wires remain after promotion
-    chk = run_cmd(
-        [
-            yosys_bin,
-            "-p",
-            f"read_verilog -sv {out_promoted_v}; hierarchy -check -top {TOP_MODULE}; "
-            f"select -assert-none t:{SRAM_MODULE}; select -assert-none A:blackbox; check",
-        ],
+
+def promote_and_check_netlist(
+    *,
+    yosys_bin: str,
+    raw_v: Path,
+    promoted_v: Path,
+    promote_ffs: bool,
+    ff_inputs: List[str] | None,
+    ff_outputs: List[str] | None,
+    check_log: Path,
+) -> Dict[str, object]:
+    prom = promote_cutpoint_ports(
+        raw_v,
+        promoted_v,
+        promote_ffs=promote_ffs,
+        ff_inputs=ff_inputs,
+        ff_outputs=ff_outputs,
+    )
+    assert_none_cmds = [f"select -assert-none t:{SRAM_MODULE}"]
+    if promote_ffs:
+        for fc in FF_CUT_CELLS:
+            assert_none_cmds.append(f"select -assert-none t:{fc}")
+    assert_none_cmds.append("select -assert-none A:blackbox")
+    chk_script = (
+        f"read_verilog -sv {promoted_v}; hierarchy -check -top {TOP_MODULE}; "
+        + "; ".join(assert_none_cmds)
+        + "; check"
+    )
+    rc, timed_out, _elapsed, chk_out = run_cmd_stream(
+        [yosys_bin, "-p", chk_script],
+        log_path=check_log,
+        label=f"chk:{promoted_v.stem}",
         timeout=300,
+        echo_progress=False,
     )
-    chk_out = f"{chk.stdout}\n{chk.stderr}"
-    if chk.returncode != 0:
-        err_msg = chk_out
+    if timed_out or rc != 0:
         ctx_lines: List[str] = []
-        m_ln = re.search(rf"{re.escape(out_promoted_v.name)}:(\d+):", err_msg)
-        if m_ln and out_promoted_v.is_file():
+        m_ln = re.search(rf"{re.escape(promoted_v.name)}:(\d+):", chk_out)
+        if m_ln and promoted_v.is_file():
             lineno = int(m_ln.group(1))
-            all_lines = out_promoted_v.read_text(encoding="utf-8", errors="replace").splitlines()
+            all_lines = promoted_v.read_text(encoding="utf-8", errors="replace").splitlines()
             lo = max(0, lineno - 6)
             hi = min(len(all_lines), lineno + 5)
             ctx_lines = [f"  {k + 1}: {all_lines[k]}" for k in range(lo, hi)]
         ctx_str = ("\n--- Context ---\n" + "\n".join(ctx_lines)) if ctx_lines else ""
         raise RuntimeError(
-            f"Unexpected blackbox(es) or syntax error in {out_promoted_v}:\n{err_msg}{ctx_str}"
+            f"Unexpected blackbox(es) or syntax error in {promoted_v}:\n{chk_out[-3000:]}{ctx_str}"
         )
     undriven = [ln.strip() for ln in chk_out.splitlines() if "is used but has no driver" in ln]
     if undriven:
-        print(f"[prep][WARN] {out_promoted_v.name} has {len(undriven)} undriven wire warning(s):")
+        print(f"[prep][WARN] {promoted_v.name} has {len(undriven)} undriven wire warning(s):")
         for ul in undriven[:15]:
             print(f"  {ul}")
-
-    # Extract basic cell count
-    m_cells = re.search(r"Number of cells:\s+(\d+)", proc.stdout)
-    cell_count = int(m_cells.group(1)) if m_cells else None
-    return {
-        "sram_instances": sram_insts,
-        "yosys_cells_pre_promote": cell_count,
-        "promoted_verilog": str(out_promoted_v),
-    }
+    prom["undriven_count"] = len(undriven)
+    prom["promoted_verilog"] = str(promoted_v)
+    return prom
 
 
 def render_eqy(template_path: Path, gold_v: Path, gate_v: Path, out_eqy: Path) -> None:
@@ -550,11 +813,7 @@ def render_eqy(template_path: Path, gold_v: Path, gate_v: Path, out_eqy: Path) -
     out_eqy.write_text(txt, encoding="utf-8")
 
 
-def parse_eqy_summary(stdout: str, stderr: str, work_dir: Path | None = None) -> Dict[str, object]:
-    combined = stdout + "\n" + stderr
-    pass_n = len(re.findall(r"\bPASS\b", combined))
-    fail_n = len(re.findall(r"FAIL|Failed to prove", combined))
-    unk_n = len(re.findall(r"\bUNKNOWN\b", combined))
+def parse_eqy_summary(combined: str, work_dir: Path | None = None) -> Dict[str, object]:
     part_counts: Dict[str, int] = {"PASS": 0, "FAIL": 0, "UNKNOWN": 0}
     if work_dir is not None and (work_dir / "strategies").is_dir():
         for sp in sorted((work_dir / "strategies").rglob("status")):
@@ -575,225 +834,299 @@ def parse_eqy_summary(stdout: str, stderr: str, work_dir: Path | None = None) ->
         status = "ERROR"
     return {
         "status": status,
-        "pass_mentions": pass_n,
-        "fail_mentions": fail_n,
-        "unknown_mentions": unk_n,
         "partition_status_counts": part_counts,
     }
 
 
-def run_yosys_equiv_induct(
+def _parse_equiv_counts(combined: str) -> Tuple[int | None, int | None, int | None]:
+    tot_matches = re.findall(r"Found\s+(\d+)\s+\$equiv cells in equiv:", combined)
+    prv_matches = re.findall(r"Of those cells\s+(\d+)\s+are proven", combined)
+    unp_matches = re.findall(r"(\d+)\s+are unproven", combined)
+    tot = int(tot_matches[-1]) if tot_matches else None
+    prv = int(prv_matches[-1]) if prv_matches else None
+    unp = int(unp_matches[-1]) if unp_matches else None
+    return tot, prv, unp
+
+
+def _dump_eqy_diagnostics(hop_label: str, combined: str, work_dir: Path) -> None:
+    tail_lines = combined.splitlines()[-30:]
+    print(f"[{hop_label}] Last {len(tail_lines)} lines of eqy log:")
+    for ln in tail_lines:
+        print(f"  {ln}")
+    strat_dir = work_dir / "strategies"
+    if strat_dir.is_dir():
+        fail_files = [
+            sp for sp in sorted(strat_dir.rglob("status"))
+            if "FAIL" in sp.read_text(encoding="utf-8", errors="replace").upper()
+        ]
+        for sp in fail_files[:2]:
+            print(f"[{hop_label}] Failing partition: {sp.relative_to(work_dir)}")
+            log_cand = sp.parent / "logfile.txt"
+            if not log_cand.is_file():
+                log_cand = sp.parent / "stdout.txt"
+            if log_cand.is_file():
+                for ln in log_cand.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]:
+                    print(f"    {ln}")
+
+
+def run_hop_a_yosys_comb(
     *,
     yosys_bin: str,
     gold_v: Path,
     gate_v: Path,
-    top: str,
     log_path: Path,
-    seq_depth: int = 4,
-    induct_depth: int = 12,
-    timeout: int = 900,
-    is_module_pair: bool = False,
-    liberty_path: Path | None = None,
+    timeout: int = 300,
 ) -> Dict[str, object]:
-    t0 = time.monotonic()
-    if is_module_pair:
-        assert liberty_path is not None
-        script_cmds = [
-            f"read_verilog -sv -I{ROOT / 'src'} {' '.join(str(p) for p in gold_v if isinstance(p, Path))}"
-            if isinstance(gold_v, list)
-            else f"read_verilog -sv -I{ROOT / 'src'} {gold_v}",
-            f"prep -top {top}",
-            "flatten",
-            "memory_map",
-            "opt_expr; opt_clean -purge",
-            "async2sync",
-            f"design -stash gold",
-            f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path}",
-            f"read_verilog -sv -I{ROOT / 'src'} {gate_v}",
-            f"synth -top {top} -flatten",
-            f"dfflibmap -liberty {liberty_path}",
-            f"abc -liberty {liberty_path}",
-            "opt_clean -purge",
-            "async2sync",
-            f"design -stash gate",
-            "design -copy-from gold -as gold " + top,
-            "design -copy-from gate -as gate " + top,
-            "equiv_make gold gate equiv",
-            "prep -top equiv",
-            "equiv_struct -icells",
-            f"equiv_simple -seq {seq_depth}",
-            f"equiv_induct -seq {induct_depth}",
-            "equiv_status -assert",
-        ]
+    cmds = [
+        f"read_verilog -sv {gold_v}",
+        f"prep -top {TOP_MODULE}",
+        "opt_clean",
+        "design -stash gold",
+        f"read_verilog -sv {gate_v}",
+        f"prep -top {TOP_MODULE}",
+        "opt_clean",
+        "design -stash gate",
+        f"design -copy-from gold -as gold {TOP_MODULE}",
+        f"design -copy-from gate -as gate {TOP_MODULE}",
+        "equiv_make gold gate equiv",
+        "prep -top equiv",
+        "equiv_simple",
+        "equiv_status",
+        "equiv_struct",
+        "equiv_simple",
+        "equiv_status -assert",
+    ]
+    rc, timed_out, elapsed, combined = run_cmd_stream(
+        [yosys_bin, "-p", "; ".join(cmds)],
+        log_path=log_path,
+        label="hop_a:yosys",
+        timeout=timeout,
+        header=f"=== SCRIPT ===\n" + "\n".join(cmds) + "\n=== OUTPUT ===\n",
+    )
+    tot, prv, unp = _parse_equiv_counts(combined)
+    if timed_out:
+        status = "TIMEOUT"
+    elif rc == 0 and (unp == 0 or (tot is not None and prv == tot)):
+        status = "PASS"
+    elif "FAIL" in combined or "counterexample" in combined.lower() or (unp is not None and unp > 0 and "equiv_status -assert" in combined and rc != 0):
+        status = "FAIL" if "counterexample" in combined.lower() or "ERROR: Found" in combined else "UNKNOWN"
     else:
-        script_cmds = [
-            f"read_verilog -sv {gold_v}",
-            f"prep -top {top}",
-            "async2sync",
-            "design -stash gold",
-            f"read_verilog -sv {gate_v}",
-            f"prep -top {top}",
-            "async2sync",
-            "design -stash gate",
-            f"design -copy-from gold -as gold {top}",
-            f"design -copy-from gate -as gate {top}",
-            "equiv_make gold gate equiv",
-            "prep -top equiv",
-            "equiv_struct -icells",
-            "equiv_simple -seq 1",
-            "equiv_status",
-            f"equiv_simple -seq {seq_depth}",
-            f"equiv_induct -seq {induct_depth}",
-            "equiv_status -assert",
-        ]
-    try:
-        proc = run_cmd([yosys_bin, "-p", "; ".join(script_cmds)], timeout=timeout)
-        elapsed = round(time.monotonic() - t0, 2)
-        combined = proc.stdout + "\n" + proc.stderr
-        log_path.write_text(combined, encoding="utf-8")
-        m_tot = re.search(r"Found\s+(\d+)\s+\$equiv cells in equiv:", combined)
-        m_prv = re.search(r"Of those cells\s+(\d+)\s+are proven", combined)
-        m_unp = re.search(r"(\d+)\s+are unproven", combined)
-        tot = int(m_tot.group(1)) if m_tot else None
-        prv = int(m_prv.group(1)) if m_prv else None
-        unp = int(m_unp.group(1)) if m_unp else None
-        if proc.returncode == 0 and (unp == 0 or "All" in combined and "proven" in combined):
-            status = "PASS"
-        elif "FAIL" in combined or "counterexample" in combined.lower():
-            status = "FAIL"
-        else:
-            status = "UNKNOWN"
-        return {
-            "status": status,
-            "rc": proc.returncode,
-            "elapsed_s": elapsed,
-            "equiv_total": tot,
-            "equiv_proven": prv,
-            "equiv_unproven": unp,
-            "log": str(log_path),
-        }
-    except subprocess.TimeoutExpired:
-        elapsed = round(time.monotonic() - t0, 2)
-        log_path.write_text(f"TIMEOUT after {timeout}s\n", encoding="utf-8")
-        return {
-            "status": "TIMEOUT",
-            "rc": -1,
-            "elapsed_s": elapsed,
-            "equiv_total": None,
-            "equiv_proven": None,
-            "equiv_unproven": None,
-            "log": str(log_path),
-        }
+        status = "UNKNOWN"
+    return {
+        "status": status,
+        "rc": rc,
+        "elapsed_s": elapsed,
+        "equiv_total": tot,
+        "equiv_proven": prv,
+        "equiv_unproven": unp,
+        "log": str(log_path),
+    }
 
 
-def run_module_fallback(
+def run_hop_b_fullchip_yosys(
+    *,
+    yosys_bin: str,
+    gold_v: Path,
+    gate_v: Path,
+    log_path: Path,
+    timeout: int = 300,
+) -> Dict[str, object]:
+    """
+    Stage B1: Full-chip RTL vs post-synth Yosys equivalence with NO
+    `equiv_struct -icells` and NO `-purge`.
+    """
+    cmds = [
+        f"read_verilog -sv {gold_v}",
+        f"prep -top {TOP_MODULE}",
+        "async2sync",
+        "opt_clean",
+        "design -stash gold",
+        f"read_verilog -sv {gate_v}",
+        f"prep -top {TOP_MODULE}",
+        "async2sync",
+        "opt_clean",
+        "design -stash gate",
+        f"design -copy-from gold -as gold {TOP_MODULE}",
+        f"design -copy-from gate -as gate {TOP_MODULE}",
+        "equiv_make gold gate equiv",
+        "prep -top equiv",
+        "equiv_simple -seq 1",
+        "equiv_status",
+        "equiv_induct -seq 6",
+        "equiv_status -assert",
+    ]
+    rc, timed_out, elapsed, combined = run_cmd_stream(
+        [yosys_bin, "-p", "; ".join(cmds)],
+        log_path=log_path,
+        label="hop_b:full",
+        timeout=timeout,
+        header=f"=== SCRIPT ===\n" + "\n".join(cmds) + "\n=== OUTPUT ===\n",
+    )
+    tot, prv, unp = _parse_equiv_counts(combined)
+    if timed_out:
+        status = "TIMEOUT"
+    elif rc == 0 and (unp == 0 or (tot is not None and prv == tot)):
+        status = "PASS"
+    elif "counterexample" in combined.lower() or "FAIL" in combined:
+        status = "FAIL"
+    else:
+        status = "UNKNOWN"
+    return {
+        "status": status,
+        "rc": rc,
+        "elapsed_s": elapsed,
+        "equiv_total": tot,
+        "equiv_proven": prv,
+        "equiv_unproven": unp,
+        "log": str(log_path),
+    }
+
+
+def run_hop_b_modules(
     *,
     yosys_bin: str,
     liberty_path: Path,
     out_dir: Path,
+    timeout_per_module: int = 120,
 ) -> List[Dict[str, object]]:
+    """
+    Stage B2: Always run all 11 modules comparing RTL vs Liberty-mapped
+    synthesis (no `-icells`, no `-purge`). Uses an intermediate Verilog dump
+    for the mapped gate side so Liberty functional models cleanly override
+    blackbox synth cell definitions.
+    """
     results: List[Dict[str, object]] = []
     mod_dir = out_dir / "module_fallback"
     mod_dir.mkdir(parents=True, exist_ok=True)
-    for mod_name, rel_files in SUBMODULES_FALLBACK:
+    for mod_name, rel_files in HOP_B_MODULES:
         abs_files = [ROOT / rf for rf in rel_files]
         files_str = " ".join(str(p) for p in abs_files)
-        t0 = time.monotonic()
-        cmds = [
-            f"read_verilog -sv -I{ROOT / 'src'} {files_str}",
-            f"prep -top {mod_name}",
-            "flatten",
-            "memory_map",
-            "opt_expr; opt_clean -purge",
-            "async2sync",
-            "design -stash gold",
+        gate_raw_v = mod_dir / f"{mod_name}_gate_raw.v"
+        synth_cmds = [
             f"read_verilog -sv -I{ROOT / 'src'} {files_str}",
             f"read_liberty -lib {liberty_path}",
             f"synth -top {mod_name} -flatten",
             f"dfflibmap -liberty {liberty_path}",
             f"abc -liberty {liberty_path}",
-            "opt_clean -purge",
-            "design -stash gate_raw",
-            "design -reset",
-            f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path}",
-            f"design -copy-from gate_raw -as {mod_name} {mod_name}",
+            "opt_clean",
+            f"select {mod_name}",
+            f"write_verilog -selected -noattr -norename {gate_raw_v}",
+        ]
+        synth_log = mod_dir / f"{mod_name}_synth.log"
+        src_rc, src_to, src_el, _ = run_cmd_stream(
+            [yosys_bin, "-q", "-p", "; ".join(synth_cmds)],
+            log_path=synth_log,
+            label=f"hop_b:{mod_name}:synth",
+            timeout=timeout_per_module,
+            echo_progress=False,
+        )
+        if src_to or src_rc != 0:
+            results.append(
+                {
+                    "module": mod_name,
+                    "status": "TIMEOUT" if src_to else "ERROR",
+                    "rc": src_rc,
+                    "elapsed_s": src_el,
+                    "equiv_total": None,
+                    "equiv_proven": None,
+                    "equiv_unproven": None,
+                }
+            )
+            print(f"  [hop_b {mod_name:12s}] SYNTH_{'TIMEOUT' if src_to else 'ERROR'} ({src_el}s)", flush=True)
+            continue
+
+        eq_cmds = [
+            f"read_verilog -sv -I{ROOT / 'src'} {files_str}",
             f"prep -top {mod_name}",
-            "flatten; opt_expr; opt_clean -purge",
+            "flatten",
+            "memory_map",
+            "opt_expr; opt_clean",
+            "async2sync",
+            "design -stash gold",
+            f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path}",
+            f"read_verilog {gate_raw_v}",
+            f"prep -top {mod_name}",
+            "flatten; opt_expr; opt_clean",
             "async2sync",
             "design -stash gate",
             f"design -copy-from gold -as gold {mod_name}",
             f"design -copy-from gate -as gate {mod_name}",
             "equiv_make gold gate equiv",
             "prep -top equiv",
-            "equiv_struct -icells",
+            "equiv_simple -seq 2",
+            "equiv_struct",
             "equiv_simple -seq 4",
             "equiv_induct -seq 12",
             "equiv_status -assert",
         ]
         log_path = mod_dir / f"{mod_name}.log"
-        try:
-            proc = run_cmd([yosys_bin, "-p", "; ".join(cmds)], timeout=300)
-            elapsed = round(time.monotonic() - t0, 2)
-            combined = proc.stdout + "\n" + proc.stderr
-            log_path.write_text(combined, encoding="utf-8")
-            m_tot = re.search(r"Found\s+(\d+)\s+\$equiv cells in equiv:", combined)
-            m_prv = re.search(r"Of those cells\s+(\d+)\s+are proven", combined)
-            m_unp = re.search(r"(\d+)\s+are unproven", combined)
-            tot = int(m_tot.group(1)) if m_tot else None
-            prv = int(m_prv.group(1)) if m_prv else None
-            unp = int(m_unp.group(1)) if m_unp else None
-            status = "PASS" if (proc.returncode == 0 and (unp == 0 or unp is None)) else "UNKNOWN"
-            if proc.returncode != 0 and "FAIL" in combined:
-                status = "FAIL"
-            results.append(
-                {
-                    "module": mod_name,
-                    "status": status,
-                    "elapsed_s": elapsed,
-                    "equiv_total": tot,
-                    "equiv_proven": prv,
-                    "equiv_unproven": unp,
-                }
-            )
-            print(f"  [fallback {mod_name:12s}] {status:7s} total={tot} proven={prv} unproven={unp} ({elapsed}s)")
-        except subprocess.TimeoutExpired:
-            elapsed = round(time.monotonic() - t0, 2)
-            log_path.write_text("TIMEOUT\n", encoding="utf-8")
-            results.append(
-                {
-                    "module": mod_name,
-                    "status": "TIMEOUT",
-                    "elapsed_s": elapsed,
-                    "equiv_total": None,
-                    "equiv_proven": None,
-                    "equiv_unproven": None,
-                }
-            )
-            print(f"  [fallback {mod_name:12s}] TIMEOUT ({elapsed}s)")
+        rc, timed_out, elapsed, combined = run_cmd_stream(
+            [yosys_bin, "-p", "; ".join(eq_cmds)],
+            log_path=log_path,
+            label=f"hop_b:{mod_name}",
+            timeout=timeout_per_module,
+            echo_progress=False,
+            header=f"=== SCRIPT ===\n" + "\n".join(eq_cmds) + "\n=== OUTPUT ===\n",
+        )
+        total_el = round(src_el + elapsed, 2)
+        tot, prv, unp = _parse_equiv_counts(combined)
+        if timed_out:
+            status = "TIMEOUT"
+        elif rc == 0 and (unp == 0 or (tot is not None and prv == tot)):
+            status = "PASS"
+        elif "counterexample" in combined.lower() or "FAIL" in combined:
+            status = "FAIL"
+        else:
+            status = "UNKNOWN"
+        results.append(
+            {
+                "module": mod_name,
+                "status": status,
+                "rc": rc,
+                "elapsed_s": total_el,
+                "equiv_total": tot,
+                "equiv_proven": prv,
+                "equiv_unproven": unp,
+            }
+        )
+        print(
+            f"  [hop_b {mod_name:12s}] {status:7s} total={tot} proven={prv} unproven={unp} ({total_el}s)",
+            flush=True,
+        )
     return results
 
 
 def self_check() -> int:
-    """Offline check of templates, RTL source list, and boundary-promotion parser."""
+    """Offline check of templates, RTL source list, and SRAM + FF cut-point promoter."""
     for name in ("uplse_hop_a.eqy", "uplse_hop_b.eqy"):
         p = ROOT / "formal" / name
         assert p.is_file(), f"Missing template {p}"
         txt = p.read_text(encoding="utf-8")
         for tok in ("@GOLD_V@", "@GATE_V@", "[gold]", "[gate]", "[strategy"):
             assert tok in txt, f"Template {name} missing token {tok}"
+    hop_a_txt = (ROOT / "formal" / "uplse_hop_a.eqy").read_text(encoding="utf-8")
+    assert "async2sync" not in hop_a_txt, "Hop A template must be pure combinational"
+    assert "depth 1" in hop_a_txt
+    assert "splitnets off" in hop_a_txt
     for rel in RTL_SOURCES + ["src/sram_bb.v"]:
         assert (ROOT / rel).is_file(), f"Missing RTL source {rel}"
+    for mod_name, rel_files in HOP_B_MODULES:
+        for rf in rel_files:
+            assert (ROOT / rf).is_file(), f"Missing module source {rf} for {mod_name}"
+    assert len(HOP_B_MODULES) == 11, f"Expected 11 Hop B modules, got {len(HOP_B_MODULES)}"
 
-    # Verify promote_sram_boundary_ports on a synthetic 3-SRAM top module
     import tempfile
 
     sample = (
-        f"module {TOP_MODULE}(clk, uo_out);\n"
-        "  input clk;\n  output [7:0] uo_out;\n"
+        f"module {TOP_MODULE}(clk, rst_n, uo_out);\n"
+        "  input clk, rst_n;\n  output [7:0] uo_out;\n"
         "  wire [31:0] d0, d1, d2;\n"
         "  wire [8:0] a0;\n"
         "  wire \\u_core0.a_din[0] ;\n"
         "  wire \\u_core0.dout ;\n"
+        "  wire \\u_core0.d_ff ;\n"
+        "  wire \\u_core0.q_ff ;\n"
+        "  wire q_resized;\n"
         f"  {SRAM_MODULE} u_sram_imem0 ( .A_CLK(clk), .A_MEN(1'b1), .A_WEN(1'b0), .A_REN(1'b1), "
         ".A_ADDR(a0), .A_DIN(\\u_core0.a_din[0] ), .A_DLY(1'b1), .A_DOUT(\\u_core0.dout ), .A_BM(32'd0), "
         ".A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0), "
@@ -806,56 +1139,60 @@ def self_check() -> int:
         ".A_ADDR(a0), .A_DIN(32'd0), .A_DLY(1'b1), .A_DOUT(d2), .A_BM(32'd0), "
         ".A_BIST_CLK(1'b0), .A_BIST_EN(1'b0), .A_BIST_MEN(1'b0), .A_BIST_WEN(1'b0), "
         ".A_BIST_REN(1'b0), .A_BIST_ADDR(9'd0), .A_BIST_DIN(32'd0), .A_BIST_BM(32'd0) );\n"
+        "  sg13cmos5l_dfrbpq_1 \\u_core0.ff0 ( .CLK(clk), .D(\\u_core0.d_ff ), .RESET_B(rst_n), .Q(\\u_core0.q_ff ) );\n"
+        "  sg13cmos5l_dfrbpq_2 _40524_ ( .CLK(clk), .D(1'b1), .RESET_B(rst_n), .Q(q_resized) );\n"
         "endmodule\n"
     )
     with tempfile.TemporaryDirectory() as td:
         pin = Path(td) / "in.v"
-        pout = Path(td) / "out.v"
+        pout_sram = Path(td) / "out_sram.v"
+        pout_cut = Path(td) / "out_cut.v"
         pin.write_text(sample, encoding="utf-8")
-        insts = promote_sram_boundary_ports(pin, pout)
+
+        insts = promote_sram_boundary_ports(pin, pout_sram)
         assert insts == ["u_sram_imem0", "u_sram_imem1", "u_sram_trace"], insts
-        out_txt = pout.read_text(encoding="utf-8")
-        assert "__sram_u_sram_imem0_A_DOUT" in out_txt
-        assert "assign __sram_u_sram_imem0_A_DIN = \\u_core0.a_din[0] ;" in out_txt
-        assert "assign \\u_core0.dout = __sram_u_sram_imem0_A_DOUT ;" in out_txt
-        assert "assign __sram_u_sram_imem0_A_DLY = 1'b1 ;" in out_txt
-        assert not re.search(rf"^\s*{re.escape(SRAM_MODULE)}\s+u_sram_imem0\b", out_txt, re.M)
-    # Also check eqy uses the flattened promoted netlists cleanly
-    eqy_txt = (ROOT / "formal" / "uplse_hop_a.eqy").read_text(encoding="utf-8")
-    assert "splitnets off" in eqy_txt
-    print("[PASS] formal/verify_lec.py --self-check (templates, RTL list, 3x SRAM promoter)")
+        sram_txt = pout_sram.read_text(encoding="utf-8")
+        assert "assign __sram_u_sram_imem0_A_DIN = \\u_core0.a_din[0] ;" in sram_txt
+        assert "assign \\u_core0.dout = __sram_u_sram_imem0_A_DOUT ;" in sram_txt
+        assert "sg13cmos5l_dfrbpq_1 \\u_core0.ff0" in sram_txt
+
+        ffs = scan_ff_instances(pin)
+        assert ffs == {"u_core0_ff0": "sg13cmos5l_dfrbpq_1", "40524": "sg13cmos5l_dfrbpq_2"}, ffs
+
+        info = promote_cutpoint_ports(
+            pin,
+            pout_cut,
+            promote_ffs=True,
+            ff_inputs=["CLK", "D", "RESET_B"],
+            ff_outputs=["Q"],
+        )
+        assert info["ff_count"] == 2, info
+        cut_txt = pout_cut.read_text(encoding="utf-8")
+        assert "assign __ff_u_core0_ff0_D = \\u_core0.d_ff ;" in cut_txt
+        assert "assign \\u_core0.q_ff = __ff_u_core0_ff0_Q ;" in cut_txt
+        assert "assign __ff_40524_D = 1'b1 ;" in cut_txt
+        assert "assign q_resized = __ff_40524_Q ;" in cut_txt
+        assert not re.search(rf"^\s*{re.escape(SRAM_MODULE)}\s+u_sram_imem0\b", cut_txt, re.M)
+        assert not re.search(r"^\s*sg13cmos5l_dfrbpq_[12]\s+", cut_txt, re.M)
+        # Ensure deterministic sorted header order (_40524_ sanitizes to "40524" < "u_core0_ff0")
+        assert cut_txt.index("__ff_40524_CLK") < cut_txt.index("__ff_u_core0_ff0_CLK")
+
+    print(
+        "[PASS] formal/verify_lec.py --self-check "
+        "(templates, 11 Hop B modules, 3x SRAM + dfrbpq_1/2 cut-point promoter)"
+    )
     return 0
 
 
-def _dump_eqy_diagnostics(hop_label: str, combined: str, work_dir: Path) -> None:
-    interesting = [
-        ln for ln in combined.splitlines()
-        if re.search(r"FAIL|UNKNOWN|ERROR|Successfully|unmatched|partition", ln, re.I)
-    ]
-    print(f"[{hop_label}] Key EQY diagnostic lines ({len(interesting)} total, showing up to 60):")
-    for ln in interesting[:60]:
-        print(f"  {ln}")
-    tail_lines = combined.splitlines()[-40:]
-    print(f"[{hop_label}] Last {len(tail_lines)} lines of eqy log:")
-    for ln in tail_lines:
-        print(f"  {ln}")
-    strat_dir = work_dir / "strategies"
-    if strat_dir.is_dir():
-        fail_files = []
-        for sp in sorted(strat_dir.rglob("status")):
-            if "FAIL" in sp.read_text(encoding="utf-8", errors="replace").upper():
-                fail_files.append(sp)
-        for sp in fail_files[:2]:
-            print(f"[{hop_label}] Failing partition: {sp.relative_to(work_dir)}")
-            log_cand = sp.parent / "logfile.txt"
-            if not log_cand.is_file():
-                log_cand = sp.parent / "stdout.txt"
-            if log_cand.is_file():
-                for ln in log_cand.read_text(encoding="utf-8", errors="replace").splitlines()[-25:]:
-                    print(f"    {ln}")
-
-
-def _write_reports(report: Dict[str, object], out_dir: Path, pnr_sha: str, std_lib: Path, lib_backed: List[str], stubbed: List[str]) -> bool:
+def _write_reports(
+    report: Dict[str, object],
+    out_dir: Path,
+    pnr_sha: str,
+    std_lib: Path,
+    lib_backed: List[str],
+    stubbed: List[str],
+) -> bool:
+    """Write JSON + Markdown reports. Returns True if overall verdict MUST fail (exit 1)."""
     (out_dir / "lec_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     md_lines = [
         "# T5.2 Two-Hop Post-PnR Formal Equivalence Report",
@@ -867,37 +1204,78 @@ def _write_reports(report: Dict[str, object], out_dir: Path, pnr_sha: str, std_l
         f"- **SRAM Boundary Promotion:** 3x `{SRAM_MODULE}` (`u_sram_imem0`, `u_sram_imem1`, `u_sram_trace`)",
         "",
     ]
-    any_fail = False
-    for hkey, hval in report["hops"].items():  # type: ignore[union-attr]
-        md_lines.append(f"## {hkey.upper()}")
-        if "eqy" in hval:
-            e = hval["eqy"]
-            pc = e.get("partition_status_counts")
-            pc_str = f", partitions={pc}" if pc else ""
-            md_lines.append(f"- **`eqy`:** `{e['status']}` (`rc={e.get('rc')}`, `{e.get('elapsed_s')}s`{pc_str})")
-            if e["status"] == "FAIL":
-                any_fail = True
-        if "equiv_induct" in hval:
-            ei = hval["equiv_induct"]
+    must_fail = False
+    hops = report["hops"]
+    assert isinstance(hops, dict)
+
+    if "hop_a" in hops:
+        ha = hops["hop_a"]
+        md_lines.append("## HOP_A (Post-Synth vs. Final Post-PnR — FF + SRAM Cut-Point)")
+        bij = ha.get("ff_bijection")
+        if isinstance(bij, dict):
             md_lines.append(
-                f"- **Full-chip `equiv_induct`:** `{ei['status']}` "
+                f"- **FF Instance Bijection (`sg13cmos5l_dfrbpq_1/2`):** "
+                f"`{'OK' if bij['ok'] else 'MISMATCH'}` "
+                f"(synth={bij['synth_count']}, pnr={bij['pnr_count']}, "
+                f"resized={bij.get('resized_count', 0)}, "
+                f"synth_types={bij.get('synth_cell_counts')}, pnr_types={bij.get('pnr_cell_counts')})"
+            )
+            if not bij["ok"]:
+                must_fail = True
+        yc = ha.get("yosys_comb")
+        if isinstance(yc, dict):
+            md_lines.append(
+                f"- **Yosys Combinational `equiv_simple`:** `{yc['status']}` "
+                f"(total={yc['equiv_total']}, proven={yc['equiv_proven']}, unproven={yc['equiv_unproven']}, `{yc['elapsed_s']}s`)"
+            )
+            if yc["status"] != "PASS":
+                must_fail = True
+        eq = ha.get("eqy")
+        if isinstance(eq, dict):
+            pc = eq.get("partition_status_counts")
+            pc_str = f", partitions={pc}" if pc else ""
+            md_lines.append(f"- **`eqy -j 2` (depth 1):** `{eq['status']}` (`rc={eq.get('rc')}`, `{eq.get('elapsed_s')}s`{pc_str})")
+            if eq["status"] != "PASS":
+                must_fail = True
+        ei = ha.get("equiv_induct")
+        if isinstance(ei, dict):
+            md_lines.append(
+                f"- **Fallback Non-Cutpoint `equiv_induct`:** `{ei['status']}` "
+                f"(total={ei['equiv_total']}, proven={ei['equiv_proven']}, unproven={ei['equiv_unproven']}, `{ei['elapsed_s']}s`)"
+            )
+            if ei["status"] != "PASS":
+                must_fail = True
+        md_lines.append("")
+
+    if "hop_b" in hops:
+        hb = hops["hop_b"]
+        md_lines.append("## HOP_B (Frozen RTL `src/*.sv` vs. Post-Synth)")
+        ei = hb.get("equiv_induct")
+        if isinstance(ei, dict):
+            md_lines.append(
+                f"- **Stage B1 Full-Chip Yosys `equiv_simple`/`equiv_induct`:** `{ei['status']}` "
                 f"(total={ei['equiv_total']}, proven={ei['equiv_proven']}, unproven={ei['equiv_unproven']}, `{ei['elapsed_s']}s`)"
             )
             if ei["status"] == "FAIL":
-                any_fail = True
-        if "module_fallback" in hval:
+                must_fail = True
+        mods = hb.get("module_results")
+        if isinstance(mods, list):
+            pass_cnt = sum(1 for m in mods if m["status"] == "PASS")
+            md_lines.append(f"- **Stage B2 Per-Module RTL-vs-Synth:** `{pass_cnt}/{len(mods)} PASS`")
             md_lines.append("")
             md_lines.append("| Module | Status | Equiv Total | Proven | Unproven | Time |")
             md_lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
-            for mr in hval["module_fallback"]:
+            for mr in mods:
                 md_lines.append(
                     f"| `{mr['module']}` | `{mr['status']}` | {mr['equiv_total']} | {mr['equiv_proven']} | {mr['equiv_unproven']} | {mr['elapsed_s']}s |"
                 )
-                if mr["status"] == "FAIL":
-                    any_fail = True
+                if mr["status"] != "PASS":
+                    must_fail = True
         md_lines.append("")
+
+    md_lines.append(f"**Overall Exit Verdict:** `{'FAIL' if must_fail else 'PASS'}`")
     (out_dir / "lec_report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    return any_fail
+    return must_fail
 
 
 def main() -> int:
@@ -908,8 +1286,8 @@ def main() -> int:
     parser.add_argument("--synth-nl", type=Path, help="06-yosys-synthesis/*.nl.v")
     parser.add_argument("--pnr-nl", type=Path, help="final/nl/*.nl.v")
     parser.add_argument("--out-dir", type=Path, default=Path("lec_out"))
-    parser.add_argument("--eqy-timeout", type=int, default=900)
-    parser.add_argument("--skip-eqy", action="store_true", help="Skip eqy and go straight to Yosys equiv_induct")
+    parser.add_argument("--eqy-timeout", type=int, default=240)
+    parser.add_argument("--skip-eqy", action="store_true", help="Skip Hop A eqy and run Yosys only")
     parser.add_argument("--skip-module-fallback", action="store_true")
     parser.add_argument("--allow-pnr-sha-mismatch", action="store_true")
     args = parser.parse_args()
@@ -925,11 +1303,11 @@ def main() -> int:
     if not yosys_bin:
         raise RuntimeError("yosys not found on PATH")
     if not eqy_bin and not args.skip_eqy:
-        print("[WARN] eqy not found on PATH; falling back to Yosys equiv_induct", file=sys.stderr)
+        print("[WARN] eqy not found on PATH; skipping Hop A eqy", file=sys.stderr, flush=True)
         args.skip_eqy = True
 
     pnr_sha = sha256_file(args.pnr_nl)
-    print(f"[preflight] pnr_nl SHA-256: {pnr_sha}")
+    print(f"[preflight] pnr_nl SHA-256: {pnr_sha}", flush=True)
     if pnr_sha != EXPECTED_PNR_SHA256 and not args.allow_pnr_sha_mismatch:
         raise RuntimeError(
             f"Frozen post-PnR netlist SHA-256 mismatch: got {pnr_sha}, expected {EXPECTED_PNR_SHA256}"
@@ -939,11 +1317,16 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     sram_bb = ROOT / "src" / "sram_bb.v"
     std_lib = find_stdcell_typ_lib(args.pdk_root)
-    print(f"[preflight] stdcell Liberty (NO -lib): {std_lib}")
+    print(f"[preflight] stdcell Liberty (NO -lib): {std_lib}", flush=True)
     lib_cells = parse_liberty_cells(std_lib)
     phys_stubs = out_dir / "phys_stubs.v"
     stubbed, func_stubbed, lib_backed = generate_phys_stubs([args.synth_nl, args.pnr_nl], lib_cells, phys_stubs)
-    print(f"[preflight] liberty-backed cells: {len(lib_backed)}, zero-output phys-only stubs: {stubbed}, func stubs: {func_stubbed}")
+    print(
+        f"[preflight] liberty-backed cells: {len(lib_backed)}, zero-output phys-only stubs: {stubbed}, "
+        f"func stubs: {func_stubbed}",
+        flush=True,
+    )
+    stub_lib_overlap = [s for s in (stubbed + func_stubbed) if s in lib_cells]
 
     report: Dict[str, object] = {
         "pnr_nl_sha256": pnr_sha,
@@ -956,147 +1339,236 @@ def main() -> int:
         "hops": {},
     }
 
-    stub_lib_overlap = [s for s in (stubbed + func_stubbed) if s in lib_cells]
-    # Prepare boundary-promoted flattened Verilog for all needed sides
-    print("[prep] Flattening & promoting 3x SRAM boundaries for post-synth netlist...")
-    synth_info = yosys_flatten_netlist(
-        yosys_bin=yosys_bin,
-        input_files=[args.synth_nl],
-        liberty_path=std_lib,
-        phys_stubs=phys_stubs,
-        stub_names=stub_lib_overlap,
-        sram_bb=sram_bb,
-        out_raw_v=out_dir / "synth_flat_raw.v",
-        out_promoted_v=out_dir / "synth_flat_prom.v",
-        is_rtl=False,
-        log_path=out_dir / "prep_synth.log",
-    )
-    print(f"[prep] post-synth: cells={synth_info['yosys_cells_pre_promote']} srams={synth_info['sram_instances']}")
-
     if args.hop in ("a", "both"):
-        print("[prep] Flattening & promoting 3x SRAM boundaries for final post-PnR netlist...")
-        pnr_info = yosys_flatten_netlist(
+        ff_cut_v = out_dir / "dfrbpq_cut.v"
+        ff_inputs, ff_outputs = generate_ff_cut_blackbox(lib_cells, FF_CUT_CELLS, ff_cut_v)
+        print(
+            f"[hop_a] FF cut-point cells {FF_CUT_CELLS}: inputs={ff_inputs}, outputs={ff_outputs}",
+            flush=True,
+        )
+        cut_delete = list(dict.fromkeys(stub_lib_overlap + [c for c in FF_CUT_CELLS if c in lib_cells]))
+
+        print("[hop_a] Flattening post-synth with FF+SRAM cut-points (no -purge)...", flush=True)
+        synth_cut = yosys_flatten_netlist(
+            yosys_bin=yosys_bin,
+            input_files=[args.synth_nl],
+            liberty_path=std_lib,
+            phys_stubs=phys_stubs,
+            stub_names=cut_delete,
+            extra_bb_files=[ff_cut_v],
+            sram_bb=sram_bb,
+            out_raw_v=out_dir / "synth_cut_raw.v",
+            out_promoted_v=None,
+            is_rtl=False,
+            log_path=out_dir / "prep_synth_cut.log",
+        )
+        print("[hop_a] Flattening post-PnR with FF+SRAM cut-points (no -purge)...", flush=True)
+        pnr_cut = yosys_flatten_netlist(
             yosys_bin=yosys_bin,
             input_files=[args.pnr_nl],
             liberty_path=std_lib,
             phys_stubs=phys_stubs,
-            stub_names=stub_lib_overlap,
+            stub_names=cut_delete,
+            extra_bb_files=[ff_cut_v],
             sram_bb=sram_bb,
-            out_raw_v=out_dir / "pnr_flat_raw.v",
-            out_promoted_v=out_dir / "pnr_flat_prom.v",
+            out_raw_v=out_dir / "pnr_cut_raw.v",
+            out_promoted_v=None,
             is_rtl=False,
-            log_path=out_dir / "prep_pnr.log",
+            log_path=out_dir / "prep_pnr_cut.log",
         )
-        print(f"[prep] post-pnr: cells={pnr_info['yosys_cells_pre_promote']} srams={pnr_info['sram_instances']}")
 
-        hop_a_res: Dict[str, object] = {"gold_info": synth_info, "gate_info": pnr_info}
-        if not args.skip_eqy and eqy_bin:
-            hop_a_eqy = out_dir / "uplse_hop_a.eqy"
-            render_eqy(ROOT / "formal" / "uplse_hop_a.eqy", out_dir / "synth_flat_prom.v", out_dir / "pnr_flat_prom.v", hop_a_eqy)
-            print("[hop_a] Running eqy (post-synth vs final post-PnR)...")
-            t0 = time.monotonic()
-            try:
-                proc = run_cmd([eqy_bin, "-j", "2", "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)], timeout=args.eqy_timeout)
-                elapsed = round(time.monotonic() - t0, 2)
-                combined_a = proc.stdout + "\n" + proc.stderr
-                (out_dir / "hop_a_eqy.log").write_text(combined_a, encoding="utf-8")
-                eqy_sum = parse_eqy_summary(proc.stdout, proc.stderr, out_dir / "eqy_hop_a")
-                eqy_sum["elapsed_s"] = elapsed
-                eqy_sum["rc"] = proc.returncode
+        synth_ffs = scan_ff_instances(out_dir / "synth_cut_raw.v")
+        pnr_ffs = scan_ff_instances(out_dir / "pnr_cut_raw.v")
+        only_synth = sorted(set(synth_ffs) - set(pnr_ffs))
+        only_pnr = sorted(set(pnr_ffs) - set(synth_ffs))
+        bij_ok = (len(only_synth) == 0 and len(only_pnr) == 0 and len(synth_ffs) > 0)
+        resized = sum(1 for k in set(synth_ffs) & set(pnr_ffs) if synth_ffs[k] != pnr_ffs[k])
+        ff_bij = {
+            "ok": bij_ok,
+            "synth_count": len(synth_ffs),
+            "pnr_count": len(pnr_ffs),
+            "only_in_synth_count": len(only_synth),
+            "only_in_pnr_count": len(only_pnr),
+            "only_in_synth_sample": only_synth[:20],
+            "only_in_pnr_sample": only_pnr[:20],
+            "resized_count": resized,
+            "synth_cell_counts": dict(sorted(Counter(synth_ffs.values()).items())),
+            "pnr_cell_counts": dict(sorted(Counter(pnr_ffs.values()).items())),
+        }
+        print(
+            f"[hop_a] FF bijection: {'OK' if bij_ok else 'MISMATCH'} "
+            f"(synth={len(synth_ffs)}, pnr={len(pnr_ffs)}, resized={resized}, "
+            f"only_synth={len(only_synth)}, only_pnr={len(only_pnr)})",
+            flush=True,
+        )
+        hop_a_res: Dict[str, object] = {
+            "ff_bijection": ff_bij,
+            "gold_raw_info": synth_cut,
+            "gate_raw_info": pnr_cut,
+        }
+
+        if bij_ok:
+            print("[hop_a] Promoting 3x SRAM + all FF cut-points symmetrically...", flush=True)
+            synth_prom = promote_and_check_netlist(
+                yosys_bin=yosys_bin,
+                raw_v=out_dir / "synth_cut_raw.v",
+                promoted_v=out_dir / "synth_cut_prom.v",
+                promote_ffs=True,
+                ff_inputs=ff_inputs,
+                ff_outputs=ff_outputs,
+                check_log=out_dir / "prep_synth_cut_check.log",
+            )
+            pnr_prom = promote_and_check_netlist(
+                yosys_bin=yosys_bin,
+                raw_v=out_dir / "pnr_cut_raw.v",
+                promoted_v=out_dir / "pnr_cut_prom.v",
+                promote_ffs=True,
+                ff_inputs=ff_inputs,
+                ff_outputs=ff_outputs,
+                check_log=out_dir / "prep_pnr_cut_check.log",
+            )
+            hop_a_res["gold_prom_info"] = synth_prom
+            hop_a_res["gate_prom_info"] = pnr_prom
+
+            print("[hop_a] Running Yosys pure-combinational equiv_make -> equiv_simple -> equiv_status -assert...", flush=True)
+            yc = run_hop_a_yosys_comb(
+                yosys_bin=yosys_bin,
+                gold_v=out_dir / "synth_cut_prom.v",
+                gate_v=out_dir / "pnr_cut_prom.v",
+                log_path=out_dir / "hop_a_yosys_comb.log",
+                timeout=300,
+            )
+            hop_a_res["yosys_comb"] = yc
+            print(f"[hop_a] Yosys comb verdict: {yc}", flush=True)
+
+            if not args.skip_eqy and eqy_bin:
+                hop_a_eqy = out_dir / "uplse_hop_a.eqy"
+                render_eqy(
+                    ROOT / "formal" / "uplse_hop_a.eqy",
+                    out_dir / "synth_cut_prom.v",
+                    out_dir / "pnr_cut_prom.v",
+                    hop_a_eqy,
+                )
+                eqy_cap = min(args.eqy_timeout, 240)
+                print(f"[hop_a] Running eqy -j 2 (pure combinational depth 1, {eqy_cap}s cap)...", flush=True)
+                rc, timed_out, elapsed, combined_a = run_cmd_stream(
+                    [eqy_bin, "-j", "2", "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)],
+                    log_path=out_dir / "hop_a_eqy.log",
+                    label="hop_a:eqy",
+                    timeout=eqy_cap,
+                )
+                if timed_out:
+                    eqy_sum: Dict[str, object] = {"status": "TIMEOUT", "rc": -1, "elapsed_s": elapsed}
+                else:
+                    eqy_sum = parse_eqy_summary(combined_a, out_dir / "eqy_hop_a")
+                    eqy_sum["rc"] = rc
+                    eqy_sum["elapsed_s"] = elapsed
                 hop_a_res["eqy"] = eqy_sum
-                print(f"[hop_a] eqy verdict: {eqy_sum['status']} (rc={proc.returncode}, {elapsed}s, partitions={eqy_sum['partition_status_counts']})")
+                print(f"[hop_a] eqy verdict: {eqy_sum}", flush=True)
                 if eqy_sum["status"] != "PASS":
                     _dump_eqy_diagnostics("hop_a", combined_a, out_dir / "eqy_hop_a")
-            except subprocess.TimeoutExpired:
-                hop_a_res["eqy"] = {"status": "TIMEOUT", "elapsed_s": args.eqy_timeout}
-                print(f"[hop_a] eqy TIMEOUT after {args.eqy_timeout}s")
-
-        # Always run Yosys equiv_induct if eqy was skipped or did not PASS cleanly
-        eqy_status = (hop_a_res.get("eqy") or {}).get("status") if isinstance(hop_a_res.get("eqy"), dict) else None
-        if eqy_status != "PASS":
-            print("[hop_a] Running Yosys equiv_make / equiv_simple / equiv_induct (240s cap)...")
-            hop_a_res["equiv_induct"] = run_yosys_equiv_induct(
+        else:
+            print(f"[hop_a] only_in_synth sample: {only_synth[:20]}", flush=True)
+            print(f"[hop_a] only_in_pnr sample:   {only_pnr[:20]}", flush=True)
+            print("[hop_a] Falling back to non-cutpoint SRAM-promoted Yosys equiv_induct (240s cap)...", flush=True)
+            synth_nc = yosys_flatten_netlist(
+                yosys_bin=yosys_bin,
+                input_files=[args.synth_nl],
+                liberty_path=std_lib,
+                phys_stubs=phys_stubs,
+                stub_names=stub_lib_overlap,
+                extra_bb_files=None,
+                sram_bb=sram_bb,
+                out_raw_v=out_dir / "synth_flat_raw.v",
+                out_promoted_v=out_dir / "synth_flat_prom.v",
+                is_rtl=False,
+                log_path=out_dir / "prep_synth.log",
+            )
+            pnr_nc = yosys_flatten_netlist(
+                yosys_bin=yosys_bin,
+                input_files=[args.pnr_nl],
+                liberty_path=std_lib,
+                phys_stubs=phys_stubs,
+                stub_names=stub_lib_overlap,
+                extra_bb_files=None,
+                sram_bb=sram_bb,
+                out_raw_v=out_dir / "pnr_flat_raw.v",
+                out_promoted_v=out_dir / "pnr_flat_prom.v",
+                is_rtl=False,
+                log_path=out_dir / "prep_pnr.log",
+            )
+            hop_a_res["gold_nc_info"] = synth_nc
+            hop_a_res["gate_nc_info"] = pnr_nc
+            hop_a_res["equiv_induct"] = run_hop_b_fullchip_yosys(
                 yosys_bin=yosys_bin,
                 gold_v=out_dir / "synth_flat_prom.v",
                 gate_v=out_dir / "pnr_flat_prom.v",
-                top=TOP_MODULE,
                 log_path=out_dir / "hop_a_equiv_induct.log",
-                seq_depth=2,
-                induct_depth=6,
                 timeout=240,
             )
-            print(f"[hop_a] equiv_induct verdict: {hop_a_res['equiv_induct']}")
 
         report["hops"]["hop_a"] = hop_a_res  # type: ignore[index]
         _write_reports(report, out_dir, pnr_sha, std_lib, lib_backed, stubbed)
 
     if args.hop in ("b", "both"):
-        print("[prep] Flattening & promoting 3x SRAM boundaries for frozen RTL src/...")
+        print("[hop_b] Flattening post-synth (3x SRAM promoted, no -purge)...", flush=True)
+        synth_info = yosys_flatten_netlist(
+            yosys_bin=yosys_bin,
+            input_files=[args.synth_nl],
+            liberty_path=std_lib,
+            phys_stubs=phys_stubs,
+            stub_names=stub_lib_overlap,
+            extra_bb_files=None,
+            sram_bb=sram_bb,
+            out_raw_v=out_dir / "synth_flat_raw.v",
+            out_promoted_v=out_dir / "synth_flat_prom.v",
+            is_rtl=False,
+            log_path=out_dir / "prep_synth.log",
+        )
+        print(f"[hop_b] post-synth: cells={synth_info['yosys_cells_pre_promote']} srams={synth_info['sram_instances']}", flush=True)
+
+        print("[hop_b] Flattening frozen RTL src/ (3x SRAM promoted, no -purge)...", flush=True)
         rtl_info = yosys_flatten_netlist(
             yosys_bin=yosys_bin,
             input_files=[ROOT / p for p in RTL_SOURCES],
             liberty_path=None,
             phys_stubs=None,
             stub_names=None,
+            extra_bb_files=None,
             sram_bb=sram_bb,
             out_raw_v=out_dir / "rtl_flat_raw.v",
             out_promoted_v=out_dir / "rtl_flat_prom.v",
             is_rtl=True,
             log_path=out_dir / "prep_rtl.log",
         )
-        print(f"[prep] frozen RTL: cells={rtl_info['yosys_cells_pre_promote']} srams={rtl_info['sram_instances']}")
+        print(f"[hop_b] frozen RTL: cells={rtl_info['yosys_cells_pre_promote']} srams={rtl_info['sram_instances']}", flush=True)
 
         hop_b_res: Dict[str, object] = {"gold_info": rtl_info, "gate_info": synth_info}
-        if not args.skip_eqy and eqy_bin:
-            hop_b_eqy = out_dir / "uplse_hop_b.eqy"
-            render_eqy(ROOT / "formal" / "uplse_hop_b.eqy", out_dir / "rtl_flat_prom.v", out_dir / "synth_flat_prom.v", hop_b_eqy)
-            print("[hop_b] Running eqy (frozen RTL vs post-synth)...")
-            t0 = time.monotonic()
-            try:
-                proc = run_cmd([eqy_bin, "-j", "2", "-f", "-d", str(out_dir / "eqy_hop_b"), str(hop_b_eqy)], timeout=args.eqy_timeout)
-                elapsed = round(time.monotonic() - t0, 2)
-                combined_b = proc.stdout + "\n" + proc.stderr
-                (out_dir / "hop_b_eqy.log").write_text(combined_b, encoding="utf-8")
-                eqy_sum = parse_eqy_summary(proc.stdout, proc.stderr, out_dir / "eqy_hop_b")
-                eqy_sum["elapsed_s"] = elapsed
-                eqy_sum["rc"] = proc.returncode
-                hop_b_res["eqy"] = eqy_sum
-                print(f"[hop_b] eqy verdict: {eqy_sum['status']} (rc={proc.returncode}, {elapsed}s, partitions={eqy_sum['partition_status_counts']})")
-                if eqy_sum["status"] != "PASS":
-                    _dump_eqy_diagnostics("hop_b", combined_b, out_dir / "eqy_hop_b")
-            except subprocess.TimeoutExpired:
-                hop_b_res["eqy"] = {"status": "TIMEOUT", "elapsed_s": args.eqy_timeout}
-                print(f"[hop_b] eqy TIMEOUT after {args.eqy_timeout}s")
+        print("[hop_b] Stage B1: Full-chip Yosys equiv_simple -seq 1 / equiv_induct -seq 6 (300s cap)...", flush=True)
+        ei = run_hop_b_fullchip_yosys(
+            yosys_bin=yosys_bin,
+            gold_v=out_dir / "rtl_flat_prom.v",
+            gate_v=out_dir / "synth_flat_prom.v",
+            log_path=out_dir / "hop_b_equiv_induct.log",
+            timeout=300,
+        )
+        hop_b_res["equiv_induct"] = ei
+        print(f"[hop_b] Stage B1 verdict: {ei}", flush=True)
 
-        eqy_status = (hop_b_res.get("eqy") or {}).get("status") if isinstance(hop_b_res.get("eqy"), dict) else None
-        if eqy_status != "PASS":
-            print("[hop_b] Running full-chip Yosys equiv_make / equiv_simple / equiv_induct (300s cap)...")
-            hop_b_res["equiv_induct"] = run_yosys_equiv_induct(
+        if not args.skip_module_fallback:
+            print(f"[hop_b] Stage B2: Running all {len(HOP_B_MODULES)} per-module RTL-vs-synth proofs (120s/mod cap)...", flush=True)
+            hop_b_res["module_results"] = run_hop_b_modules(
                 yosys_bin=yosys_bin,
-                gold_v=out_dir / "rtl_flat_prom.v",
-                gate_v=out_dir / "synth_flat_prom.v",
-                top=TOP_MODULE,
-                log_path=out_dir / "hop_b_equiv_induct.log",
-                seq_depth=4,
-                induct_depth=12,
-                timeout=300,
+                liberty_path=std_lib,
+                out_dir=out_dir,
+                timeout_per_module=120,
             )
-            print(f"[hop_b] full-chip equiv_induct verdict: {hop_b_res['equiv_induct']}")
-
-            ei_status = hop_b_res["equiv_induct"].get("status")  # type: ignore[union-attr]
-            if ei_status != "PASS" and not args.skip_module_fallback:
-                print("[hop_b] Running per-module RTL-vs-synth fallback (10 modules)...")
-                hop_b_res["module_fallback"] = run_module_fallback(
-                    yosys_bin=yosys_bin,
-                    liberty_path=std_lib,
-                    out_dir=out_dir,
-                )
 
         report["hops"]["hop_b"] = hop_b_res  # type: ignore[index]
 
-    any_fail = _write_reports(report, out_dir, pnr_sha, std_lib, lib_backed, stubbed)
-    print("\n" + (out_dir / "lec_report.md").read_text(encoding="utf-8"))
-    return 1 if any_fail else 0
+    must_fail = _write_reports(report, out_dir, pnr_sha, std_lib, lib_backed, stubbed)
+    print("\n" + (out_dir / "lec_report.md").read_text(encoding="utf-8"), flush=True)
+    return 1 if must_fail else 0
 
 
 if __name__ == "__main__":
