@@ -2,7 +2,7 @@
 project:
   title:        "U-PLSE: Closed-Loop Silicon Protocol Adjudicator ASIC"
   author:       "Mourya Sai Sandeep"
-  discord:      ""
+  discord:      "Sandeep271958"
   description:  "60 MHz dual-core programmable protocol adjudicator ASIC with 4-state U-PLSE line-coding PHYs, HW CRC/CDR, 2 KB RLE wire memory, and temporal assertion monitor"
   language:     "Verilog"
   clock_hz:     60000000
