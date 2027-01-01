@@ -269,22 +269,56 @@ def pack_plse_cfg(
     )
 
 
+CRC_RESIDUE_PRESETS = {
+    0: 0x0000_0000,  # CAN-15, CAN-FD 17/21, I3C, BLE, FlexRay, or rx_crc_inv
+    1: 0x0000_0006,  # USB-LS Token CRC-5
+    2: 0x0000_B001,  # USB-LS Data CRC-16
+    3: 0x0000_F0B8,  # HDLC / X.25 / PPP / CCITT CRC-16
+    4: 0xDEBB_20E3,  # 10BASE-T Ethernet / IEEE 802.3 CRC-32
+}
+
+
 def pack_crc_ctrl(
     width: int = 16,
     en: bool = False,
     reflect: bool = False,
     reset: bool = False,
     direction: int = 0,
+    xorout_inv: bool = False,
+    residue_sel: int = 0,
 ) -> int:
-    """Pack unified PLSE_CRC_CTRL (8b) using the v3.1 width enum."""
-    w_map = {5: 0b000, 8: 0b001, 15: 0b010, 16: 0b011, 32: 0b100}
-    w_sel = w_map.get(width, 0b011)
+    """Pack v3.6-ultra-lean PLSE_CRC_CTRL (8b, mask 0xBF): [7]=dir,[6]=rst,[5]=refl,[4]=en,[3]=xorout_inv,[2:0]=res_sel."""
+    _ = width  # v3.6 is width-agnostic (1-32b) via host alignment
     return (
         ((direction & 1) << 7)
         | ((1 if reset else 0) << 6)
         | ((1 if reflect else 0) << 5)
         | ((1 if en else 0) << 4)
-        | w_sel
+        | ((1 if xorout_inv else 0) << 3)
+        | (residue_sel & 0x7)
+    )
+
+
+def host_align_crc(
+    poly: int,
+    init: int,
+    width: int,
+    reflect: bool = False,
+    residue: int = 0,
+) -> Tuple[int, int, int]:
+    """Return host-aligned (poly32, init32, residue32) for the v3.6 width-agnostic 32-bit CRC."""
+    mask = (1 << width) - 1
+    if reflect:
+        return (
+            bitrev(poly & mask, width) & 0xFFFF_FFFF,
+            bitrev(init & mask, width) & 0xFFFF_FFFF,
+            residue & 0xFFFF_FFFF,
+        )
+    shift = 32 - width
+    return (
+        ((poly & mask) << shift) & 0xFFFF_FFFF,
+        ((init & mask) << shift) & 0xFFFF_FFFF,
+        ((residue & mask) << shift) & 0xFFFF_FFFF,
     )
 
 
@@ -370,12 +404,15 @@ class PlseModel:
     tx_fsm_lut: List[int] = field(default_factory=_default_tx_fsm_lut)
     rx_fsm_lut: List[int] = field(default_factory=_default_rx_fsm_lut)
 
-    crc_poly: int = 0x0000_8005
-    crc_init: int = 0x0000_FFFF
-    crc_width: int = 16
-    crc_ctrl_raw: int = 0x03
+    crc_poly: int = 0x8005_0000
+    crc_init: int = 0xFFFF_0000
+    crc_ctrl_raw: int = 0x00
     crc_en: bool = False
+    crc_en_prev: bool = False
+    crc_mismatch_q: bool = False
     crc_reflect: bool = False
+    crc_xorout_inv: bool = False
+    crc_residue_sel: int = 0
     crc_dir: int = 0
     rx_crc_inv: bool = False
 
@@ -396,7 +433,7 @@ class PlseModel:
     cur_sym_h2: int = 0
     stuff_cnt: int = 0
     last_bit: int = 0
-    crc_reg: int = 0xFFFF
+    crc_reg: int = 0xFFFF_0000
 
     active_tx: bool = False
     force_raw: bool = False
@@ -437,8 +474,10 @@ class PlseModel:
         self.stuff_cnt = 0
         self.last_bit = 0
         self.crc_en = False
+        self.crc_en_prev = False
+        self.crc_mismatch_q = False
         self.rx_crc_inv = False
-        self.crc_reg = self.crc_init & self._crc_mask()
+        self.crc_reg = self.crc_init & 0xFFFF_FFFF
         self.active_tx = False
         self.force_raw = False
         self.tx_p = 0
@@ -470,35 +509,39 @@ class PlseModel:
         self.filt_hist = [[0] * 5 for _ in range(24)]
         self.filt_out = [0] * 24
 
-    def _crc_mask(self) -> int:
-        w = self.crc_width if self.crc_width in (5, 8, 15, 16, 32) else 16
-        return (1 << w) - 1
+    @property
+    def crc_exp_residue(self) -> int:
+        return CRC_RESIDUE_PRESETS.get(self.crc_residue_sel & 0x7, 0x0000_0000)
+
+    @property
+    def crc_val_out(self) -> int:
+        if self.crc_dir == 0 and self.crc_xorout_inv:
+            return (~self.crc_reg) & 0xFFFF_FFFF
+        return self.crc_reg & 0xFFFF_FFFF
 
     @property
     def crc_mismatch(self) -> bool:
-        return bool(self.crc_dir == 1 and (self.crc_reg & 0xFFFF_FFFF) != 0)
+        return bool(self.crc_mismatch_q)
 
     def reset_crc(self) -> None:
-        self.crc_reg = self.crc_init & self._crc_mask()
+        self.crc_reg = self.crc_init & 0xFFFF_FFFF
         self.rx_crc_inv = False
+        self.crc_mismatch_q = False
 
     def step_crc(self, bit: int) -> None:
         if not self.crc_en:
             return
-        w = self.crc_width if self.crc_width in (5, 8, 15, 16, 32) else 16
-        mask = (1 << w) - 1
         b = bit & 1
         if self.crc_reflect:
-            rpoly = bitrev(self.crc_poly & mask, w)
             lsb = self.crc_reg & 1
-            self.crc_reg = (self.crc_reg >> 1) & mask
+            self.crc_reg = (self.crc_reg >> 1) & 0xFFFF_FFFF
             if lsb ^ b:
-                self.crc_reg ^= rpoly
+                self.crc_reg = (self.crc_reg ^ self.crc_poly) & 0xFFFF_FFFF
         else:
-            msb = (self.crc_reg >> (w - 1)) & 1
-            self.crc_reg = (self.crc_reg << 1) & mask
+            msb = (self.crc_reg >> 31) & 1
+            self.crc_reg = (self.crc_reg << 1) & 0xFFFF_FFFF
             if msb ^ b:
-                self.crc_reg ^= self.crc_poly & mask
+                self.crc_reg = (self.crc_reg ^ self.crc_poly) & 0xFFFF_FFFF
 
     def write_fsm_port(self, addr: int, val: int) -> None:
         a = addr & 0x1F
@@ -554,14 +597,16 @@ class PlseModel:
 
     def set_crc_ctrl(self, val: int) -> None:
         self.crc_ctrl_raw = val & 0xBF
-        w_map = {0: 5, 1: 8, 2: 15, 3: 16, 4: 32}
-        self.crc_width = w_map.get(val & 0x7, 16)
+        self.crc_residue_sel = val & 0x7
+        self.crc_xorout_inv = bool((val >> 3) & 1)
         self.crc_en = bool((val >> 4) & 1)
         self.crc_reflect = bool((val >> 5) & 1)
         self.crc_dir = (val >> 7) & 1
         self.rx_crc_inv = False
         if (val >> 6) & 1:
             self.reset_crc()
+        elif self.crc_dir == 0:
+            self.crc_mismatch_q = False
 
     def get_filt_ctrl(self) -> int:
         return (
@@ -727,7 +772,8 @@ class PlseModel:
         if not is_stuffed and self.crc_dir == 0:
             self.step_crc(b)
             if do_corrupt:
-                self.crc_reg = (self.crc_reg ^ 1) & self._crc_mask()
+                flip_bit = 0x0000_0001 if self.crc_reflect else 0x8000_0000
+                self.crc_reg = (self.crc_reg ^ flip_bit) & 0xFFFF_FFFF
 
         fsm_bit = b if is_stuffed else (b ^ (1 if do_invert else 0))
 
@@ -824,9 +870,20 @@ class PlseModel:
         rx_pre_valid: bool = True,
         rx_valid_eff: bool = True,
         inline_rx_rst: bool = False,
+        crc_rst_this_cycle: bool = False,
+        pre_crc_en: Optional[bool] = None,
+        pre_crc_reg: Optional[int] = None,
     ) -> None:
         if not core_en:
             self.rx_cdr_armed = False
+            was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
+            cmp_reg = self.crc_reg if pre_crc_reg is None else pre_crc_reg
+            if self.crc_dir == 1 and was_en and not self.crc_en:
+                if (cmp_reg & 0xFFFF_FFFF) != self.crc_exp_residue:
+                    self.crc_mismatch_q = True
+            elif self.crc_dir == 0 or crc_rst_this_cycle:
+                self.crc_mismatch_q = False
+            self.crc_en_prev = self.crc_en
             return
         self.prev_rx_wire = rx_wire_filt & 1
         self.rx_cdr_armed = True
@@ -858,9 +915,7 @@ class PlseModel:
             self.rx_expect_stuff = False
             self.rx_expect_val = 0
             self.rx_stuff_err = False
-            return
-
-        if rx_sample_en:
+        elif rx_sample_en:
             if self.rx_fsm_en:
                 self.rx_fsm_state = rx_entry & 0x3
                 if (rx_entry >> 4) & 1:
@@ -902,6 +957,15 @@ class PlseModel:
 
             if rx_valid_eff and self.crc_en and self.crc_dir == 1:
                 self.step_crc((rx_pre_bit ^ (1 if self.rx_crc_inv else 0)) & 1)
+
+        was_en = self.crc_en_prev if pre_crc_en is None else pre_crc_en
+        cmp_reg = self.crc_reg if pre_crc_reg is None else pre_crc_reg
+        if self.crc_dir == 1 and was_en and not self.crc_en:
+            if (cmp_reg & 0xFFFF_FFFF) != self.crc_exp_residue:
+                self.crc_mismatch_q = True
+        elif self.crc_dir == 0 or crc_rst_this_cycle:
+            self.crc_mismatch_q = False
+        self.crc_en_prev = self.crc_en
 
     def filter_inputs(self, raw_bus: int) -> int:
         if not self.deglitch_en:
@@ -1545,6 +1609,9 @@ class CoreModel:
             return actions
 
         # Pre-edge state reads
+        pre_crc_en_now = self.plse.crc_en
+        pre_crc_reg_now = self.plse.crc_reg & 0xFFFF_FFFF
+        crc_rst_inline_now = False
         filt_in = self.plse.filter_inputs(raw_inputs)
         rx_wire_filt = self.plse.get_rx_wire(filt_in, peer_tx_in)
         rx_lut_entry = self.plse.eval_rx_lut(rx_wire_filt, self.cdr_en)
@@ -1602,13 +1669,14 @@ class CoreModel:
             elif self.delay_cnt > 0:
                 self.delay_cnt -= 1
                 self.stalled = False
+            elif act_parity:
+                self.sram_parity_err = True
+                self.stalled = True
             elif act_brkpt and not self.brkpt_step_armed:
                 next_brkpt_hit = True
                 self.stalled = True
             else:
                 self.stalled = False
-                if act_parity:
-                    self.sram_parity_err = True
                 self._apply_sideset(side)
                 was_exec_pending = self.exec_pending
                 self.exec_pending = False
@@ -1697,7 +1765,7 @@ class CoreModel:
                     elif src == 6:
                         sv = self._read_status(filt_in)
                     else:
-                        sv = self.plse.crc_reg & 0xFFFF
+                        sv = self.plse.crc_val_out & 0xFFFF
 
                     if use_rx_plse and not rx_valid_now:
                         rx_sample_en = True
@@ -1765,7 +1833,8 @@ class CoreModel:
                                 if self.plse.crc_en and self.plse.crc_dir == 0:
                                     self.plse.step_crc(val & 1)
                                 if do_corrupt and self.plse.crc_dir == 0:
-                                    self.plse.crc_reg = (self.plse.crc_reg ^ 1) & self.plse._crc_mask()
+                                    flip_bit = 0x0000_0001 if self.plse.crc_reflect else 0x8000_0000
+                                    self.plse.crc_reg = (self.plse.crc_reg ^ flip_bit) & 0xFFFF_FFFF
                         elif dst == 1:
                             self.x = val
                         elif dst == 2:
@@ -1849,9 +1918,9 @@ class CoreModel:
                     elif src == 6:
                         sv = self.osr
                     elif src == 7:
-                        sv = self.plse.crc_reg & 0xFFFF
+                        sv = self.plse.crc_val_out & 0xFFFF
                     elif src == 8:
-                        sv = (self.plse.crc_reg >> 16) & 0xFFFF
+                        sv = (self.plse.crc_val_out >> 16) & 0xFFFF
                     elif src == 9:
                         sv = timestamp & 0xFFFF
                     elif src == 10:
@@ -1910,6 +1979,7 @@ class CoreModel:
                     elif dst == 7:
                         if data & 0x1:
                             self.plse.reset_crc()
+                            crc_rst_inline_now = True
                         self.plse.crc_en = bool((data >> 1) & 1)
                         self.plse.rx_crc_inv = bool((data >> 4) & 1)
                         if data & 0x4:
@@ -1944,7 +2014,7 @@ class CoreModel:
                     sb_code = opnd & 0x7
                     sa_map = [
                         self.x, self.y, self.osr, self.isr, 0,
-                        self.plse.crc_reg & 0xFFFF, self._read_status(filt_in), timestamp & 0xFFFF,
+                        self.plse.crc_val_out & 0xFFFF, self._read_status(filt_in), timestamp & 0xFFFF,
                     ]
                     sb_map = [self.x, self.y, self.osr, self.isr, 1, 2, 4, 8]
                     aa, bb = sa_map[sa_code], sb_map[sb_code]
@@ -2082,6 +2152,9 @@ class CoreModel:
             rx_pre_valid=rx_pre_valid,
             rx_valid_eff=bool(rx_valid_now),
             inline_rx_rst=inline_rx_rst,
+            crc_rst_this_cycle=crc_rst_inline_now,
+            pre_crc_en=pre_crc_en_now,
+            pre_crc_reg=pre_crc_reg_now,
         )
 
         # Fetch / SRAM update
@@ -2862,6 +2935,8 @@ class ProtocolEmulatorGolden:
             or c1.sram_parity_err
             or c0.rx_ovf
             or c1.rx_ovf
+            or c0.plse.crc_mismatch
+            or c1.plse.crc_mismatch
         )
         return (
             (any_err << 15)
@@ -2957,7 +3032,7 @@ class ProtocolEmulatorGolden:
         n_mp = [0] * 2
 
         for i in range(2):
-            r_en = bool((self.assert_ctrl >> i) & 1)
+            r_en = bool((self.assert_ctrl >> i) & 0x1)
             cfg = self._assert_sel_cfg[i]
             thr = self._assert_thresh[i]
             r_type = cfg & 0x7
@@ -3193,9 +3268,11 @@ class ProtocolEmulatorGolden:
             elif off == 0x01:
                 c.div_frac = v8
             elif off == 0x02:
-                c.wrap_target_reg = v16
+                if not self.core_en[1 if is_c1 else 0]:
+                    c.wrap_target_reg = v16
             elif off == 0x03:
-                c.wrap_end_reg = v16
+                if not self.core_en[1 if is_c1 else 0]:
+                    c.wrap_end_reg = v16
             elif off == 0x04:
                 c.shift_ctrl_reg = v16
             elif off == 0x05:
@@ -3315,7 +3392,7 @@ class ProtocolEmulatorGolden:
             if off == 0x0B:
                 return c.plse.crc_ctrl_raw & 0xBF
             if off == 0x0C:
-                return c.plse.crc_reg & 0xFFFF_FFFF
+                return c.plse.crc_val_out & 0xFFFF_FFFF
             if off == 0x0D:
                 return c.plse.get_filt_ctrl()
             if off == 0x0E:
@@ -3576,10 +3653,12 @@ class ProtocolEmulatorGolden:
         c1_rx_front_now = self.cores[1].rx_fifo[0] if self.cores[1].rx_fifo else 0
         pre_c0_brkpt = self.cores[0].brkpt_hit
         pre_c1_brkpt = self.cores[1].brkpt_hit
+        pre_c0_parity = self.cores[0].sram_parity_err
+        pre_c1_parity = self.cores[1].sram_parity_err
         pre_trace_full = self._trace_full_q
         pre_trace_busy = self._trace_busy()
         pre_trace_bus = (((self.uo_out >> 2) & 0x3F) << 10) | (((sync_ui_in >> 4) & 0x3) << 8) | (sync_uio_in & 0xFF)
-        pre_assert_bus = ext_bus & 0xFFFF
+        pre_assert_bus = pre_trace_bus
         pre_c0_err_byte = (self._core_dbg_status_16(0) >> 9) & 0x7F
         pre_c1_err_byte = (self._core_dbg_status_16(1) >> 9) & 0x7F
         pre_prng_val = self.prng_val & 0xFFFF_FFFF
@@ -3741,7 +3820,15 @@ class ProtocolEmulatorGolden:
         )
 
         new_uo = ((comb_val >> 8) | ((assert_ext_trig_mask & 0x3F) << 2)) & 0xFC
-        if next_core_irq != 0 or pre_c0_brkpt or pre_c1_brkpt or pre_trace_full or pre_assert_irq_out:
+        if (
+            next_core_irq != 0
+            or pre_c0_brkpt
+            or pre_c1_brkpt
+            or pre_c0_parity
+            or pre_c1_parity
+            or pre_trace_full
+            or pre_assert_irq_out
+        ):
             new_uo |= 0x02
         new_uo |= comb["next_miso_bit"] & 0x01
 

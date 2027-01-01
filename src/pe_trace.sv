@@ -154,10 +154,13 @@ module pe_trace (
     logic        rpl_active_q;
     logic        rpl_last_done_q;
 
-    // Shared index increment & end comparator across REPLAY / STREAM_TX / STREAM_RX / hw_clear
+    // Shared index increment, pointer helpers & end comparator across REPLAY / STREAM_TX / STREAM_RX / hw_clear
     wire [9:0]   eng_idx_p1      = eng_idx_q + 10'd1;
     wire         eng_idx_at_end  = (eng_idx_p1 >= eff_len);
     wire         eng_idx_is_last = (eng_idx_p1 == eff_len);
+    wire [8:0]   wr_ptr_p1       = wr_ptr_q + 9'd1;
+    wire         wr_ptr_at_max   = (wr_ptr_q == 9'd511);
+    wire [9:0]   pref_addr_p1    = pref_addr_q + 10'd1;
 
     // Single-port SRAM mutex
     wire trace_busy = (la_en && !la_full_q) || hw_clear_busy_q;
@@ -199,16 +202,14 @@ module pe_trace (
 
     wire pat_match   = (trace_trig_mask != 16'd0) && ((trace_bus & trace_trig_mask) == (trace_trig_val & trace_trig_mask));
 
-    logic trig_src_match;
-    always_comb begin
-        case (trig_mode)
-            2'b00:   trig_src_match = (!la_wrap_en) || (la_armed_q && pat_match) || marker_any || force_trig || ext_freeze_la;
-            2'b01:   trig_src_match = (la_armed_q && pat_match) || force_trig || ext_freeze_la;
-            2'b10:   trig_src_match = marker_any || force_trig || ext_freeze_la;
-            default: trig_src_match = (la_armed_q && pat_match) || marker_any || force_trig || ext_freeze_la;
-        endcase
-    end
-    wire trig_fires = cap_active && !stop_cmd && !la_triggered_q && trig_src_match;
+    // Shannon-factor late marker_any out of trig_src_match & cap_do_write (BUG-52)
+    wire trig_non_mark =
+        (trig_mode == 2'b00) ? ((!la_wrap_en) || (la_armed_q && pat_match) || force_trig || ext_freeze_la) :
+        (trig_mode == 2'b10) ? (force_trig || ext_freeze_la) :
+                               ((la_armed_q && pat_match) || force_trig || ext_freeze_la);
+    wire trig_mark_en   = (trig_mode != 2'b01);
+    wire trig_src_match = trig_non_mark || (trig_mark_en && marker_any);
+    wire trig_fires     = cap_active && !stop_cmd && !la_triggered_q && trig_src_match;
 
     // STREAM_TX handshake (pure FF-sourced request and data directly from skid_buf_q[0])
     assign stream_tx_req      = stx_active && (skid_occ_q != 2'd0);
@@ -227,9 +228,9 @@ module pe_trace (
 
     // Unified prefetch/skid stream handshakes (2-word skid FIFO serves STREAM_TX directly)
     wire   eng_pref_active    = rpl_active || stx_active;
-    wire   eng_want_consume   = (mode == MODE_REPLAY) ? rpl_need_next : stx_pop;
     wire   stream_has_data    = (skid_occ_q != 2'd0) || (rd_dst_skid_s1_q && eng_pref_active);
-    wire   will_consume_stream = eng_want_consume && stream_has_data;
+    wire   rpl_will_consume   = rpl_need_next && stream_has_data;
+    wire   will_consume_stream = rpl_will_consume || stx_pop;
     wire [31:0] consumed_word = (skid_occ_q != 2'd0) ? skid_buf_q[0] : sram_dout;
 
     wire   skid_pop           = will_consume_stream && (skid_occ_q != 2'd0);
@@ -239,9 +240,31 @@ module pe_trace (
     wire   eng_can_launch     = eng_pref_active && !pref_done_q && !eng_finishing && (inflight_cnt < 3'd2);
 
     // Advance external PRNG on each fuzzed REPLAY record consumption (T3.4d)
-    assign replay_fuzz_step   = rpl_active && replay_fuzz_en && will_consume_stream;
+    assign replay_fuzz_step   = rpl_active && replay_fuzz_en && rpl_will_consume;
 
-    // PRNG perturbation function for REPLAY fuzzing (shared single 14-bit add/sub unit)
+    // STREAM_RX handshake
+    assign stream_rx_req      = srx_active;
+    assign stream_rx_core_sel = stream_core_sel;
+    wire        stream_rx_ack = stream_core_sel ? c1_stream_rx_ack : c0_stream_rx_ack;
+    wire [15:0] srx_rdata     = stream_core_sel ? c1_rx_rdata      : c0_rx_rdata;
+
+    // Hoisted mutually-exclusive action qualifiers & shared 14-bit add/sub unit
+    wire        pin_chg      = (!seen_baseline_q) || (trace_bus != aux16_q);
+    wire        pin_or_ovf   = pin_chg || (cnt14_q == 14'h3FFF);
+    wire [1:0]  cap_src      = c0_mark_evt ? 2'b01 :
+                               (c1_mark_evt ? 2'b10 :
+                               ((trig_fires || pin_chg) ? 2'b00 : 2'b11));
+    wire        cap_base_wr  = cap_active && !stop_cmd &&
+                               (((!la_triggered_q) && trig_non_mark) ||
+                                ((la_triggered_q || la_wrap_en) && pin_or_ovf));
+    wire        cap_mark_wr  = cap_active && !stop_cmd &&
+                               (la_triggered_q || la_wrap_en || trig_non_mark || trig_mark_en);
+    wire        cap_do_write = cap_base_wr || (marker_any && cap_mark_wr);
+    wire        rpl_do_consume  = rpl_active && !rpl_finishing && rpl_will_consume;
+    wire        stx_do_word     = stx_active && (skid_occ_q != 2'd0) && stream_tx_ack && stx_last_half;
+    wire        srx_do_word     = srx_active && stream_rx_ack && (half_sel_q || (eng_idx_is_last && odd_last));
+
+    // PRNG perturbation function for REPLAY fuzzing (shares single 14-bit add/sub unit)
     wire [13:0] rpl_raw_delta = consumed_word[29:16];
     wire [7:0]  rpl_raw_oe    = consumed_word[15:8];
     wire [7:0]  rpl_raw_val   = consumed_word[7:0];
@@ -252,17 +275,12 @@ module pe_trace (
     wire        rpl_fuzz_do_step = replay_fuzz_en &&
                                    (((prng_val[11:9] == 3'b100) && (rpl_raw_delta != 14'd0)) ||
                                     ((prng_val[11:9] == 3'b101) && (rpl_raw_delta != 14'h3FFF)));
-    wire [13:0] rpl_delta_step   = rpl_raw_delta + (prng_val[9] ? 14'd1 : 14'h3FFF);
-    wire [13:0] rpl_fuzz_delta   = rpl_fuzz_do_step ? rpl_delta_step : rpl_raw_delta;
 
-    // Shared 14-bit step adder for CAPTURE (+1) and REPLAY (-1)
-    wire [13:0] cnt14_step       = cnt14_q + (cap_active ? 14'd1 : 14'h3FFF);
-
-    // STREAM_RX handshake
-    assign stream_rx_req      = srx_active;
-    assign stream_rx_core_sel = stream_core_sel;
-    wire        stream_rx_ack = stream_core_sel ? c1_stream_rx_ack : c0_stream_rx_ack;
-    wire [15:0] srx_rdata     = stream_core_sel ? c1_rx_rdata      : c0_rx_rdata;
+    // Shared 14-bit add/sub unit for REPLAY fuzz delta and cnt14 (+1/-1) (kept off late cap_do_write cone)
+    wire [13:0] add14_a        = rpl_do_consume ? rpl_raw_delta : cnt14_q;
+    wire        add14_inc      = rpl_do_consume ? prng_val[9]   : cap_active;
+    wire [13:0] add14_res      = add14_a + (add14_inc ? 14'd1 : 14'h3FFF);
+    wire [13:0] rpl_fuzz_delta = rpl_fuzz_do_step ? add14_res : rpl_raw_delta;
 
     wire _unused_trace = &{
         wire_mem_cfg[7:5],
@@ -434,6 +452,14 @@ module pe_trace (
                     end
                 end
 
+                // Unified write-pointer advance across all 4 mutually-exclusive engines
+                if (cap_do_write || rpl_do_consume || stx_do_word || srx_do_word) begin
+                    wr_ptr_q <= wr_ptr_p1;
+                    if (wr_ptr_at_max) begin
+                        la_wrapped_q <= 1'b1;
+                    end
+                end
+
                 // -----------------------------------------------------------
                 // 3. Mode 00: CAPTURE (60 MHz RLE LA)
                 // -----------------------------------------------------------
@@ -446,61 +472,38 @@ module pe_trace (
                             la_armed_q <= 1'b1;
                         end
 
-                        if (la_triggered_q || la_wrap_en || trig_fires) begin
-                            logic       pin_chg;
-                            logic       cap_event;
-                            logic [1:0] cap_src;
+                        if (cap_do_write) begin
+                            sram_men_q      <= 1'b1;
+                            sram_wen_q      <= 1'b1;
+                            sram_addr_q     <= wr_ptr_q;
+                            sram_din_q      <= {cap_src, cnt14_q, trace_bus};
+                            aux16_q         <= trace_bus;
+                            cnt14_q         <= 14'd0;
+                            seen_baseline_q <= 1'b1;
 
-                            pin_chg   = (!seen_baseline_q) || (trace_bus != aux16_q);
-                            cap_event = trig_fires || marker_any || pin_chg || (cnt14_q == 14'h3FFF);
-
-                            if (c0_mark_evt) begin
-                                cap_src = 2'b01;
-                            end else if (c1_mark_evt) begin
-                                cap_src = 2'b10;
-                            end else if (trig_fires || pin_chg) begin
-                                cap_src = 2'b00;
-                            end else begin
-                                cap_src = 2'b11;
-                            end
-
-                            if (cap_event) begin
-                                sram_men_q      <= 1'b1;
-                                sram_wen_q      <= 1'b1;
-                                sram_addr_q     <= wr_ptr_q;
-                                sram_din_q      <= {cap_src, cnt14_q, trace_bus};
-                                wr_ptr_q        <= wr_ptr_q + 9'd1;
-                                if (wr_ptr_q == 9'd511) begin
-                                    la_wrapped_q <= 1'b1;
-                                end
-                                aux16_q         <= trace_bus;
-                                cnt14_q         <= 14'd0;
-                                seen_baseline_q <= 1'b1;
-
-                                if (trig_fires) begin
-                                    la_triggered_q <= 1'b1;
-                                    la_armed_q     <= 1'b0;
-                                    if (la_wrap_en) begin
-                                        if (post_trig_cnt == 8'd0) begin
-                                            la_full_q <= 1'b1;
-                                        end else begin
-                                            post_rem_q <= post_trig_cnt;
-                                        end
-                                    end else if (wr_ptr_q == 9'd511) begin
+                            if (trig_fires) begin
+                                la_triggered_q <= 1'b1;
+                                la_armed_q     <= 1'b0;
+                                if (la_wrap_en) begin
+                                    if (post_trig_cnt == 8'd0) begin
                                         la_full_q <= 1'b1;
+                                    end else begin
+                                        post_rem_q <= post_trig_cnt;
                                     end
-                                end else if (la_wrap_en && la_triggered_q) begin
-                                    post_rem_q <= post_rem_q - 8'd1;
-                                    if (post_rem_q == 8'd1) begin
-                                        la_full_q <= 1'b1;
-                                    end
-                                end else if (!la_wrap_en && (wr_ptr_q == 9'd511)) begin
-                                    la_full_q  <= 1'b1;
-                                    la_armed_q <= 1'b0;
+                                end else if (wr_ptr_at_max) begin
+                                    la_full_q <= 1'b1;
                                 end
-                            end else begin
-                                cnt14_q <= cnt14_step;
+                            end else if (la_wrap_en && la_triggered_q) begin
+                                post_rem_q <= post_rem_q - 8'd1;
+                                if (post_rem_q == 8'd1) begin
+                                    la_full_q <= 1'b1;
+                                end
+                            end else if (!la_wrap_en && wr_ptr_at_max) begin
+                                la_full_q  <= 1'b1;
+                                la_armed_q <= 1'b0;
                             end
+                        end else if (la_triggered_q || la_wrap_en || trig_fires) begin
+                            cnt14_q <= add14_res;
                         end else begin
                             aux16_q <= trace_bus;
                             cnt14_q <= 14'd0;
@@ -537,14 +540,14 @@ module pe_trace (
                         sram_ren_q    <= 1'b1;
                         sram_addr_q   <= pref_addr_q[8:0];
                         rd_dst_skid_q <= 1'b1;
-                        if ((pref_addr_q + 10'd1) >= eff_len) begin
+                        if (pref_addr_p1 >= eff_len) begin
                             if ((mode == MODE_REPLAY) && replay_loop) begin
                                 pref_addr_q <= 10'd0;
                             end else begin
                                 pref_done_q <= 1'b1;
                             end
                         end else begin
-                            pref_addr_q <= pref_addr_q + 10'd1;
+                            pref_addr_q <= pref_addr_p1;
                         end
                     end
                 end
@@ -557,16 +560,11 @@ module pe_trace (
                         la_full_q       <= 1'b1;
                         replay_drv_en_q <= 1'b0;
                         rpl_active_q    <= 1'b0;
-                    end else if (will_consume_stream) begin
+                    end else if (rpl_will_consume) begin
                         replay_drv_en_q <= 1'b1;
                         aux16_q         <= {rpl_raw_oe, rpl_fuzz_val};
                         cnt14_q         <= rpl_fuzz_delta;
                         rpl_active_q    <= 1'b1;
-
-                        wr_ptr_q <= wr_ptr_q + 9'd1;
-                        if (wr_ptr_q == 9'd511) begin
-                            la_wrapped_q <= 1'b1;
-                        end
 
                         if (eng_idx_at_end) begin
                             if (replay_loop) begin
@@ -579,7 +577,7 @@ module pe_trace (
                             eng_idx_q <= eng_idx_p1;
                         end
                     end else if (rpl_active_q && (cnt14_q != 14'd0)) begin
-                        cnt14_q <= cnt14_step;
+                        cnt14_q <= add14_res;
                     end
                 end
 
@@ -592,10 +590,6 @@ module pe_trace (
                     end else begin
                         half_sel_q <= 1'b0;
                         eng_idx_q  <= eng_idx_p1;
-                        wr_ptr_q   <= wr_ptr_q + 9'd1;
-                        if (wr_ptr_q == 9'd511) begin
-                            la_wrapped_q <= 1'b1;
-                        end
                         if (stx_is_last_word) begin
                             la_full_q <= 1'b1;
                         end
@@ -613,11 +607,7 @@ module pe_trace (
                             sram_addr_q <= eng_idx_q[8:0];
                             sram_din_q  <= {16'd0, srx_rdata};
                             eng_idx_q   <= eng_idx_p1;
-                            wr_ptr_q    <= wr_ptr_q + 9'd1;
-                            if (wr_ptr_q == 9'd511) begin
-                                la_wrapped_q <= 1'b1;
-                            end
-                            la_full_q <= 1'b1;
+                            la_full_q   <= 1'b1;
                         end else begin
                             aux16_q    <= srx_rdata;
                             half_sel_q <= 1'b1;
@@ -629,10 +619,6 @@ module pe_trace (
                         sram_din_q  <= {srx_rdata, aux16_q};
                         half_sel_q  <= 1'b0;
                         eng_idx_q   <= eng_idx_p1;
-                        wr_ptr_q    <= wr_ptr_q + 9'd1;
-                        if (wr_ptr_q == 9'd511) begin
-                            la_wrapped_q <= 1'b1;
-                        end
                         if (eng_idx_is_last) begin
                             la_full_q <= 1'b1;
                         end

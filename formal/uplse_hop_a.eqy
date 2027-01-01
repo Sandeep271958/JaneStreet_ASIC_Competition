@@ -1,0 +1,35 @@
+# T5.2 Hop A — Attempt #17 Yosys Post-Synth Netlist vs. Final Post-PnR Netlist
+# Rendered by formal/verify_lec.py (replaces @...@ placeholders).
+# Pure combinational FF + SRAM cut-point equivalence proof: all 3x
+# RM_IHPSG13_1P_512x32 SRAM macros and all 2,964 sg13cmos5l_dfrbpq_1/2 flip-flops
+# are symmetrically promoted to top-level PO/PI boundaries, leaving pure
+# combinational DAGs covering every FF {CLK,D,RESET_B} cone, SRAM input bus,
+# and chip output pad.
+
+[options]
+splitnets off
+
+[gold]
+read_verilog -sv @GOLD_V@
+hierarchy -check -top tt_um_sandeep271958_uplse
+prep -top tt_um_sandeep271958_uplse
+opt_clean
+select -module tt_um_sandeep271958_uplse w:* i:* %d o:* %d
+rename -hide
+select -clear
+
+[gate]
+read_verilog -sv @GATE_V@
+hierarchy -check -top tt_um_sandeep271958_uplse
+prep -top tt_um_sandeep271958_uplse
+opt_clean
+select -module tt_um_sandeep271958_uplse w:* i:* %d o:* %d
+rename -hide
+select -clear
+
+[collect *]
+@COLLECT_RULES@
+
+[strategy simple]
+use sat
+depth 1

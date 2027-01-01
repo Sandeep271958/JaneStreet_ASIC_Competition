@@ -23,7 +23,7 @@ module pe_crossbar (
     input  wire [7:0]  xbar_ctrl,   // [0]=LP01, [1]=LP10, [2]=IRQ_LP, [3]=BYPASS_PADS, [4]=CHAIN_CLR
     input  wire [7:0]  xbar_od_mask, // Generic per-pin open-drain mask across uio[7:0]
     input  wire [7:0]  irq_flags,
-    input  wire        alert_irq,    // Breakpoint / trace-full / assert alert OR'd onto STATUS_IRQ
+    input  wire        alert_irq,    // Breakpoint / parity / trace-full / assert alert OR'd onto STATUS_IRQ
     input  wire [5:0]  assert_ext_trig_mask, // Registered 1-clk PROTO_OUT scope trigger
     input  wire        spi_miso_out,
 
@@ -88,8 +88,9 @@ module pe_crossbar (
 
     wire [23:0] ext_bus = {ui_in_sync1_q, uo_out, uio_in_sync1_q};
     assign ext_trig_sync = ui_in_sync1_q[3];
+    // S3: Unified observation bus exposes PROTO_IN[1:0] and removes MISO/IRQ self-observation
     assign trace_bus     = {ext_bus[15:10], ext_bus[21:20], ext_bus[7:0]};
-    assign assert_bus    = ext_bus[15:0];
+    assign assert_bus    = trace_bus;
 
     // Internal self-test loopback routing (bypasses external 2-FF sync on peer-driven pins)
     assign c1_pin_in_raw = xbar_ctrl[0] ? ((ext_bus & ~c0_eff_mask) | (c0_eff_val & c0_eff_mask)) : ext_bus;

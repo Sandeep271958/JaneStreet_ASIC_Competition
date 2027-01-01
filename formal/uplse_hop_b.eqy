@@ -1,0 +1,31 @@
+# T5.2 Hop B — Frozen RTL (src/*.sv) vs. Attempt #17 Yosys Post-Synth Netlist
+# Rendered by formal/verify_lec.py (replaces @...@ placeholders).
+# Keeps plain opt_clean (no -purge) so RTL FF names stay intact for matching.
+# Note: formal/verify_lec.py runs full-chip Yosys equiv_simple/equiv_induct
+# (Stage B1) plus all 11 per-module RTL-vs-synth proofs (Stage B2) directly.
+
+[options]
+splitnets off
+
+[gold]
+read_verilog -sv @GOLD_V@
+hierarchy -check -top tt_um_sandeep271958_uplse
+prep -top tt_um_sandeep271958_uplse
+async2sync
+opt_clean
+
+[gate]
+read_verilog -sv @GATE_V@
+hierarchy -check -top tt_um_sandeep271958_uplse
+prep -top tt_um_sandeep271958_uplse
+async2sync
+opt_clean
+
+[strategy simple]
+use sat
+depth 5
+
+[strategy sby]
+use sby
+depth 10
+engine smtbmc bitwuzla

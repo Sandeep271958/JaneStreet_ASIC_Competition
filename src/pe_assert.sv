@@ -43,7 +43,7 @@ module pe_assert (
     output wire [31:0] assert_log,
 
     // Strictly registered observation inputs
-    input  wire [15:0] assert_bus,     // {uo_out[7:0], uio_in_sync1[7:0]}
+    input  wire [15:0] assert_bus,     // {uo_out[7:2], ui_in_sync1[5:4], uio_in_sync1[7:0]}
     input  wire [15:0] c0_eff_reg_val,
     input  wire [15:0] c1_eff_reg_val,
     input  wire [7:0]  c0_err_byte,    // {1'b0, crc_mis, fetch_st, rx_ovf, par_err, line_err, stuff_err, brkpt}
@@ -86,7 +86,7 @@ module pe_assert (
 
     wire [1:0]  rule_fire;
     wire [1:0]  rule_active_armed;
-    wire [13:0] rule_delta [0:1];
+    wire [15:0] rule_delta_raw [0:1];
 
     assign assert_status = {total_violation_count_q, 2'b00, rule_active_armed, 2'b00, rule_fired_sticky_q};
     assign assert_log    = assert_log_q;
@@ -233,7 +233,7 @@ module pe_assert (
                                 n_cnt   = r_cnt_p1;
                                 if ((r_cnt_p1 == r_eff_tlo) && (cnt_q[i] != 16'hFFFF)) begin
                                     r_fire      = 1'b1;
-                                    r_delta_raw = r_eff_tlo;
+                                    r_delta_raw = r_cnt_p1;
                                 end
                             end else begin
                                 n_armed = 1'b0;
@@ -327,7 +327,7 @@ module pe_assert (
 
             assign rule_fire[i]         = r_fire;
             assign rule_active_armed[i] = r_active;
-            assign rule_delta[i]        = (|r_delta_raw[15:14]) ? 14'h3FFF : r_delta_raw[13:0];
+            assign rule_delta_raw[i]    = r_delta_raw;
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -366,7 +366,8 @@ module pe_assert (
                                   : 6'd0;
 
     wire [1:0]  first_fire_id    = rule_fire[0] ? 2'd0 : 2'd1;
-    wire [13:0] first_fire_delta = rule_fire[0] ? rule_delta[0] : rule_delta[1];
+    wire [15:0] first_fire_raw   = rule_fire[0] ? rule_delta_raw[0] : rule_delta_raw[1];
+    wire [13:0] first_fire_delta = (|first_fire_raw[15:14]) ? 14'h3FFF : first_fire_raw[13:0];
 
     wire [1:0] fire_cnt = {1'b0, rule_fire[0]} + {1'b0, rule_fire[1]};
     wire [8:0] viol_sum = {1'b0, total_violation_count_q} + {7'd0, fire_cnt};

@@ -46,6 +46,7 @@ from sim_golden import (
     ProtocolEmulatorGolden,
     RegAddr,
     compute_crc_reference,
+    host_align_crc,
     pack_crc_ctrl,
     pack_plse_cfg,
     pack_wrap_end,
@@ -223,9 +224,10 @@ async def run_test_t34a_invert_1_bit_cfg_tag_and_inj_ctrl(adapter: DutAdapter) -
         2,
         cyc,
     )
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, 0x8005, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, 0xFFFF, 4, cyc)
-    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(16, en=False, reflect=True), 1, cyc)
+    p_usb, i_usb, _ = host_align_crc(0x8005, 0xFFFF, 16, reflect=True)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_POLY, p_usb, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_INIT, i_usb, 4, cyc)
+    cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE0_PLSE_CTRL, pack_crc_ctrl(en=False, reflect=True), 1, cyc)
     cyc = await _spi_write_reg(
         adapter, golden, RegAddr.CORE0_FAULT_CFG, _pack_fault_cfg(bit_idx=5, arm=True, fault_mode=1), 2, cyc
     )
@@ -457,6 +459,8 @@ async def run_test_t34a_corrupt_crc_detected_by_peer_rx(adapter: DutAdapter) -> 
     rx_lines.extend(["    SET   PLSE, 0b00000", "rx_done:", "    JMP   rx_done"])
     p_rx = pasm.assemble("\n".join(rx_lines))
 
+    p_usb, i_usb, _ = host_align_crc(0x8005, 0xFFFF, 16, reflect=True)
+
     for case_name, fault_mode, fault_arm_reg, fault_idx, use_tag, expect_mm in [
         ("crc16_clean", 0, False, 0, False, 0),
         ("crc16_corrupt_by_idx3", 3, True, 3, False, 1),
@@ -486,14 +490,15 @@ async def run_test_t34a_corrupt_crc_detected_by_peer_rx(adapter: DutAdapter) -> 
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_CFG, pack_plse_cfg(tx_fsm_en=False, rx_fsm_en=False), 2, cyc)
         cyc = await _spi_write_reg(adapter, golden, RegAddr.CORE1_PLSE_FILT, 0x00, 1, cyc)
 
-        for creg_poly, creg_init, creg_ctrl, direction in [
-            (RegAddr.CORE0_PLSE_POLY, RegAddr.CORE0_PLSE_INIT, RegAddr.CORE0_PLSE_CTRL, 0),
-            (RegAddr.CORE1_PLSE_POLY, RegAddr.CORE1_PLSE_INIT, RegAddr.CORE1_PLSE_CTRL, 1),
+        for creg_poly, creg_init, creg_res, creg_ctrl, direction in [
+            (RegAddr.CORE0_PLSE_POLY, RegAddr.CORE0_PLSE_INIT, RegAddr.CORE0_CRC_VAL, RegAddr.CORE0_PLSE_CTRL, 0),
+            (RegAddr.CORE1_PLSE_POLY, RegAddr.CORE1_PLSE_INIT, RegAddr.CORE1_CRC_VAL, RegAddr.CORE1_PLSE_CTRL, 1),
         ]:
-            cyc = await _spi_write_reg(adapter, golden, creg_poly, 0x8005, 4, cyc)
-            cyc = await _spi_write_reg(adapter, golden, creg_init, 0xFFFF, 4, cyc)
+            cyc = await _spi_write_reg(adapter, golden, creg_poly, p_usb, 4, cyc)
+            cyc = await _spi_write_reg(adapter, golden, creg_init, i_usb, 4, cyc)
+            cyc = await _spi_write_reg(adapter, golden, creg_res, 0, 4, cyc)
             cyc = await _spi_write_reg(
-                adapter, golden, creg_ctrl, pack_crc_ctrl(16, en=False, reflect=True, reset=True, direction=direction), 1, cyc
+                adapter, golden, creg_ctrl, pack_crc_ctrl(en=False, reflect=True, reset=True, direction=direction), 1, cyc
             )
 
         cyc = await _spi_write_reg(

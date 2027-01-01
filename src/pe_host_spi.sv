@@ -96,9 +96,9 @@ module pe_host_spi (
     output logic [15:0] assert_status_wdata,
     input  wire  [31:0] assert_sel_cfg_rdata,
     input  wire  [31:0] assert_thresh_rdata,
-    input  wire  [15:0] assert_status,
-    input  wire  [31:0] assert_log,
-    output logic        prng_seed_wr_en,
+    input  wire [15:0] assert_status,
+    input  wire [31:0] assert_log,
+    output logic       prng_seed_wr_en,
     output logic [31:0] prng_seed_wdata,
     input  wire  [31:0] prng_val,
 
@@ -154,7 +154,7 @@ module pe_host_spi (
     output logic        c0_plse_cfg_wr_pulse,
     output wire  [31:0] c0_plse_poly,
     output wire  [31:0] c0_plse_init,
-    output wire  [7:0]  c0_plse_ctrl,
+    output logic [7:0]  c0_plse_ctrl,
     output logic        c0_plse_ctrl_wr_pulse,
     output logic        c0_plse_crc_reset_pulse,
     output logic [7:0]  c0_plse_filt,
@@ -175,7 +175,7 @@ module pe_host_spi (
     output logic        c1_plse_cfg_wr_pulse,
     output wire  [31:0] c1_plse_poly,
     output wire  [31:0] c1_plse_init,
-    output wire  [7:0]  c1_plse_ctrl,
+    output logic [7:0]  c1_plse_ctrl,
     output logic        c1_plse_ctrl_wr_pulse,
     output logic        c1_plse_crc_reset_pulse,
     output logic [7:0]  c1_plse_filt,
@@ -265,7 +265,8 @@ module pe_host_spi (
     wire any_core_err = c0_stuff_err | c1_stuff_err |
                         c0_line_err  | c1_line_err  |
                         c0_sram_parity_err | c1_sram_parity_err |
-                        c0_rx_ovf    | c1_rx_ovf;
+                        c0_rx_ovf    | c1_rx_ovf |
+                        c0_crc_mismatch | c1_crc_mismatch;
 
     wire [15:0] sys_status_16 = {
         any_core_err,
@@ -423,7 +424,7 @@ module pe_host_spi (
             REG_CORE0_MEM_ADDR:  read_glob_lo16 = {7'd0, c0_mem_addr};
             REG_CORE1_MEM_ADDR:  read_glob_lo16 = {7'd0, c1_mem_addr};
             REG_STREAM_LEN:      read_glob_lo16 = stream_len & 16'h07FF;
-            REG_ASSERT_CTRL:     read_glob_lo16 = assert_ctrl & 16'h3333;
+            REG_ASSERT_CTRL:     read_glob_lo16 = assert_ctrl;
             REG_ASSERT_STATUS:   read_glob_lo16 = assert_status;
             REG_ASSERT_SEL_CFG:  read_glob_lo16 = assert_sel_cfg_rdata[15:0];
             REG_ASSERT_THRESH:   read_glob_lo16 = assert_thresh_rdata[15:0];
@@ -436,40 +437,49 @@ module pe_host_spi (
         endcase
     endfunction
 
-    function automatic logic [15:0] read_hi16(input logic [5:0] a);
+    function automatic logic [15:0] read_core_hi16(input logic c_sel, input logic [4:0] off);
+        case (off)
+            5'h09:   read_core_hi16 = c_sel ? c1_plse_poly[31:16] : c0_plse_poly[31:16];
+            5'h0A:   read_core_hi16 = c_sel ? c1_plse_init[31:16] : c0_plse_init[31:16];
+            5'h0C:   read_core_hi16 = c_sel ? c1_crc_val[31:16]   : c0_crc_val[31:16];
+            default: read_core_hi16 = 16'd0;
+        endcase
+    endfunction
+
+    function automatic logic [15:0] read_glob_hi16(input logic [5:0] a);
         case (a)
-            REG_TRACE_DATA:     read_hi16 = trace_rd_data[31:16];
-            REG_ASSERT_SEL_CFG: read_hi16 = assert_sel_cfg_rdata[31:16];
-            REG_ASSERT_THRESH:  read_hi16 = assert_thresh_rdata[31:16];
-            REG_ASSERT_LOG:     read_hi16 = assert_log[31:16];
-            REG_PRNG_SEED:      read_hi16 = prng_val[31:16];
-            REG_C0_CRC_POLY:    read_hi16 = c0_plse_poly[31:16];
-            REG_C0_CRC_INIT:    read_hi16 = c0_plse_init[31:16];
-            REG_C0_CRC_VAL:     read_hi16 = c0_crc_val[31:16];
-            REG_C1_CRC_POLY:    read_hi16 = c1_plse_poly[31:16];
-            REG_C1_CRC_INIT:    read_hi16 = c1_plse_init[31:16];
-            REG_C1_CRC_VAL:     read_hi16 = c1_crc_val[31:16];
-            default:            read_hi16 = 16'd0;
+            REG_TRACE_DATA:     read_glob_hi16 = trace_rd_data[31:16];
+            REG_ASSERT_SEL_CFG: read_glob_hi16 = assert_sel_cfg_rdata[31:16];
+            REG_ASSERT_THRESH:  read_glob_hi16 = assert_thresh_rdata[31:16];
+            REG_ASSERT_LOG:     read_glob_hi16 = assert_log[31:16];
+            REG_PRNG_SEED:      read_glob_hi16 = prng_val[31:16];
+            default:            read_glob_hi16 = 16'd0;
         endcase
     endfunction
 
     function automatic logic [31:0] read_reg_mux(input logic [5:0] a);
-        logic       is_c0;
-        logic       is_c1;
+        logic        a_le_2;
+        logic        is_core;
+        logic        c_sel;
         logic [4:0]  c_off;
         logic [15:0] lo16;
-        is_c0 = (a >= REG_C0_DIV_INT) && (a <= REG_C0_RX_FIFO);
-        is_c1 = (a >= REG_C1_DIV_INT) && (a <= REG_C1_RX_FIFO);
-        c_off = a[4:0] - (is_c1 ? REG_C1_DIV_INT[4:0] : REG_C0_DIV_INT[4:0]);
-        lo16  = (is_c0 || is_c1) ? read_core_lo16(is_c1, c_off) : read_glob_lo16(a);
-        read_reg_mux = {read_hi16(a), lo16};
+        logic [15:0] hi16;
+        a_le_2  = !a[2] && !(a[1] && a[0]);
+        is_core = (a[5:3] == 3'b010) || (a[5:3] == 3'b011) ||
+                  (a[5:3] == 3'b101) || (a[5:3] == 3'b110) ||
+                  (((a[5:3] == 3'b100) || (a[5:3] == 3'b111)) && a_le_2);
+        c_sel   = a[5] && (a[4] || a[3]);
+        c_off   = {a[5] && (a[4] == a[3]), a[4] && (a[5] ^ a[3]), a[2:0]};
+        lo16    = is_core ? read_core_lo16(c_sel, c_off) : read_glob_lo16(a);
+        hi16    = is_core ? read_core_hi16(c_sel, c_off) : read_glob_hi16(a);
+        read_reg_mux = {hi16, lo16};
     endfunction
 
-    // SPI shift/state registers + 2-FF CDC synchronizers (zero-reset raw FFs for native RESET_B)
-    logic [1:0]  cs_n_sync_raw_q;
-    wire  [1:0]  cs_n_sync_q = cs_n_sync_raw_q ^ 2'b11;
-    logic [1:0]  sclk_sync_q;
-    logic [1:0]  mosi_sync_q;
+    // SPI shift/state registers + 2-FF CDC synchronizers (keep prevents merge w/ pe_crossbar)
+    (* keep *) logic [1:0] cs_n_sync_raw_q;
+    wire  [1:0]            cs_n_sync_q = cs_n_sync_raw_q ^ 2'b11;
+    (* keep *) logic [1:0] sclk_sync_q;
+    (* keep *) logic [1:0] mosi_sync_q;
     logic        prev_cs_n_raw_q;
     wire         prev_cs_n = ~prev_cs_n_raw_q;
     logic        prev_sclk;
@@ -492,9 +502,8 @@ module pe_host_spi (
     localparam logic [15:0] DEF_C1_PBASE   = 16'h1D8C;
     localparam logic [15:0] DEF_PIN_SIDE   = 16'h03FF;
     localparam logic [7:0]  DEF_PIN_WIDTH  = 8'h11;
-    localparam logic [31:0] DEF_PLSE_POLY  = 32'h0000_8005;
-    localparam logic [31:0] DEF_PLSE_INIT  = 32'h0000_FFFF;
-    localparam logic [7:0]  DEF_PLSE_CTRL  = 8'h03;
+    localparam logic [31:0] DEF_PLSE_POLY  = 32'h8005_0000;
+    localparam logic [31:0] DEF_PLSE_INIT  = 32'hFFFF_0000;
     localparam logic [15:0] DEF_BIT_CLKS   = 16'd1;
     localparam logic [15:0] DEF_TRIG_MASK  = 16'hFFFF;
     localparam logic [5:0]  DEF_ASSERT_IDX = 6'h3C;
@@ -509,7 +518,6 @@ module pe_host_spi (
     logic [7:0]  c0_pin_width_raw_q,   c1_pin_width_raw_q;
     logic [31:0] c0_plse_poly_raw_q,   c1_plse_poly_raw_q;
     logic [31:0] c0_plse_init_raw_q,   c1_plse_init_raw_q;
-    logic [7:0]  c0_plse_ctrl_raw_q,   c1_plse_ctrl_raw_q;
     logic [15:0] c0_plse_bit_clks_raw_q, c1_plse_bit_clks_raw_q;
 
     assign trace_trig_mask  = trace_trig_mask_raw_q ^ DEF_TRIG_MASK;
@@ -530,8 +538,6 @@ module pe_host_spi (
     assign c1_plse_poly     = c1_plse_poly_raw_q    ^ DEF_PLSE_POLY;
     assign c0_plse_init     = c0_plse_init_raw_q    ^ DEF_PLSE_INIT;
     assign c1_plse_init     = c1_plse_init_raw_q    ^ DEF_PLSE_INIT;
-    assign c0_plse_ctrl     = c0_plse_ctrl_raw_q    ^ DEF_PLSE_CTRL;
-    assign c1_plse_ctrl     = c1_plse_ctrl_raw_q    ^ DEF_PLSE_CTRL;
     assign c0_plse_bit_clks = c0_plse_bit_clks_raw_q ^ DEF_BIT_CLKS;
     assign c1_plse_bit_clks = c1_plse_bit_clks_raw_q ^ DEF_BIT_CLKS;
 
@@ -619,7 +625,8 @@ module pe_host_spi (
                 next_miso_bit = sys_status_16[7];
             end
 
-            if (ena && rising_sclk) begin
+            // All synchronous consumers and SRAM .A_MEN gate on ena; omit ena from comb pulse decode.
+            if (rising_sclk) begin
                 if (header_done && bit_cnt == 3'd0 && spi_cmd == 2'b11 && spi_addr[1:0] == 2'b10 &&
                     trace_need_pop && !trace_busy) begin
                     trace_rd_pop = 1'b1;
@@ -679,7 +686,8 @@ module pe_host_spi (
 
         next_miso_shift = tmp_miso;
 
-        if (ena && reg_wr_commit) begin
+        // All downstream consumers gate on ena; omit ena from comb write-strobe decode.
+        if (reg_wr_commit) begin
             case (reg_wr_addr)
                 REG_C0_TX_FIFO:       c0_tx_push = 1'b1;
                 REG_C1_TX_FIFO:       c1_tx_push = 1'b1;
@@ -763,7 +771,7 @@ module pe_host_spi (
             c0_plse_cfg_wr_pulse    <= 1'b0;
             c0_plse_poly_raw_q      <= 32'd0;
             c0_plse_init_raw_q      <= 32'd0;
-            c0_plse_ctrl_raw_q      <= 8'd0;
+            c0_plse_ctrl            <= 8'h00;
             c0_plse_ctrl_wr_pulse   <= 1'b0;
             c0_plse_crc_reset_pulse <= 1'b0;
             c0_plse_filt            <= 8'h00;
@@ -784,7 +792,7 @@ module pe_host_spi (
             c1_plse_cfg_wr_pulse    <= 1'b0;
             c1_plse_poly_raw_q      <= 32'd0;
             c1_plse_init_raw_q      <= 32'd0;
-            c1_plse_ctrl_raw_q      <= 8'd0;
+            c1_plse_ctrl            <= 8'h00;
             c1_plse_ctrl_wr_pulse   <= 1'b0;
             c1_plse_crc_reset_pulse <= 1'b0;
             c1_plse_filt            <= 8'h00;
@@ -965,8 +973,8 @@ module pe_host_spi (
 
                     REG_C0_DIV_INT:      c0_div_int_raw_q    <= wr_data_nz16 ^ DEF_DIV_INT;
                     REG_C0_DIV_FRAC:     c0_div_frac         <= reg_wr_data_8;
-                    REG_C0_WRAP_TARGET:  c0_wrap_target      <= reg_wr_data_16;
-                    REG_C0_WRAP_END:     c0_wrap_end_raw_q   <= reg_wr_data_16 ^ DEF_WRAP_END;
+                    REG_C0_WRAP_TARGET:  if (!core0_en) c0_wrap_target    <= reg_wr_data_16;
+                    REG_C0_WRAP_END:     if (!core0_en) c0_wrap_end_raw_q <= reg_wr_data_16 ^ DEF_WRAP_END;
                     REG_C0_SHIFT_CTRL:   c0_shift_ctrl_raw_q <= reg_wr_data_16 ^ DEF_SHIFT_CTRL;
                     REG_C0_PIN_BASE:     c0_pin_base_raw_q   <= reg_wr_data_16 ^ DEF_C0_PBASE;
                     REG_C0_PIN_SIDE:     c0_pin_side_raw_q   <= reg_wr_data_16 ^ DEF_PIN_SIDE;
@@ -981,7 +989,7 @@ module pe_host_spi (
                         c0_plse_crc_reset_pulse <= 1'b1;
                     end
                     REG_C0_CRC_CTRL: begin
-                        c0_plse_ctrl_raw_q      <= (reg_wr_data_8 & 8'hBF) ^ DEF_PLSE_CTRL;
+                        c0_plse_ctrl            <= reg_wr_data_8 & 8'hBF;
                         c0_plse_ctrl_wr_pulse   <= 1'b1;
                         c0_plse_crc_reset_pulse <= reg_wr_data_8[6];
                     end
@@ -995,8 +1003,8 @@ module pe_host_spi (
 
                     REG_C1_DIV_INT:      c1_div_int_raw_q    <= wr_data_nz16 ^ DEF_DIV_INT;
                     REG_C1_DIV_FRAC:     c1_div_frac         <= reg_wr_data_8;
-                    REG_C1_WRAP_TARGET:  c1_wrap_target      <= reg_wr_data_16;
-                    REG_C1_WRAP_END:     c1_wrap_end_raw_q   <= reg_wr_data_16 ^ DEF_WRAP_END;
+                    REG_C1_WRAP_TARGET:  if (!core1_en) c1_wrap_target    <= reg_wr_data_16;
+                    REG_C1_WRAP_END:     if (!core1_en) c1_wrap_end_raw_q <= reg_wr_data_16 ^ DEF_WRAP_END;
                     REG_C1_SHIFT_CTRL:   c1_shift_ctrl_raw_q <= reg_wr_data_16 ^ DEF_SHIFT_CTRL;
                     REG_C1_PIN_BASE:     c1_pin_base_raw_q   <= reg_wr_data_16 ^ DEF_C1_PBASE;
                     REG_C1_PIN_SIDE:     c1_pin_side_raw_q   <= reg_wr_data_16 ^ DEF_PIN_SIDE;
@@ -1011,7 +1019,7 @@ module pe_host_spi (
                         c1_plse_crc_reset_pulse <= 1'b1;
                     end
                     REG_C1_CRC_CTRL: begin
-                        c1_plse_ctrl_raw_q      <= (reg_wr_data_8 & 8'hBF) ^ DEF_PLSE_CTRL;
+                        c1_plse_ctrl            <= reg_wr_data_8 & 8'hBF;
                         c1_plse_ctrl_wr_pulse   <= 1'b1;
                         c1_plse_crc_reset_pulse <= reg_wr_data_8[6];
                     end

@@ -82,10 +82,13 @@ module pe_shifter (
 
     assign osr_empty_thresh = (osr_count >= eff_pull_th);
 
-    wire [4:0] eff_osr_c  = (osr_shift_cnt == 5'd0 || osr_shift_cnt > 5'd16) ? 5'd16 : osr_shift_cnt;
-    wire [4:0] eff_isr_c  = (isr_shift_cnt == 5'd0 || isr_shift_cnt > 5'd16) ? 5'd16 : isr_shift_cnt;
+    // Direct 0..31 -> 1..16 clamp; comp_c = -eff_c[3:0] eliminates serial eff_c[3:0] -> eff_c[4] -> comp_c (BUG-52)
+    wire [3:0] osr_eff_lo = osr_shift_cnt[4] ? 4'd0 : osr_shift_cnt[3:0];
+    wire [4:0] eff_osr_c  = {osr_shift_cnt[4] || (osr_shift_cnt[3:0] == 4'd0), osr_eff_lo};
+    wire [3:0] isr_eff_lo = isr_shift_cnt[4] ? 4'd0 : isr_shift_cnt[3:0];
+    wire [4:0] eff_isr_c  = {isr_shift_cnt[4] || (isr_shift_cnt[3:0] == 4'd0), isr_eff_lo};
     wire [4:0] eff_c      = is_in_op ? eff_isr_c : eff_osr_c;
-    wire [3:0] comp_c     = eff_c[4] ? 4'd0 : (4'd0 - eff_c[3:0]);
+    wire [3:0] comp_c     = 4'd0 - eff_c[3:0];
 
     wire [15:0] active_osr     = osr_pre_refill_en ? osr_pre_refill_data : osr;
     wire [4:0]  active_osr_cnt = osr_pre_refill_en ? 5'd0                : osr_count;
@@ -98,15 +101,15 @@ module pe_shifter (
     wire [15:0] main_shr       = eff_c[4] ? 16'h0000 : (main_rev_in >> eff_c[3:0]);
     wire [15:0] main_shifted   = main_dir ? main_shr : bitrev16(main_shr);
 
-    wire [15:0] comp_in        = is_in_op ? bitrev16(isr_in_data) : active_osr;
-    wire [15:0] comp_shr       = comp_in >> comp_c;
+    wire [15:0] osr_comp_shr   = active_osr >> comp_c;
+    wire [15:0] isr_comp_shl   = isr_in_data << comp_c;
 
     logic [15:0] osr_after_shift;
     logic [4:0]  osr_after_cnt;
 
     always_comb begin : comb_osr_shift
         logic [5:0] osr_sum;
-        osr_shifted_val = out_shiftdir ? (active_osr & shared_mask) : comp_shr;
+        osr_shifted_val = out_shiftdir ? (active_osr & shared_mask) : osr_comp_shr;
         osr_after_shift = main_shifted;
         osr_sum         = {1'b0, active_osr_cnt} + {1'b0, eff_osr_c};
         osr_after_cnt   = (osr_sum >= 6'd16) ? 5'd16 : osr_sum[4:0];
@@ -116,7 +119,7 @@ module pe_shifter (
 
     always_comb begin : comb_isr_shift
         logic [5:0] isr_sum;
-        isr_next_val = main_shifted | (in_shiftdir ? bitrev16(comp_shr) : (isr_in_data & shared_mask));
+        isr_next_val = main_shifted | (in_shiftdir ? isr_comp_shl : (isr_in_data & shared_mask));
         isr_sum      = {1'b0, isr_count} + {1'b0, eff_isr_c};
         isr_next_cnt = (isr_sum >= 6'd16) ? 5'd16 : isr_sum[4:0];
     end

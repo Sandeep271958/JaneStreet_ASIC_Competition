@@ -55,9 +55,6 @@ module pe_fifo #(
             wr_ptr <= {ADDR_W{1'b0}};
             rd_ptr <= {ADDR_W{1'b0}};
             count  <= 3'd0;
-            for (i = 0; i < DEPTH; i = i + 1) begin
-                mem[i] <= {WIDTH{1'b0}};
-            end
         end else begin
             if (do_wr) begin
                 mem[wr_ptr] <= wr_data;

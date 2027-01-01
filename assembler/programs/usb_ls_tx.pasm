@@ -10,7 +10,7 @@
 ; Timing: 4 core ticks per USB bit (DIV_INT = 10 at 60.0 MHz -> 40 sys_clks/bit = 1.500 Mbps)
 ; U-PLSE Config (v3.1/v3.5):
 ;   PLSE_CFG  = tx_fsm_en=1 (NRZI LUT), stuff_n=6, stuff_pol=0, diff_out=1 (`C*_PLSE_BIT_CLKS` = ticks/bit)
-;   CRC_POLY  = 0x8005, CRC_INIT = 0xFFFF, CRC_CTRL = reflect=1, width_sel=011 (CRC-16)
+;   CRC_POLY  = 0x0000A001 (bitrev16(0x8005)), CRC_INIT = 0x0000FFFF, CRC_CTRL = 0x20 (reflect=1, host-aligned)
 ;   OUT_BASE  = 2 (PROTO_IO[2]=D+, PROTO_IO[3]=D-), SET_BASE = 2, SET_COUNT = 2, OUT_SHIFTDIR = 1 (LSB-first)
 ; ==============================================================================
 .program usb_ls_tx

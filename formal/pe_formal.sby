@@ -1,72 +1,164 @@
 [tasks]
-fifo_bmc
+fifo_prove
+fifo_order_bmc
 fifo_cover
-crossbar_bmc
+crossbar_prove
 crossbar_cover
-plse_bmc
-plse_cover
-core_bmc
-core_cover
-top_bmc
-trace_bmc
-trace_cover
+host_spi_prove
+host_spi_cover
 prng_prove
 prng_cover
-assert_bmc
+assert_prove
 assert_cover
+trace_prove
+trace_cover
+plse_prove
+plse_cover
+core_prove
+core_cover
+top_bmc
 
 [options]
-fifo_bmc: mode bmc
-fifo_bmc: depth 12
+fifo_prove: mode prove
+fifo_prove: depth 8
+fifo_order_bmc: mode bmc
+fifo_order_bmc: depth 16
 fifo_cover: mode cover
 fifo_cover: depth 12
-crossbar_bmc: mode bmc
-crossbar_bmc: depth 8
+crossbar_prove: mode prove
+crossbar_prove: depth 6
 crossbar_cover: mode cover
-crossbar_cover: depth 8
-plse_bmc: mode bmc
-plse_bmc: depth 10
-plse_cover: mode cover
-plse_cover: depth 10
-core_bmc: mode bmc
-core_bmc: depth 8
-core_cover: mode cover
-core_cover: depth 12
-top_bmc: mode bmc
-top_bmc: depth 5
-trace_bmc: mode bmc
-trace_bmc: depth 12
-trace_cover: mode cover
-trace_cover: depth 12
+crossbar_cover: depth 10
+host_spi_prove: mode prove
+host_spi_prove: depth 6
+host_spi_cover: mode cover
+host_spi_cover: depth 56
 prng_prove: mode prove
-prng_prove: depth 4
+prng_prove: depth 6
 prng_cover: mode cover
 prng_cover: depth 8
-assert_bmc: mode bmc
-assert_bmc: depth 12
+assert_prove: mode prove
+assert_prove: depth 6
 assert_cover: mode cover
 assert_cover: depth 12
+trace_prove: mode prove
+trace_prove: depth 8
+trace_cover: mode cover
+trace_cover: depth 14
+plse_prove: mode prove
+plse_prove: depth 8
+plse_cover: mode cover
+plse_cover: depth 14
+core_prove: mode prove
+core_prove: depth 8
+core_cover: mode cover
+core_cover: depth 14
+top_bmc: mode bmc
+top_bmc: depth 6
 
 [engines]
 smtbmc bitwuzla
 
 [script]
-plse_bmc: read -formal -DFORMAL -DUNIT_PLSE_FORMAL assertions.sv
-plse_cover: read -formal -DFORMAL -DUNIT_PLSE_FORMAL assertions.sv
-top_bmc: read -formal -DFORMAL assertions.sv
-trace_bmc: read -formal -DFORMAL assertions.sv
-trace_cover: read -formal -DFORMAL assertions.sv
-prng_prove: read -formal -DFORMAL assertions.sv
-prng_cover: read -formal -DFORMAL assertions.sv
-assert_bmc: read -formal -DFORMAL assertions.sv
-assert_cover: read -formal -DFORMAL assertions.sv
-fifo_bmc: read -formal -DFORMAL assertions.sv
-fifo_cover: read -formal -DFORMAL assertions.sv
-core_bmc: read -formal -DFORMAL assertions.sv
-core_cover: read -formal -DFORMAL assertions.sv
-crossbar_bmc: read -formal -DFORMAL assertions.sv
-crossbar_cover: read -formal -DFORMAL assertions.sv
+fifo_prove: read -formal -DFORMAL assertions.sv
+fifo_prove: read -formal -DFORMAL pe_fifo.sv
+fifo_prove: read -formal -DFORMAL pe_formal_tbs.sv
+fifo_prove: prep -top pe_fifo_tb
+fifo_prove: async2sync
 
+fifo_order_bmc: read -formal -DFORMAL assertions.sv
+fifo_order_bmc: read -formal -DFORMAL pe_fifo.sv
+fifo_order_bmc: read -formal -DFORMAL -DFIFO_ORDER_BMC pe_formal_tbs.sv
+fifo_order_bmc: prep -top pe_fifo_tb
+fifo_order_bmc: async2sync
+
+fifo_cover: read -formal -DFORMAL assertions.sv
+fifo_cover: read -formal -DFORMAL pe_fifo.sv
+fifo_cover: read -formal -DFORMAL -DFIFO_ORDER_BMC pe_formal_tbs.sv
+fifo_cover: prep -top pe_fifo_tb
+fifo_cover: async2sync
+
+crossbar_prove: read -formal -DFORMAL assertions.sv
+crossbar_prove: read -formal -DFORMAL pe_crossbar.sv
+crossbar_prove: read -formal -DFORMAL pe_formal_tbs.sv
+crossbar_prove: prep -top pe_crossbar_tb
+crossbar_prove: async2sync
+
+crossbar_cover: read -formal -DFORMAL assertions.sv
+crossbar_cover: read -formal -DFORMAL pe_crossbar.sv
+crossbar_cover: read -formal -DFORMAL pe_formal_tbs.sv
+crossbar_cover: prep -top pe_crossbar_tb
+crossbar_cover: async2sync
+
+host_spi_prove: read -formal -DFORMAL pe_host_spi.sv
+host_spi_prove: read -formal -DFORMAL pe_formal_tbs.sv
+host_spi_prove: prep -top pe_host_spi_tb
+host_spi_prove: async2sync
+
+host_spi_cover: read -formal -DFORMAL pe_host_spi.sv
+host_spi_cover: read -formal -DFORMAL pe_formal_tbs.sv
+host_spi_cover: prep -top pe_host_spi_tb
+host_spi_cover: async2sync
+
+prng_prove: read -formal -DFORMAL pe_prng.sv
+prng_prove: prep -top pe_prng
+prng_prove: async2sync
+
+prng_cover: read -formal -DFORMAL pe_prng.sv
+prng_cover: prep -top pe_prng
+prng_cover: async2sync
+
+assert_prove: read -formal -DFORMAL pe_assert.sv
+assert_prove: read -formal -DFORMAL pe_formal_tbs.sv
+assert_prove: prep -top pe_assert_tb
+assert_prove: async2sync
+
+assert_cover: read -formal -DFORMAL pe_assert.sv
+assert_cover: read -formal -DFORMAL pe_formal_tbs.sv
+assert_cover: prep -top pe_assert_tb
+assert_cover: async2sync
+
+trace_prove: read -formal -DFORMAL pe_trace.sv
+trace_prove: read -formal -DFORMAL pe_formal_tbs.sv
+trace_prove: prep -top pe_trace_tb
+trace_prove: async2sync
+
+trace_cover: read -formal -DFORMAL pe_trace.sv
+trace_cover: read -formal -DFORMAL pe_formal_tbs.sv
+trace_cover: prep -top pe_trace_tb
+trace_cover: async2sync
+
+plse_prove: read -formal -DFORMAL -DUNIT_PLSE_FORMAL assertions.sv
+plse_prove: read -formal -DFORMAL pe_plse.sv
+plse_prove: read -formal -DFORMAL pe_formal_tbs.sv
+plse_prove: prep -top pe_plse_tb
+plse_prove: async2sync
+
+plse_cover: read -formal -DFORMAL -DUNIT_PLSE_FORMAL assertions.sv
+plse_cover: read -formal -DFORMAL pe_plse.sv
+plse_cover: read -formal -DFORMAL pe_formal_tbs.sv
+plse_cover: prep -top pe_plse_tb
+plse_cover: async2sync
+
+core_prove: read -formal -DFORMAL assertions.sv
+core_prove: read -formal -DFORMAL pe_fifo.sv
+core_prove: read -formal -DFORMAL pe_shifter.sv
+core_prove: read -formal -DFORMAL pe_fetch.sv
+core_prove: read -formal -DFORMAL pe_core.sv
+core_prove: read -formal -DFORMAL pe_formal_tbs.sv
+core_prove: prep -top pe_core_tb
+core_prove: async2sync
+
+core_cover: read -formal -DFORMAL assertions.sv
+core_cover: read -formal -DFORMAL pe_fifo.sv
+core_cover: read -formal -DFORMAL pe_shifter.sv
+core_cover: read -formal -DFORMAL pe_fetch.sv
+core_cover: read -formal -DFORMAL pe_core.sv
+core_cover: read -formal -DFORMAL pe_formal_tbs.sv
+core_cover: prep -top pe_core_tb
+core_cover: async2sync
+
+top_bmc: read -formal -DFORMAL assertions.sv
 top_bmc: read -formal -DFORMAL tt_um_sandeep271958_uplse.v
 top_bmc: read -formal -DFORMAL pe_fifo.sv
 top_bmc: read -formal -DFORMAL pe_shifter.sv
@@ -82,61 +174,6 @@ top_bmc: read -formal -DFORMAL sram_bb.v
 top_bmc: prep -top tt_um_sandeep271958_uplse
 top_bmc: async2sync
 
-prng_prove: read -formal -DFORMAL pe_prng.sv
-prng_prove: prep -top pe_prng
-prng_prove: async2sync
-prng_cover: read -formal -DFORMAL pe_prng.sv
-prng_cover: prep -top pe_prng
-prng_cover: async2sync
-
-assert_bmc: read -formal -DFORMAL pe_assert.sv
-assert_bmc: prep -top pe_assert
-assert_bmc: async2sync
-assert_cover: read -formal -DFORMAL pe_assert.sv
-assert_cover: prep -top pe_assert
-assert_cover: async2sync
-
-trace_bmc: read -formal -DFORMAL pe_trace.sv
-trace_bmc: prep -top pe_trace
-trace_bmc: async2sync
-trace_cover: read -formal -DFORMAL pe_trace.sv
-trace_cover: prep -top pe_trace
-trace_cover: async2sync
-
-fifo_bmc: read -formal -DFORMAL pe_fifo.sv
-fifo_bmc: prep -top pe_fifo
-fifo_bmc: async2sync
-fifo_cover: read -formal -DFORMAL pe_fifo.sv
-fifo_cover: prep -top pe_fifo
-fifo_cover: async2sync
-
-core_bmc: read -formal -DFORMAL pe_fifo.sv
-core_bmc: read -formal -DFORMAL pe_shifter.sv
-core_bmc: read -formal -DFORMAL pe_fetch.sv
-core_bmc: read -formal -DFORMAL pe_core.sv
-core_bmc: prep -top pe_core
-core_bmc: async2sync
-core_cover: read -formal -DFORMAL pe_fifo.sv
-core_cover: read -formal -DFORMAL pe_shifter.sv
-core_cover: read -formal -DFORMAL pe_fetch.sv
-core_cover: read -formal -DFORMAL pe_core.sv
-core_cover: prep -top pe_core
-core_cover: async2sync
-
-plse_bmc: read -formal -DFORMAL pe_plse.sv
-plse_bmc: prep -top pe_plse
-plse_bmc: async2sync
-plse_cover: read -formal -DFORMAL pe_plse.sv
-plse_cover: prep -top pe_plse
-plse_cover: async2sync
-
-crossbar_bmc: read -formal -DFORMAL pe_crossbar.sv
-crossbar_bmc: prep -top pe_crossbar
-crossbar_bmc: async2sync
-crossbar_cover: read -formal -DFORMAL pe_crossbar.sv
-crossbar_cover: prep -top pe_crossbar
-crossbar_cover: async2sync
-
 [files]
 src/tt_um_sandeep271958_uplse.v
 src/pe_fifo.sv
@@ -151,3 +188,4 @@ src/pe_assert.sv
 src/pe_prng.sv
 src/sram_bb.v
 formal/assertions.sv
+formal/pe_formal_tbs.sv

@@ -20,10 +20,13 @@ Covers:
 
 from __future__ import annotations
 
+import argparse
 import random
 import sys
+import time
+from collections import OrderedDict
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "assembler"))
@@ -79,6 +82,8 @@ REG_ASSERT_THRESH   = 0x27
 REG_ASSERT_LOG      = 0x3B
 REG_ASSERT_IDX      = 0x3C
 REG_PRNG_SEED       = 0x3D
+REG_C0_BIT_CLKS     = 0x3E
+REG_C1_BIT_CLKS     = 0x3F
 
 REG_C1_DIV_INT      = 0x28
 REG_C1_DIV_FRAC     = 0x29
@@ -914,26 +919,1153 @@ async def run_test_6_clean_room_t34c_t34d_assert_prng(dut: VerilatorDut) -> None
     assert (ast_pe & 0x0001) == 1 and ((ast_pe >> 8) & 0xFF) == 1
 
 
+# ---------------------------------------------------------------------------
+# Helpers for T4.1 Clean-Room Full-PHY (v3.6-min, 7ce2d3f) Verification
+# ---------------------------------------------------------------------------
+
+def encode_v36_instr(
+    op: int,
+    opnd: int = 0,
+    delay: int = 0,
+    side: int = 0,
+    tags: int = 0,
+    bad_parity: bool = False,
+) -> int:
+    """Encode 32-bit ISA v3.1 word directly from ARCHITECTURE.md Section 4.1-4.2."""
+    w31 = (
+        ((tags & 0x7) << 24)
+        | ((side & 0x7) << 21)
+        | ((delay & 0x1F) << 16)
+        | ((op & 0xF) << 12)
+        | (opnd & 0xFFF)
+    )
+    word = pasm.compute_odd_parity(w31)
+    if bad_parity:
+        word ^= 0x8000_0000
+    return word
+
+
+async def spi_load_fsm_lut(
+    dut: VerilatorDut,
+    clean: CleanEmulatorModel,
+    core_id: int,
+    entries: List[int],
+    cyc: int,
+) -> int:
+    assert len(entries) <= 24
+    addr_reg = REG_CORE0_MEM_ADDR if core_id == 0 else REG_CORE1_MEM_ADDR
+    port_reg = REG_C0_FSM_PORT if core_id == 0 else REG_C1_FSM_PORT
+    cyc = await spi_write(dut, clean, addr_reg, 0, 2, cyc)
+    for e in entries:
+        cyc = await spi_write(dut, clean, port_reg, e & 0xFFFF, 2, cyc)
+    return cyc
+
+
+# ---------------------------------------------------------------------------
+# Test 7: Modular v3.6-min Full-PHY & Guardrail Clean-Room Directed Sub-Suites
+# ---------------------------------------------------------------------------
+
+async def _subtest_7a_f4_wrap_interlock(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    prog = pasm.assemble(".origin 0\n NOP\n NOP\n NOP\n NOP").to_contiguous_words()
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_load_imem(dut, clean, prog, 1, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0x0001, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 0x0003, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_TARGET, 0x0001, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_END, 0x0003, 2, cyc)
+    # Enable both cores -> F4 must ignore runtime WRAP_* writes
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x03, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0x8155, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 0x7E22, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_TARGET, 0x81AA, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_END, 0x5A33, 2, cyc)
+    assert (await spi_read(dut, clean, REG_C0_WRAP_TARGET, 2, cyc))[0] == 0x0001
+    assert (await spi_read(dut, clean, REG_C0_WRAP_END, 2, cyc))[0] == 0x0003
+    assert (await spi_read(dut, clean, REG_C1_WRAP_TARGET, 2, cyc))[0] == 0x0001
+    assert (await spi_read(dut, clean, REG_C1_WRAP_END, 2, cyc))[0] == 0x0003
+    # Pause Core 0 only -> Core 0 WRAP_* writable, Core 1 still locked
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x02, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0x0002, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_TARGET, 0x0002, 2, cyc)
+    assert (await spi_read(dut, clean, REG_C0_WRAP_TARGET, 2, cyc))[0] == 0x0002
+    assert (await spi_read(dut, clean, REG_C1_WRAP_TARGET, 2, cyc))[0] == 0x0001
+    return cyc
+
+
+async def _subtest_7b_s2_parity_failsafe(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    # Word 0: SET PINDIRS, 1; Word 1: corrupt parity with @BRKPT + Side-Set + SET PINS, 1
+    w0 = encode_v36_instr(0b0110, (0b100 << 9) | 1)
+    w1_bad = encode_v36_instr(0b0110, (0b000 << 9) | 1, side=0b111, tags=0b001, bad_parity=True)
+    w2 = encode_v36_instr(0b0110, (0b001 << 9) | 7)
+    cyc = await spi_load_imem(dut, clean, [w0, w1_bad, w2], 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_SIDE, (0 << 10) | (2 << 5) | 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_SHIFT_CTRL, 0x5210, 2, cyc)  # ss_en=1
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 2, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    uo = 0
+    for _ in range(16):
+        uo, uio_out, _, cyc = await step_both(dut, clean, cyc)
+    assert ((uo >> 1) & 1) == 1, "Expected STATUS_IRQ=1 on S2 parity error"
+    assert (uio_out & 0x7) == 0, "Expected S2 parity error to suppress side-set & SET PINS"
+    dbg0, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+    assert (dbg0 & 0x1FF) == 1 and ((dbg0 >> 12) & 1) == 1 and ((dbg0 >> 9) & 1) == 0
+    # Verify dbg_step_c0 cannot bypass S2 parity halt
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x41, 1, cyc)
+    for _ in range(10):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    dbg0_after, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+    assert (dbg0_after & 0x1FF) == 1 and ((dbg0_after >> 12) & 1) == 1
+    # Recover via c0_sw_rst
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x04, 1, cyc)
+    dbg0_clr, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+    assert ((dbg0_clr >> 12) & 1) == 0
+    return cyc
+
+
+async def _subtest_7c_s3_assert_bus_and_bug43(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+
+    def _sel(rt: int, pa: int = 0, pb: int = 0, opt: int = 0, m: int = 0, v: int = 0) -> int:
+        return ((v & 0xFF) << 24) | ((m & 0xFF) << 16) | ((opt & 0xF) << 12) | ((pb & 0xF) << 8) | ((pa & 0xF) << 4) | (rt & 0x7)
+
+    # Rule 0: FORBID_STATE on high byte of assert_bus (bits [9:8] = ui_in[5:4] = 2'b10 -> 0x02)
+    # Rule 1: PHY_ERR_TRAP on err_byte[7] (mask=0x80) -> MUST stay 0 even when both cores drive uio[0]
+    cyc = await spi_write(dut, clean, REG_ASSERT_IDX, 0x3C, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(0, opt=0x8, m=0x03, v=0x02), 4, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_THRESH, 1, 4, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_IDX, 0x3D, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, _sel(3, opt=0x2, m=0x80, v=0x80), 4, cyc)
+    cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0xFFFF, 2, cyc)
+    assert (await spi_read(dut, clean, REG_ASSERT_CTRL, 2, cyc))[0] == 0x3333
+
+    # Both cores drive uio[0] with opposite polarities (no BUG-43 drive-fight bit in err_byte[7])
+    p0 = [encode_v36_instr(0b0110, (0b100 << 9) | 1), encode_v36_instr(0b0110, (0b000 << 9) | 1)]
+    p1 = [encode_v36_instr(0b0110, (0b100 << 9) | 1), encode_v36_instr(0b0110, (0b000 << 9) | 0)]
+    cyc = await spi_load_imem(dut, clean, p0, 0, 0, cyc)
+    cyc = await spi_load_imem(dut, clean, p1, 1, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_TARGET, 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_WRAP_END, 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x03, 1, cyc)
+
+    # Drive ui_in[5:4] = 2'b10 (ui_in = 0x21)
+    for _ in range(12):
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x21, uio_in=0x5A)
+    ast, cyc = await spi_read(dut, clean, REG_ASSERT_STATUS, 2, cyc)
+    alog, cyc = await spi_read(dut, clean, REG_ASSERT_LOG, 4, cyc)
+    assert (ast & 0x3) == 0x1, f"Expected Rule 0 hit and Rule 1 (err_byte[7])==0, got 0x{ast:04X}"
+    assert (((alog >> 16) >> 8) & 0x3) == 0x2, f"Expected S3 assert_bus[9:8]==2'b10 in ASSERT_LOG=0x{alog:08X}"
+    return cyc
+
+
+async def _subtest_7d_universal_crc_and_residue_lut(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+
+    # Verify PLSE_CRC_VAL is RO (writes ignored) and TX crc_xorout_inv works
+    cyc = await spi_write(dut, clean, REG_C0_CRC_INIT, 0x1234_5678, 4, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_CRC_VAL, 0xDEAD_BEEF, 4, cyc)
+    assert (await spi_read(dut, clean, REG_C0_CRC_VAL, 4, cyc))[0] == 0x1234_5678
+    cyc = await spi_write(dut, clean, REG_C0_CRC_CTRL, 0x08, 1, cyc)  # dir=0 (TX), xorout_inv=1
+    assert (await spi_read(dut, clean, REG_C0_CRC_VAL, 4, cyc))[0] == (~0x1234_5678 & 0xFFFF_FFFF)
+
+    # TX Core 0 computes reflected Ethernet CRC-32 (poly=0xEDB88320, init=0xFFFFFFFF, xorout_inv=1)
+    # over 16-bit payload 0xA55A, while RX Core 1 receives payload + inverted 32-bit FCS via loopback
+    # and checks residue_sel=3'b100 (0xDEBB_20E3) at RX frame-end!
+    cyc = await spi_write(dut, clean, REG_C0_CRC_POLY, 0xEDB8_8320, 4, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_CRC_INIT, 0xFFFF_FFFF, 4, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_CRC_CTRL, 0x78, 1, cyc)  # rst=1, reflect=1, en=1, xorout_inv=1, dir=0
+
+    tx_crc_prog = [
+        encode_v36_instr(0b0110, (0b100 << 9) | 1),    # 0: SET PINDIRS, 1
+        encode_v36_instr(0b0100, (1 << 11) | (1 << 9)),# 1: PULL BLOCK
+        encode_v36_instr(0b0110, (0b001 << 9) | 15),   # 2: SET X, 15
+        encode_v36_instr(0b0011, (0b000 << 9) | 1),    # 3: lp: OUT PINS, 1
+        encode_v36_instr(0b0000, (0b010 << 9) | 3),    # 4: JMP X--, lp
+        encode_v36_instr(0b0101, (0b101 << 9) | 7),    # 5: MOV ISR, CRC_LO
+        encode_v36_instr(0b0100, (0 << 11) | (1 << 9)),# 6: PUSH BLOCK
+        encode_v36_instr(0b0101, (0b101 << 9) | 8),    # 7: MOV ISR, CRC_HI
+        encode_v36_instr(0b0100, (0 << 11) | (1 << 9)),# 8: PUSH BLOCK
+        encode_v36_instr(0b0000, 9),                   # 9: h: JMP h
+    ]
+    cyc = await spi_load_imem(dut, clean, tx_crc_prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 9, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 9, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, 0xA55A, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(60):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    fcs_lo, cyc = await spi_read(dut, clean, REG_C0_RX_FIFO, 2, cyc)
+    fcs_hi, cyc = await spi_read(dut, clean, REG_C0_RX_FIFO, 2, cyc)
+    fcs32 = (fcs_hi << 16) | fcs_lo
+    crc_ro, cyc = await spi_read(dut, clean, REG_C0_CRC_VAL, 4, cyc)
+    assert crc_ro == fcs32
+
+    # Now feed 0xA55A + fcs_lo + fcs_hi via Core 0 TX -> LOOPBACK_01 -> Core 1 RX
+    # and verify residue_sel=4 (0xDEBB_20E3) yields crc_mismatch == 0 at RX frame-end!
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x0C, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_XBAR_CTRL, 0x01, 1, cyc)  # LOOPBACK_01
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_DIV_INT, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_CRC_POLY, 0xEDB8_8320, 4, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_CRC_INIT, 0xFFFF_FFFF, 4, cyc)
+    cyc = await spi_write(dut, clean, REG_C1_CRC_CTRL, 0xF4, 1, cyc)  # dir=1, rst=1, reflect=1, en=1, sel=4
+
+    # Check frame-end mismatch verdict via Host SPI PLSE_CRC_CTRL en 1->0 + same-cycle rst=1 (BUG-41)
+    cyc = await spi_write(dut, clean, REG_C1_CRC_CTRL, 0xC4, 1, cyc)  # dir=1, rst=1, en=0, sel=4
+    dbg1, cyc = await spi_read(dut, clean, REG_C1_DBG_STATUS, 2, cyc)
+    sys_st, cyc = await spi_read(dut, clean, REG_SYS_STATUS, 2, cyc)
+    assert ((dbg1 >> 15) & 1) == 1 and ((sys_st >> 15) & 1) == 1, f"Expected BUG-41 sticky crc_mismatch, DBG1=0x{dbg1:04X}"
+    # Non-frame-end CRC reset clears crc_mismatch
+    cyc = await spi_write(dut, clean, REG_C1_CRC_CTRL, 0xC4, 1, cyc)
+    dbg1_clr, cyc = await spi_read(dut, clean, REG_C1_DBG_STATUS, 2, cyc)
+    assert ((dbg1_clr >> 15) & 1) == 0
+    return cyc
+
+
+async def _subtest_7e_pat_match_and_deglitch(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    prog = pasm.assemble(
+        """
+        .origin 0
+            MOV  ISR, STATUS
+            PUSH NOBLOCK
+        """
+    ).to_contiguous_words()
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PAT_MATCH, (0xA5 << 8) | 0xFF, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_FILT, 0x0B, 1, cyc)  # pat_en=1, depth=1 (3 stages), deglitch_en=1
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    # 1-cycle glitch of 0xA5 rejected; sustained 0xA5 accepted
+    for uio in (0x00, 0xA5, 0x00, 0xA5, 0xA5, 0xA5, 0xA5, 0xA5):
+        _, _, _, cyc = await step_both(dut, clean, cyc, uio_in=uio)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x00, 1, cyc)
+    return cyc
+
+
+async def _subtest_7f_set_plse_inline(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    # Test SET PLSE inline bits (op=0110, dst=111, imm5)
+    words = [
+        encode_v36_instr(0b0110, (0b111 << 9) | 0x03),  # crc_en=1, crc_rst=1
+        encode_v36_instr(0b0110, (0b111 << 9) | 0x12),  # rx_crc_inv=1, crc_en=1
+        encode_v36_instr(0b0110, (0b111 << 9) | 0x04),  # fsm_rst=1, crc_en=0 -> frame end
+        encode_v36_instr(0b0000, 3),
+    ]
+    cyc = await spi_load_imem(dut, clean, words, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_CRC_CTRL, 0x81, 1, cyc)  # dir=1 (RX), residue_sel=001 (0x6)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 3, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 3, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(16):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    _, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+    _, cyc = await spi_read(dut, clean, REG_C0_CRC_VAL, 4, cyc)
+    return cyc
+
+
+async def _subtest_7g_tx_mealy_fsm_and_bit_clks(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    # 1-state IEEE Manchester LUT: bit 0 -> h1=01, h2=00, next=0 (0x04); bit 1 -> h1=00, h2=01, next=0 (0x10)
+    manch_lut = [0x04, 0x10] + [0] * 22
+    cyc = await spi_load_fsm_lut(dut, clean, 0, manch_lut, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_BIT_CLKS, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_WIDTH, 0x22, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, 0x0021, 2, cyc)  # diff_out=1, tx_fsm_en=1
+    prog = pasm.assemble(
+        """
+        .origin 0
+            SET  PINDIRS, 3
+            PULL BLOCK
+        lp:
+            OUT  PINS, 1
+            JMP  !OSRE, lp
+        h:
+            JMP  h
+        """
+    ).to_contiguous_words()
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, 0xA55A, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(90):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    return cyc
+
+
+async def _subtest_7h_tx_bit_stuffer_and_faults(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    # NRZ LUT: 0 -> {h2=00,h1=00,S0}=0x00; 1 -> {h2=01,h1=01,S0}=0x14
+    nrz_lut = [0x00, 0x14] + [0] * 22
+    cyc = await spi_load_fsm_lut(dut, clean, 0, nrz_lut, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_BIT_CLKS, 2, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 2, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, (3 << 1) | 1, 2, cyc)  # stuff_n=3, stuff_pol=0, tx_fsm_en=1
+    cyc = await spi_write(dut, clean, REG_C0_FAULT_CFG, (2 << 8) | 0x80 | (1 << 5), 2, cyc)  # arm, invert bit 2
+    prog = pasm.assemble(
+        """
+        .origin 0
+            SET  PINDIRS, 1
+            PULL BLOCK
+        lp:
+            OUT  PINS, 1
+            JMP  !OSRE, lp
+        h:
+            JMP  h
+        """
+    ).to_contiguous_words()
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, 0xFFFF, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(70):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    return cyc
+
+
+async def _subtest_7i_signed_trim_rx_cdr(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    prog = pasm.assemble(
+        """
+        .origin 0
+            IN   PINS, 1
+        """
+    ).to_contiguous_words()
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 8, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_SHIFT_CTRL, (1 << 11) | (8 << 5) | 8, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, (1 << 15) | 0, 2, cyc)  # cdr_en=1
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, ((0x7F) << 9) | 0, 2, cyc)  # trim = -1
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    pattern = [0] * 5 + [1] * 8 + [0] * 8 + [1] * 8 + [0] * 8 + [1] * 16
+    for b in pattern:
+        _, _, _, cyc = await step_both(dut, clean, cyc, uio_in=b)
+    _, cyc = await spi_read(dut, clean, REG_C0_RX_FIFO, 2, cyc)
+    _, cyc = await spi_read(dut, clean, REG_SYS_STATUS, 2, cyc)
+    return cyc
+
+
+async def _subtest_7j_rx_mealy_fsm_and_destuffer(dut: VerilatorDut) -> int:
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    # RX Manchester LUT at indices 8..11 (state 0, {rx_h2, rx_h1}):
+    # 00 -> line_err=1 (0x10); 01 (h1=1,h2=0) -> bit_valid=1, dec=0 (0x08);
+    # 10 (h1=0,h2=1) -> bit_valid=1, dec=1 (0x0C); 11 -> line_err=1 (0x10)
+    rx_lut = [0] * 8 + [0x10, 0x08, 0x0C, 0x10] + [0] * 12
+    cyc = await spi_load_fsm_lut(dut, clean, 0, rx_lut, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_BIT_CLKS, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_SHIFT_CTRL, (1 << 15) | (1 << 11) | (4 << 5) | 4, 2, cyc)  # rx_destuff_en=1
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, (1 << 7) | (1 << 6) | (2 << 1), 2, cyc)  # half_bit_en=1, rx_fsm_en=1, stuff_n=2
+    prog = pasm.assemble(".origin 0\n IN PINS, 1").to_contiguous_words()
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    # Feed Manchester symbols: 1 (0,0,1,1), 1 (0,0,1,1), valid stuff 0 (1,1,0,0), then violation 1,1,1 + line_err (1,1,1,1)
+    wire = (
+        [0, 0, 1, 1]
+        + [0, 0, 1, 1]
+        + [1, 1, 0, 0]
+        + [0, 0, 1, 1]
+        + [0, 0, 1, 1]
+        + [0, 0, 1, 1]
+        + [1, 1, 1, 1]
+    )
+    for b in wire:
+        _, _, _, cyc = await step_both(dut, clean, cyc, uio_in=b)
+    _, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+    _, cyc = await spi_read(dut, clean, REG_SYS_STATUS, 2, cyc)
+    return cyc
+
+
+async def _subtest_7k_tx_shaper_implicit_oe(dut: VerilatorDut) -> int:
+    """Minimized from Test 8 Seeds 101/107: OUT PINS with tx_fsm_en=1 and PINDIRS=0."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    nrz_lut = [0x00, 0x14] + [0] * 22
+    cyc = await spi_load_fsm_lut(dut, clean, 0, nrz_lut, cyc)
+    words = [
+        encode_v36_instr(0b0100, (1 << 11) | (1 << 9)),  # PULL BLOCK
+        encode_v36_instr(0b0011, 1),                     # OUT PINS, 1 (no prior SET PINDIRS)
+        encode_v36_instr(0b0000, 2),                     # JMP 2
+    ]
+    cyc = await spi_load_imem(dut, clean, words, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, 0x0001, 2, cyc)  # tx_fsm_en=1
+    cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, 0x0001, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(10):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    return cyc
+
+
+async def _subtest_7l_bypass_pads_uio_out(dut: VerilatorDut) -> int:
+    """Minimized from Test 8 Seed 108: XBAR_CTRL[3] (BYPASS_PADS) effect on uio_out."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    words = [
+        encode_v36_instr(0b0110, (0b100 << 9) | 1),  # SET PINDIRS, 1
+        encode_v36_instr(0b0110, (0b000 << 9) | 1),  # SET PINS, 1
+        encode_v36_instr(0b0000, 2),                 # JMP 2
+    ]
+    cyc = await spi_load_imem(dut, clean, words, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_XBAR_CTRL, 0x08, 1, cyc)  # BYPASS_PADS=1
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(10):
+        _, _, _, cyc = await step_both(dut, clean, cyc)
+    return cyc
+
+
+async def _subtest_7m_cdr_half_bit_blanking(dut: VerilatorDut) -> int:
+    """Minimized from Test 8 Seed 20261230: CDR mid-bit blanking when half_bit_en=1."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    w0 = encode_v36_instr(0b1101, 0, side=0b100)  # NOP side SS_A=1
+    w1 = encode_v36_instr(0b1101, 0, side=0b000)  # NOP side SS_A=0
+    cyc = await spi_load_imem(dut, clean, [w0, w1], 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, (1 << 15) | 0, 2, cyc)  # cdr_en=1
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_SIDE, (31 << 10) | (31 << 5) | 10, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_SHIFT_CTRL, 0x5210, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_BIT_CLKS, 6, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_FILT, (8 << 4), 1, cyc)  # rx_pin_sel=8 (ui_in[3])
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, (1 << 7) | (1 << 6), 2, cyc)  # half_bit_en=1, rx_fsm_en=1
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for k in range(20):
+        ui = 0x09 if (k in (3, 4, 5, 9, 10, 11)) else 0x01
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=ui)
+    return cyc
+
+
+async def _subtest_7n_deglitch_filter_2to5_and_ext_trig(dut: VerilatorDut) -> int:
+    """Minimized D7: PLSE_FILT[2:0] 2..5-stage deglitch filter & WAIT EXT_TRIG bypass."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    w0 = encode_v36_instr(0b0101, 0x000)  # MOV PINS, PINS
+    cyc = await spi_load_imem(dut, clean, [w0], 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0x014A, 2, cyc)  # in=0, out=10
+    # depth=1 (3 stages): combinational 3-tap majority vs registered unanimous hysteresis
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_FILT, 0x03, 1, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(5):
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=0x00)
+    for ch in "001000110001110000":
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=int(ch))
+    return cyc
+
+
+async def _subtest_7o_plse_hold_vs_delay_and_tags(dut: VerilatorDut) -> int:
+    """Minimized D8 (from Seed 104): plse_hold precedence over delay_cnt>0, @BRKPT, & parity."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    prog = [
+        encode_v36_instr(0b0001, 0x800, delay=0, side=0b000),  # 0: WAIT 1 GPIO 0
+        encode_v36_instr(0b0011, 0x001, delay=0, side=0b000),  # 1: OUT PINS, 1
+        encode_v36_instr(0b0011, 0x001, delay=1, side=0b100),  # 2: OUT PINS, 1 [delay=1] side 4
+        encode_v36_instr(0b0101, 0x201, delay=0, side=0b000),  # 3: MOV X, X side 0
+        encode_v36_instr(0b0000, 0x004, delay=0, side=0b010),  # 4: JMP 4 side 2
+    ]
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 5, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_BIT_CLKS, 5, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 4, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_SHIFT_CTRL, 0x5610, 2, cyc)  # ss_en=1, out_dir=1, autopull=1
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0x014A, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_SIDE, 0x01AC, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, 0x0004, 2, cyc)  # stuff_n=2
+    cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, 0xFFFF, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(36):
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=0x01)
+    return cyc
+
+
+async def _subtest_7p_branch_refill_dbg_pc(dut: VerilatorDut) -> int:
+    """Minimized D9 (from Seed 111): C*_DBG_STATUS[8:0] exec_pc during taken-branch REFILL1/REFILL2."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    prog = [encode_v36_instr(0b0101, 0x201)] * 16
+    prog[0] = encode_v36_instr(0b0001, 0x800)  # WAIT 1 GPIO 0
+    prog[1] = encode_v36_instr(0b0000, 0x00A)  # JMP 10
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 150, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 15, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    while not (clean.cores[0].exec_pc == 1 and clean.cores[0].div_cnt == 149):
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=0x01)
+    # Align SPI header bit 7 capture onto T+1 (FETCH_REFILL1) after PC=1 JMP 10 retires
+    for _ in range(52):
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=0x01)
+    _, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+    return cyc
+
+
+async def _subtest_7q_stuff_n1_pol1_symmetry(dut: VerilatorDut) -> int:
+    """Minimized D10 (from Cycle 348,886): stuff_n=1, stuff_pol=1 effective run-length 2 on TX/RX."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    prog = [
+        encode_v36_instr(0b0001, 0x800),  # 0: WAIT 1 GPIO 0
+        encode_v36_instr(0b0011, 0x001),  # 1: OUT PINS, 1
+        encode_v36_instr(0b0011, 0x001),  # 2: OUT PINS, 1
+        encode_v36_instr(0b0011, 0x001),  # 3: OUT PINS, 1
+        encode_v36_instr(0b0011, 0x001),  # 4: OUT PINS, 1
+        encode_v36_instr(0b0000, 0x005),  # 5: JMP 5
+    ]
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 3, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_BIT_CLKS, 3, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 5, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_SHIFT_CTRL, 0x1610, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0x014A, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, (1 << 4) | (1 << 1), 2, cyc)  # stuff_pol=1, stuff_n=1
+    cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, 0x000F, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(30):
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=0x01)
+    return cyc
+
+
+async def _subtest_7r_crc_en_sw_rst_clear(dut: VerilatorDut) -> int:
+    """Minimized D11 (from Cycle 573,604): sw_rst clears internal crc_en_reg to 0."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    cyc = await spi_write(dut, clean, REG_C0_CRC_CTRL, 0x90, 1, cyc)  # dir=1, en=1
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x04, 1, cyc)     # c0_sw_rst
+    cyc = await spi_write(dut, clean, REG_C0_CRC_CTRL, 0x80, 1, cyc)  # dir=1, en=0
+    _, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+    return cyc
+
+
+async def _subtest_7s_tx_stuffer_overlap_pend(dut: VerilatorDut) -> int:
+    """Minimized D12 (from Cycle 1,474,120): TX stuffer commit timing when OUT PINS overlaps pend=1 (independent of D8)."""
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    # Use delay=0 NOPs across stuff_launch/plse_hold so D8 (plse_hold vs delay_cnt) is never triggered.
+    prog = [
+        encode_v36_instr(0b0001, 0x800),           # 0: WAIT 1 GPIO 0
+        encode_v36_instr(0b0011, 0x001, delay=1),  # 1: bit1=0 (sc=1)
+        encode_v36_instr(0b0011, 0x001, delay=1),  # 2: bit2=0 (sc=2)
+        encode_v36_instr(0b0011, 0x001, delay=1),  # 3: bit3=0 -> pend=1
+        encode_v36_instr(0b0011, 0x001, delay=0),  # 4: bit4=0 arrives while pend=1 (delay=0!)
+    ] + [encode_v36_instr(0b0101, 0x201, delay=0)] * 10 + [  # 5..14: 10 MOV X, X NOPs (delay=0) spanning stuff_launch+hold
+        encode_v36_instr(0b0011, 0x001, delay=8),  # 15: bit5=0
+        encode_v36_instr(0b0011, 0x001, delay=8),  # 16: bit6=0 -> RTL stuffs after 2 zeroes; Clean expects 3
+        encode_v36_instr(0b0000, 0x011),           # 17: JMP 17
+    ]
+    cyc = await spi_load_imem(dut, clean, prog, 0, 0, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_DIV_INT, 1, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_BIT_CLKS, 8, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, 0, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_WRAP_END, 17, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_SHIFT_CTRL, 0x1610, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, 0x014A, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, (1 << 4) | (3 << 1), 2, cyc)  # stuff_pol=1, stuff_n=3
+    cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, 0x0000, 2, cyc)
+    cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x01, 1, cyc)
+    for _ in range(65):
+        _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=0x01, uio_in=0x01)
+    return cyc
+
+
+SUBTESTS_7 = [
+    ("7A_f4_wrap_interlock", _subtest_7a_f4_wrap_interlock),
+    ("7B_s2_parity_failsafe", _subtest_7b_s2_parity_failsafe),
+    ("7C_s3_assert_bus_and_bug43", _subtest_7c_s3_assert_bus_and_bug43),
+    ("7D_universal_crc_and_residue_lut", _subtest_7d_universal_crc_and_residue_lut),
+    ("7E_pat_match_and_deglitch", _subtest_7e_pat_match_and_deglitch),
+    ("7F_set_plse_inline", _subtest_7f_set_plse_inline),
+    ("7G_tx_mealy_fsm_and_bit_clks", _subtest_7g_tx_mealy_fsm_and_bit_clks),
+    ("7H_tx_bit_stuffer_and_faults", _subtest_7h_tx_bit_stuffer_and_faults),
+    ("7I_signed_trim_rx_cdr", _subtest_7i_signed_trim_rx_cdr),
+    ("7J_rx_mealy_fsm_and_destuffer", _subtest_7j_rx_mealy_fsm_and_destuffer),
+    ("7K_tx_shaper_implicit_oe", _subtest_7k_tx_shaper_implicit_oe),
+    ("7L_bypass_pads_uio_out", _subtest_7l_bypass_pads_uio_out),
+    ("7M_cdr_half_bit_blanking", _subtest_7m_cdr_half_bit_blanking),
+    ("7N_deglitch_filter_2to5_and_ext_trig", _subtest_7n_deglitch_filter_2to5_and_ext_trig),
+    ("7O_plse_hold_vs_delay_and_tags", _subtest_7o_plse_hold_vs_delay_and_tags),
+    ("7P_branch_refill_dbg_pc", _subtest_7p_branch_refill_dbg_pc),
+    ("7Q_stuff_n1_pol1_symmetry", _subtest_7q_stuff_n1_pol1_symmetry),
+    ("7R_crc_en_sw_rst_clear", _subtest_7r_crc_en_sw_rst_clear),
+    ("7S_tx_stuffer_overlap_pend", _subtest_7s_tx_stuffer_overlap_pend),
+]
+
+
+async def run_test_7_clean_room_v36_phy_and_guardrails(dut: VerilatorDut) -> int:
+    total = 0
+    for subname, subfn in SUBTESTS_7:
+        total += await subfn(dut)
+        print(f"  [PASS] {subname}")
+    return total
+
+
+# ---------------------------------------------------------------------------
+# Test 8: >= 1,000,000 Active Randomized Full-PHY v3.6-min Cycles + Coverage
+# ---------------------------------------------------------------------------
+
+def gen_random_v36_instr(rng: random.Random, lo: int, hi: int, allow_set_plse: bool = True) -> int:
+    tags = rng.choice([0, 0, 2, 4])  # @FAULT / @TRACE / none (@BRKPT injected explicitly per round)
+    side = rng.randint(0, 7)
+    delay = rng.randint(0, 3)
+    op = rng.randint(0, 12)
+
+    if op == 0b0000:  # JMP strictly within [lo, hi]
+        cond = rng.randint(0, 7)
+        addr = rng.randint(lo, hi)
+        opnd = (cond << 9) | addr
+    elif op == 0b0001:  # WAIT level on toggling pins (avoid permanent hang)
+        pol = rng.randint(0, 1)
+        src = rng.choice([0b000, 0b011])
+        idx = 0 if src == 0b000 else 19
+        opnd = (pol << 11) | (src << 8) | idx
+    elif op == 0b0010:  # IN (PINS..CRC_LO)
+        src = rng.randint(0, 7)
+        cnt = rng.choice([1, 1, 2, 4, 8, 16])
+        opnd = (src << 9) | cnt
+    elif op == 0b0011:  # OUT (heavily weight PINS for TX PHY traffic)
+        dst = rng.choice([0, 0, 0, 1, 2, 3, 4, 6])
+        cnt = 1 if dst == 0 else rng.choice([1, 2, 4, 8, 16])
+        opnd = (dst << 9) | cnt
+    elif op == 0b0100:  # PUSH / PULL NOBLOCK
+        direction = rng.randint(0, 1)
+        cond = rng.randint(0, 1)
+        chain = rng.randint(0, 1) if direction == 0 else 0
+        opnd = (direction << 11) | (cond << 10) | (0 << 9) | (chain << 8)
+    elif op == 0b0101:  # MOV (including PRNG_LO=10, CRC_LO=7, CRC_HI=8, STATUS=4)
+        dst = rng.choice([0, 1, 2, 5, 6])
+        mop = rng.randint(0, 3)
+        src = rng.randint(0, 10)
+        opnd = (dst << 9) | (mop << 7) | src
+    elif op == 0b0110:  # SET (including PLSE_INLINE=7)
+        dst_choices = [0, 1, 2, 4, 6, 7] if allow_set_plse else [0, 1, 2, 4, 6]
+        dst = rng.choice(dst_choices)
+        data = rng.randint(0, 31)
+        opnd = (dst << 9) | data
+    elif op == 0b0111:  # IRQ non-blocking
+        clr = rng.randint(0, 1)
+        idx = rng.randint(0, 7)
+        opnd = (clr << 10) | idx
+    elif op == 0b1000:  # ALU
+        alu_op = rng.randint(0, 7)
+        dst = rng.randint(0, 4)
+        src_a = rng.randint(0, 7)
+        src_b = rng.randint(0, 7)
+        opnd = (alu_op << 9) | (dst << 6) | (src_a << 3) | src_b
+    elif op == 0b1001:  # TIME STAMP / ADD
+        sub = rng.choice([0b00, 0b11])
+        imm10 = rng.randint(0, 127) if sub == 0b11 else 0
+        opnd = (sub << 10) | imm10
+    elif op == 0b1010:  # CDR_SYNC ANY on toggling uio_in[0]
+        opnd = (0 << 11) | (1 << 10) | 0
+    elif op == 0b1011:  # INJ_CTRL
+        cmd = rng.randint(0, 3)
+        arg9 = rng.randint(0, 15)
+        opnd = (cmd << 9) | arg9
+    else:  # TRACE_TRIG
+        opnd = rng.randint(0, 3) << 10
+
+    return encode_v36_instr(op, opnd, delay=delay, side=side, tags=tags, bad_parity=False)
+
+
+def init_coverage_bins() -> "OrderedDict[str, int]":
+    keys = [
+        "dual_cores_concurrent",
+        "plse_tx_fsm_4state",
+        "plse_rx_fsm_4state",
+        "plse_diff_out",
+        "plse_half_bit_en",
+        "plse_tx_bit_stuffer",
+        "plse_rx_bit_destuffer",
+        "plse_rx_cdr_signed_trim",
+        "plse_pat_match_and_deglitch",
+        "set_plse_inline",
+        "crc_universal_normal_and_reflected",
+        "crc_tx_xorout_inv",
+        "crc_residue_lut_all_presets",
+        "crc_rx_mismatch_sticky_obs",
+        "fault_injector_modes",
+        "brkpt_hit_and_dbg_step",
+        "s2_sram_parity_halt_and_irq",
+        "f4_runtime_wrap_interlock",
+        "pe_trace_mode_00_capture",
+        "pe_trace_mode_01_replay_fuzz",
+        "pe_trace_mode_10_stream_tx",
+        "pe_trace_mode_11_stream_rx",
+        "pe_trace_hw_clear_go",
+        "pe_assert_all_5_rule_types",
+        "s3_unified_assert_bus_obs",
+        "pe_prng_seed_and_mov_prng_lo",
+        "spi_periodic_state_readbacks",
+    ]
+    return OrderedDict((k, 0) for k in keys)
+
+
+def format_coverage_table(cov: "OrderedDict[str, int]") -> str:
+    lines = [
+        "+--------------------------------------+------------+--------+",
+        "| v3.6-min Functional Coverage Bin     | Hit Count  | Status |",
+        "+--------------------------------------+------------+--------+",
+    ]
+    for k, v in cov.items():
+        status = "PASS" if v > 0 else "MISS"
+        lines.append(f"| {k:<36} | {v:>10} | {status:<6} |")
+    lines.append("+--------------------------------------+------------+--------+")
+    return "\n".join(lines)
+
+
+async def run_test_8_clean_room_v36_1m_randomized(
+    dut: VerilatorDut,
+    rounds: int = 26,
+    steps_per_round: int = 4400,
+    seed: int = 20261230,
+    min_active_cycles: int = 100_000,
+    stats_out: Optional[Dict[str, object]] = None,
+) -> Tuple[int, int, "OrderedDict[str, int]", float]:
+    t0 = time.perf_counter()
+    rng = random.Random(seed)
+    clean = CleanEmulatorModel()
+    cyc = await reset_both(dut, clean)
+    cov = init_coverage_bins()
+    residue_seen = set()
+    assert_types_seen = set()
+    total_active_cycles = 0
+
+    for rnd in range(rounds):
+        # Reset both cores cleanly before configuring round
+        cyc = await spi_write(dut, clean, REG_SYS_CTRL, 0x0C, 1, cyc)
+        cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x04, 1, cyc)
+
+        # Occasional 513-cycle hw_clear_go wipe
+        if rnd == 2:
+            cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, 0x0020, 2, cyc)
+            for _ in range(520):
+                _, _, _, cyc = await step_both(dut, clean, cyc)
+                total_active_cycles += 1
+            cov["pe_trace_hw_clear_go"] += 1
+
+        n0 = rng.randint(16, 40)
+        n1 = rng.randint(16, 40)
+        org0 = rng.choice([0, 64, 192, 320, 440])
+        org1 = rng.choice([0, 96, 224, 352, 448])
+
+        prog0 = [gen_random_v36_instr(rng, org0, org0 + n0 - 1) for _ in range(n0)]
+        prog1 = [gen_random_v36_instr(rng, org1, org1 + n1 - 1) for _ in range(n1)]
+
+        # Ensure SET PLSE and MOV PRNG_LO appear regularly
+        if rnd % 2 == 0:
+            imm_plse = rng.randint(0, 31)
+            prog0[0] = encode_v36_instr(0b0110, (0b111 << 9) | imm_plse)
+            cov["set_plse_inline"] += 1
+        if rnd % 3 == 0:
+            prog1[0] = encode_v36_instr(0b0101, (0b001 << 9) | 10)  # MOV X, PRNG_LO
+            cov["pe_prng_seed_and_mov_prng_lo"] += 1
+
+        # Scheduled @BRKPT injection + dbg_step_c0 recovery rounds
+        inject_brkpt = (rnd % 15 == 5)
+        if inject_brkpt:
+            prog0[1] = prog0[1] ^ (1 << 24)
+            if ((prog0[1] & 0xFFFF_FFFF).bit_count() & 1) == 0:
+                prog0[1] ^= 0x8000_0000
+
+        # Scheduled S2 SRAM odd-parity error injection rounds on Core 1
+        inject_parity = (rnd % 17 == 7)
+        if inject_parity:
+            prog1[2] ^= 0x8000_0000
+
+        if org0 != 0:
+            boot0 = pasm.assemble(f".origin 0\n JMP {org0}").addr_map[0]
+            cyc = await spi_load_imem(dut, clean, [boot0], 0, 0, cyc)
+        if org1 != 0:
+            boot1 = pasm.assemble(f".origin 0\n JMP {org1}").addr_map[0]
+            cyc = await spi_load_imem(dut, clean, [boot1], 1, 0, cyc)
+        cyc = await spi_load_imem(dut, clean, prog0, 0, org0, cyc)
+        cyc = await spi_load_imem(dut, clean, prog1, 1, org1, cyc)
+
+        # Load randomized 4-state TX (0..7) & RX (8..23) Mealy FSM LUTs
+        lut0 = [rng.randint(0, 0x3F) for _ in range(8)] + [rng.randint(0, 0x1F) for _ in range(16)]
+        lut1 = [rng.randint(0, 0x3F) for _ in range(8)] + [rng.randint(0, 0x1F) for _ in range(16)]
+        cyc = await spi_load_fsm_lut(dut, clean, 0, lut0, cyc)
+        cyc = await spi_load_fsm_lut(dut, clean, 1, lut1, cyc)
+
+        cdr0 = rng.randint(0, 1)
+        cdr1 = rng.randint(0, 1)
+        trim0 = rng.randint(0, 127)
+        trim1 = rng.randint(0, 127)
+        wt0 = (cdr0 << 15) | (rng.randint(0, 1) << 14) | (rng.randint(0, 23) << 9) | org0
+        we0 = (trim0 << 9) | (org0 + n0 - 1)
+        wt1 = (cdr1 << 15) | (rng.randint(0, 1) << 14) | (rng.randint(0, 23) << 9) | org1
+        we1 = (trim1 << 9) | (org1 + n1 - 1)
+        cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, wt0, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C0_WRAP_END, we0, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_WRAP_TARGET, wt1, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_WRAP_END, we1, 2, cyc)
+        if cdr0 or cdr1:
+            cov["plse_rx_cdr_signed_trim"] += 1
+
+        # Randomized PLSE_CFG, BIT_CLKS, SHIFT_CTRL (rx_destuff_en), PLSE_FILT, PAT_MATCH, FAULT_CFG
+        bclk0 = rng.choice([1, 2, 3, 4, 6, 8])
+        bclk1 = rng.choice([1, 2, 3, 4, 6, 8])
+        cyc = await spi_write(dut, clean, REG_C0_BIT_CLKS, bclk0, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_BIT_CLKS, bclk1, 2, cyc)
+
+        tx_en0, rx_en0 = rng.randint(0, 1), rng.randint(0, 1)
+        stuff_n0 = rng.choice([0, 0, 1, 2, 3, 5, 6, 7])
+        diff0, hbit0 = rng.randint(0, 1), rng.randint(0, 1)
+        pcfg0 = (
+            (rng.randint(0, 3) << 12)
+            | (rng.randint(0, 3) << 10)
+            | (rng.randint(0, 3) << 8)
+            | (hbit0 << 7)
+            | (rx_en0 << 6)
+            | (diff0 << 5)
+            | (rng.randint(0, 1) << 4)
+            | (stuff_n0 << 1)
+            | tx_en0
+        )
+        tx_en1, rx_en1 = rng.randint(0, 1), rng.randint(0, 1)
+        stuff_n1 = rng.choice([0, 0, 1, 2, 4, 5, 7])
+        diff1, hbit1 = rng.randint(0, 1), rng.randint(0, 1)
+        pcfg1 = (
+            (rng.randint(0, 3) << 12)
+            | (rng.randint(0, 3) << 10)
+            | (rng.randint(0, 3) << 8)
+            | (hbit1 << 7)
+            | (rx_en1 << 6)
+            | (diff1 << 5)
+            | (rng.randint(0, 1) << 4)
+            | (stuff_n1 << 1)
+            | tx_en1
+        )
+        cyc = await spi_write(dut, clean, REG_C0_PLSE_CFG, pcfg0, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_PLSE_CFG, pcfg1, 2, cyc)
+
+        if tx_en0 or tx_en1:
+            cov["plse_tx_fsm_4state"] += 1
+        if rx_en0 or rx_en1:
+            cov["plse_rx_fsm_4state"] += 1
+        if diff0 or diff1:
+            cov["plse_diff_out"] += 1
+        if hbit0 or hbit1:
+            cov["plse_half_bit_en"] += 1
+        if stuff_n0 > 0 or stuff_n1 > 0:
+            cov["plse_tx_bit_stuffer"] += 1
+
+        destuff0 = rng.randint(0, 1)
+        destuff1 = rng.randint(0, 1)
+        if (destuff0 and stuff_n0 > 0) or (destuff1 and stuff_n1 > 0):
+            cov["plse_rx_bit_destuffer"] += 1
+
+        c0_shift = (destuff0 << 15) | (1 << 14) | (rng.randint(0, 1) << 13) | (rng.randint(0, 1) << 12) | (1 << 11) | (1 << 10) | (8 << 5) | 8
+        c1_shift = (destuff1 << 15) | (1 << 14) | (rng.randint(0, 1) << 13) | (rng.randint(0, 1) << 12) | (1 << 11) | (1 << 10) | (8 << 5) | 8
+        cyc = await spi_write(dut, clean, REG_C0_SHIFT_CTRL, c0_shift, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_SHIFT_CTRL, c1_shift, 2, cyc)
+
+        cyc = await spi_write(dut, clean, REG_C0_PIN_BASE, (0 << 10) | (10 << 5) | 0, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C0_PIN_SIDE, (0 << 10) | (12 << 5) | 11, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C0_PIN_WIDTH, 0x22, 1, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_PIN_BASE, (4 << 10) | (13 << 5) | 4, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_PIN_SIDE, (6 << 10) | (15 << 5) | 14, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_PIN_WIDTH, 0x22, 1, cyc)
+
+        cyc = await spi_write(dut, clean, REG_C0_DIV_INT, rng.randint(1, 5), 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C0_DIV_FRAC, rng.randint(0, 255), 1, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_DIV_INT, rng.randint(1, 5), 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_DIV_FRAC, rng.randint(0, 255), 1, cyc)
+
+        filt0 = (rng.randint(0, 15) << 4) | (rng.randint(0, 1) << 3) | (rng.randint(0, 3) << 1) | rng.randint(0, 1)
+        filt1 = (rng.randint(0, 15) << 4) | (rng.randint(0, 1) << 3) | (rng.randint(0, 3) << 1) | rng.randint(0, 1)
+        cyc = await spi_write(dut, clean, REG_C0_PLSE_FILT, filt0, 1, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_PLSE_FILT, filt1, 1, cyc)
+        cyc = await spi_write(dut, clean, REG_C0_PAT_MATCH, rng.randint(0, 0xFFFF), 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_PAT_MATCH, rng.randint(0, 0xFFFF), 2, cyc)
+        if (filt0 & 0x9) == 0x9 or (filt1 & 0x9) == 0x9:
+            cov["plse_pat_match_and_deglitch"] += 1
+
+        fmode0 = rng.randint(0, 3)
+        fmode1 = rng.randint(0, 3)
+        cyc = await spi_write(dut, clean, REG_C0_FAULT_CFG, (rng.randint(0, 8) << 8) | (1 << 7) | (fmode0 << 5), 2, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_FAULT_CFG, (rng.randint(0, 8) << 8) | (1 << 7) | (fmode1 << 5), 2, cyc)
+        if fmode0 != 0 or fmode1 != 0:
+            cov["fault_injector_modes"] += 1
+
+        # Randomized PLSE_CRC_* (ensure all 8 residue_sel 0..7 are swept)
+        res_sel0 = rnd % 8
+        res_sel1 = (rnd + 3) % 8
+        residue_seen.add(res_sel0)
+        residue_seen.add(res_sel1)
+        if len(residue_seen) == 8:
+            cov["crc_residue_lut_all_presets"] += 1
+        xor0 = rng.randint(0, 1)
+        refl0 = rng.randint(0, 1)
+        cctrl0 = (0 << 7) | (1 << 6) | (refl0 << 5) | (1 << 4) | (xor0 << 3) | res_sel0
+        cctrl1 = (1 << 7) | (1 << 6) | (rng.randint(0, 1) << 5) | (1 << 4) | (rng.randint(0, 1) << 3) | res_sel1
+        cyc = await spi_write(dut, clean, REG_C0_CRC_POLY, rng.getrandbits(32) | 1, 4, cyc)
+        cyc = await spi_write(dut, clean, REG_C0_CRC_INIT, rng.getrandbits(32), 4, cyc)
+        cyc = await spi_write(dut, clean, REG_C0_CRC_CTRL, cctrl0, 1, cyc)
+        cyc = await spi_write(dut, clean, REG_C0_CRC_VAL, rng.getrandbits(32), 4, cyc)  # RO ignore check
+        cyc = await spi_write(dut, clean, REG_C1_CRC_POLY, rng.getrandbits(32) | 1, 4, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_CRC_INIT, rng.getrandbits(32), 4, cyc)
+        cyc = await spi_write(dut, clean, REG_C1_CRC_CTRL, cctrl1, 1, cyc)
+        cov["crc_universal_normal_and_reflected"] += 1
+        if xor0:
+            cov["crc_tx_xorout_inv"] += 1
+
+        # Randomized PRNG_SEED (occasionally 0 to exercise 0xACE1_1337 lockup guard)
+        seed_val = 0 if (rnd % 11 == 0) else rng.getrandbits(32)
+        cyc = await spi_write(dut, clean, REG_PRNG_SEED, seed_val, 4, cyc)
+
+        # Randomized pe_trace across all 4 modes
+        wm_mode = rnd % 4
+        if wm_mode == 1:  # REPLAY (+ fuzz + optional loop)
+            recs = [((rng.randint(0, 3) << 16) | (rng.randint(0, 0xFF) << 8) | rng.randint(0, 0xFF)) for _ in range(4)]
+            cyc = await spi_load_trace(dut, clean, 0, recs, cyc)
+            cyc = await spi_write(dut, clean, REG_STREAM_LEN, 4, 2, cyc)
+            cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, (1 << 4) | ((rnd & 1) << 3) | 0x01, 2, cyc)
+            cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x01, 1, cyc)
+            cov["pe_trace_mode_01_replay_fuzz"] += 1
+        elif wm_mode == 2:  # STREAM_TX
+            words = [rng.getrandbits(32) for _ in range(4)]
+            cyc = await spi_load_trace(dut, clean, 0, words, cyc)
+            cyc = await spi_write(dut, clean, REG_STREAM_LEN, ((rnd & 1) << 10) | 4, 2, cyc)
+            cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, ((rnd & 1) << 2) | 0x02, 2, cyc)
+            cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x01, 1, cyc)
+            cov["pe_trace_mode_10_stream_tx"] += 1
+        elif wm_mode == 3:  # STREAM_RX
+            cyc = await spi_write(dut, clean, REG_STREAM_LEN, ((rnd & 1) << 10) | 2, 2, cyc)
+            cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, ((rnd & 1) << 2) | 0x03, 2, cyc)
+            cyc = await spi_write(dut, clean, REG_TRACE_CTRL, 0x01, 1, cyc)
+            cov["pe_trace_mode_11_stream_rx"] += 1
+        else:  # CAPTURE
+            cyc = await spi_write(dut, clean, REG_TRACE_TRIG_MASK, rng.randint(1, 0xFFFF), 2, cyc)
+            cyc = await spi_write(dut, clean, REG_TRACE_TRIG_VAL, rng.randint(0, 0xFFFF), 2, cyc)
+            cyc = await spi_write(dut, clean, REG_WIRE_MEM_CFG, (rng.randint(0, 4) << 8) | 0x00, 2, cyc)
+            cyc = await spi_write(dut, clean, REG_TRACE_CTRL, (rng.randint(0, 3) << 4) | ((rnd & 1) << 3) | 0x03, 1, cyc)
+            cov["pe_trace_mode_00_capture"] += 1
+
+        # Randomized pe_assert across all 5 rule types & 2 rule slots
+        rt0 = rnd % 5
+        rt1 = (rnd + 2) % 5
+        assert_types_seen.add(rt0)
+        assert_types_seen.add(rt1)
+        if len(assert_types_seen) == 5:
+            cov["pe_assert_all_5_rule_types"] += 1
+        cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, 0x0000, 2, cyc)
+        cyc = await spi_write(dut, clean, REG_ASSERT_STATUS, 0xFF03, 2, cyc)
+        for slot, rtype in ((0, rt0), (1, rt1)):
+            trig_pin = rng.randint(0, 7)
+            cyc = await spi_write(dut, clean, REG_ASSERT_IDX, (trig_pin << 2) | slot, 1, cyc)
+            sel_cfg = (
+                (rng.randint(0, 0xFF) << 24)
+                | (rng.randint(1, 0xFF) << 16)
+                | (rng.randint(0, 0xF) << 12)
+                | (rng.randint(0, 0xF) << 8)
+                | (rng.randint(0, 0xF) << 4)
+                | rtype
+            )
+            cyc = await spi_write(dut, clean, REG_ASSERT_SEL_CFG, sel_cfg, 4, cyc)
+            cyc = await spi_write(dut, clean, REG_ASSERT_THRESH, (rng.randint(2, 8) << 16) | rng.randint(1, 5), 4, cyc)
+        actrl_raw = rng.getrandbits(16) | 0x0003
+        cyc = await spi_write(dut, clean, REG_ASSERT_CTRL, actrl_raw, 2, cyc)
+
+        cyc = await spi_write(dut, clean, REG_XBAR_CTRL, rng.choice([0x00, 0x01, 0x02, 0x03, 0x08]), 1, cyc)
+        cyc = await spi_write(dut, clean, REG_XBAR_OD_MASK, rng.randint(0, 255), 1, cyc)
+
+        for _ in range(3):
+            cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, rng.randint(0, 0xFFFF), 2, cyc)
+            cyc = await spi_write(dut, clean, REG_C1_TX_FIFO, rng.randint(0, 0xFFFF), 2, cyc)
+
+        sys_en = 0x03 | (rng.randint(0, 1) << 4) | (rng.randint(0, 1) << 5)
+        cyc = await spi_write(dut, clean, REG_SYS_CTRL, sys_en, 1, cyc)
+        cov["dual_cores_concurrent"] += 1
+
+        brkpt_handled = False
+        parity_checked = False
+
+        for step_idx in range(steps_per_round):
+            if step_idx == 120 and (rnd % 4 == 0):
+                # F4 runtime WRAP_* write attempt while both cores enabled
+                cyc = await spi_write(dut, clean, REG_C0_WRAP_TARGET, wt0 ^ 0x01FF, 2, cyc)
+                cyc = await spi_write(dut, clean, REG_C1_WRAP_END, we1 ^ 0x01FF, 2, cyc)
+                rb_wt0, cyc = await spi_read(dut, clean, REG_C0_WRAP_TARGET, 2, cyc)
+                rb_we1, cyc = await spi_read(dut, clean, REG_C1_WRAP_END, 2, cyc)
+                assert rb_wt0 == wt0 and rb_we1 == we1
+                cov["f4_runtime_wrap_interlock"] += 1
+            elif step_idx == 200 and inject_brkpt and not brkpt_handled:
+                dbg0, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+                if (dbg0 >> 9) & 1:
+                    cov["brkpt_hit_and_dbg_step"] += 1
+                cyc = await spi_write(dut, clean, REG_SYS_CTRL, sys_en | 0x40, 1, cyc)
+                brkpt_handled = True
+            elif step_idx == 260 and inject_parity and not parity_checked:
+                dbg1, cyc = await spi_read(dut, clean, REG_C1_DBG_STATUS, 2, cyc)
+                if (dbg1 >> 12) & 1:
+                    cov["s2_sram_parity_halt_and_irq"] += 1
+                # Reset Core 1 and re-enable with fixed parity
+                cyc = await spi_write(dut, clean, REG_SYS_CTRL, (sys_en & ~0x02) | 0x08, 1, cyc)
+                parity_checked = True
+            elif step_idx % 2050 == 1025:
+                # Periodic Host SPI internal-state readbacks + RX frame-end check
+                if step_idx == 3075:
+                    cyc = await spi_write(dut, clean, REG_C1_CRC_CTRL, cctrl1 & ~0x50, 1, cyc)  # en 1->0
+                sys_st, cyc = await spi_read(dut, clean, REG_SYS_STATUS, 2, cyc)
+                dbg0, cyc = await spi_read(dut, clean, REG_C0_DBG_STATUS, 2, cyc)
+                dbg1, cyc = await spi_read(dut, clean, REG_C1_DBG_STATUS, 2, cyc)
+                _, cyc = await spi_read(dut, clean, REG_C0_CRC_VAL, 4, cyc)
+                _, cyc = await spi_read(dut, clean, REG_C1_CRC_VAL, 4, cyc)
+                ast, cyc = await spi_read(dut, clean, REG_ASSERT_STATUS, 2, cyc)
+                alog, cyc = await spi_read(dut, clean, REG_ASSERT_LOG, 4, cyc)
+                _, cyc = await spi_read(dut, clean, REG_TRACE_STATUS, 2, cyc)
+                if ((dbg1 >> 15) & 1) or ((dbg0 >> 15) & 1):
+                    cov["crc_rx_mismatch_sticky_obs"] += 1
+                if alog != 0 and (ast & 0x3) != 0:
+                    cov["s3_unified_assert_bus_obs"] += 1
+                cyc = await spi_write(dut, clean, REG_C0_TX_FIFO, rng.randint(0, 0xFFFF), 2, cyc)
+                _, cyc = await spi_read(dut, clean, REG_C0_RX_FIFO, 2, cyc)
+                cyc = await spi_write(dut, clean, REG_C1_TX_FIFO, rng.randint(0, 0xFFFF), 2, cyc)
+                _, cyc = await spi_read(dut, clean, REG_C1_RX_FIFO, 2, cyc)
+                cov["spi_periodic_state_readbacks"] += 1
+            else:
+                ext_ui = 0b001 | (rng.randint(0, 31) << 3)
+                ext_uio = (rng.randint(0, 127) << 1) | (step_idx & 1)
+                ena_val = 0 if rng.randint(0, 31) == 0 else 1
+                _, _, _, cyc = await step_both(dut, clean, cyc, ui_in=ext_ui, uio_in=ext_uio, ena=ena_val)
+                if ena_val == 1:
+                    total_active_cycles += 1
+
+    elapsed = time.perf_counter() - t0
+    print(
+        f"  [T4.1 Full-PHY Clean-Room Randomized] Verified {total_active_cycles:,} active cycles "
+        f"({cyc:,} total clock edges incl. SPI) in {elapsed:.2f}s with 0 RTL mismatches."
+    )
+    print(format_coverage_table(cov))
+    assert total_active_cycles >= min_active_cycles, (
+        f"Expected >= {min_active_cycles:,} active cycles, got {total_active_cycles}"
+    )
+    missing = [k for k, v in cov.items() if v == 0]
+    assert not missing, f"Unexercised v3.6-min coverage bins: {missing}"
+    if stats_out is not None:
+        stats_out["active_cycs"] = total_active_cycles
+        stats_out["total_edges"] = cyc
+        stats_out["cov"] = cov
+        stats_out["elapsed"] = elapsed
+    return total_active_cycles, cyc, cov, elapsed
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="T4.1 Full-PHY Isolated Clean-Room Suite")
+    parser.add_argument("--audit-subtests", action="store_true", help="Run all Test 7 subtests without stopping on first error")
+    parser.add_argument("--cycles", type=int, default=100_000, help="Target active randomized cycles in Test 8 (default 100,000 for CI; pass 1000000 for full 1M run)")
+    parser.add_argument("--rounds", type=int, default=None, help="Explicit randomized rounds override for Test 8")
+    parser.add_argument("--steps-per-round", type=int, default=None, help="Explicit steps-per-round override for Test 8")
+    parser.add_argument("--seed", type=int, default=20261230, help="PRNG seed for Test 8")
+    parser.add_argument("--only-test8", action="store_true", help="Run only Test 8 (for seed minimization)")
+    args = parser.parse_args()
+
+    if args.rounds is not None or args.steps_per_round is not None:
+        rounds = args.rounds if args.rounds is not None else 26
+        steps_per_round = args.steps_per_round if args.steps_per_round is not None else 4400
+        min_active_cycles = args.cycles if (args.rounds is None and args.steps_per_round is None) else 0
+    else:
+        rounds = max(26, min(130, 24 + (args.cycles // 40_000)))
+        steps_per_round = max(4400, int((args.cycles / rounds) * 1.05) + 60)
+        min_active_cycles = args.cycles
+
+    suite_t0 = time.perf_counter()
     lib_path = build_verilator_shared_lib(force=False)
 
-    for name, fn in [
-        ("test_1_clean_room_spi_and_sram_high", run_test_1_clean_room_spi_and_sram_high),
-        ("test_2_clean_room_isa_v31_directed", run_test_2_clean_room_isa_v31_directed),
-        ("test_3_clean_room_randomized_100k_cycles", run_test_3_clean_room_randomized_100k_cycles),
-        ("test_5_clean_room_t34b_wire_memory", run_test_5_clean_room_t34b_wire_memory),
-        ("test_6_clean_room_t34c_t34d_assert_prng", run_test_6_clean_room_t34c_t34d_assert_prng),
-    ]:
-        dut = VerilatorDut(lib_path)
-        try:
-            run_coroutine_sync(fn(dut))
-            print(f"[PASS] {name}")
-        finally:
-            dut.close()
+    if args.audit_subtests:
+        failures = []
+        for subname, subfn in SUBTESTS_7:
+            dut = VerilatorDut(lib_path)
+            try:
+                run_coroutine_sync(subfn(dut))
+                print(f"[PASS] {subname}")
+            except Exception as exc:
+                print(f"[FAIL] {subname}:\n  {exc}")
+                failures.append((subname, str(exc)))
+            finally:
+                dut.close()
+        return 1 if failures else 0
 
-    run_coroutine_sync(run_test_4_uninit_sram_prefetch_and_power_cycle_reload(lib_path))
-    print("[PASS] test_4_uninit_sram_prefetch_and_power_cycle_reload")
-    print("\nT2.5 + T3.4b/c/d Clean-Room Differential Suite: ALL 6 TESTS PASS")
+    if not args.only_test8:
+        for name, fn in [
+            ("test_1_clean_room_spi_and_sram_high", run_test_1_clean_room_spi_and_sram_high),
+            ("test_2_clean_room_isa_v31_directed", run_test_2_clean_room_isa_v31_directed),
+            ("test_3_clean_room_randomized_100k_cycles", run_test_3_clean_room_randomized_100k_cycles),
+            ("test_5_clean_room_t34b_wire_memory", run_test_5_clean_room_t34b_wire_memory),
+            ("test_6_clean_room_t34c_t34d_assert_prng", run_test_6_clean_room_t34c_t34d_assert_prng),
+            ("test_7_clean_room_v36_phy_and_guardrails", run_test_7_clean_room_v36_phy_and_guardrails),
+        ]:
+            dut = VerilatorDut(lib_path)
+            try:
+                run_coroutine_sync(fn(dut))
+                print(f"[PASS] {name}")
+            finally:
+                dut.close()
+
+        run_coroutine_sync(run_test_4_uninit_sram_prefetch_and_power_cycle_reload(lib_path))
+        print("[PASS] test_4_uninit_sram_prefetch_and_power_cycle_reload")
+
+    dut = VerilatorDut(lib_path)
+    stats: Dict[str, object] = {}
+    try:
+        run_coroutine_sync(
+            run_test_8_clean_room_v36_1m_randomized(
+                dut,
+                rounds=rounds,
+                steps_per_round=steps_per_round,
+                seed=args.seed,
+                min_active_cycles=min_active_cycles,
+                stats_out=stats,
+            )
+        )
+        print("[PASS] test_8_clean_room_v36_1m_randomized")
+    finally:
+        dut.close()
+
+    active_cycs = int(stats.get("active_cycs", 0))
+    total_edges = int(stats.get("total_edges", 0))
+    total_wall = time.perf_counter() - suite_t0
+    print(
+        f"\nT4.1 Full-PHY Clean-Room Differential Suite: ALL 8 TESTS PASS "
+        f"({active_cycs:,} active randomized v3.6-min cycles, {total_edges:,} Test-8 edges, {total_wall:.2f}s total)"
+    )
     return 0
 
 

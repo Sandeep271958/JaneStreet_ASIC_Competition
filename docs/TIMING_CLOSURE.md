@@ -6,7 +6,7 @@
 **Target Clock Frequency:** **60.0 MHz** (`CLOCK_PERIOD = 16.667 ns`, matched to RP2350 demo board `120 MHz / 2` integer PLL)
 
 > [!NOTE]
-> **Active Sign-Off & `T3.5` Green Baseline (Dec 25, 2026 — See §§6.6–6.19):** Sections 1–6.4 record Sprint S1 (`v2.0`) timing-closure history; **Section 6.6** records the Sprint S2 (`v3.1-t26-green`) **`66.40 MHz`** `3× 512×32` SRAM sign-off (`Run 49263969836`); **Section 6.7** records `T3.4a-GDS` (`Run 50148582413`, `64.03 MHz`); and **Section 6.19** records the **feature-complete U-PLSE v3.5 `T3.5` green sign-off (now merged on `main`, `v3.5-t35-green`, Commit `5f22321`, Run `51819115355`, `60.85 MHz`, `0` viols, `precheck` PASS, `45/45` `gl_test`)**.
+> **Active Sign-Off & `v3.6` Green Sign-Off (Dec 29, 2026 — See §§6.6–6.21):** Sections 1–6.4 record Sprint S1 (`v2.0`) timing-closure history; **Section 6.6** records the Sprint S2 (`v3.1-t26-green`) **`66.40 MHz`** `3× 512×32` SRAM sign-off (`Run 49263969836`); **Section 6.7** records `T3.4a-GDS` (`Run 50148582413`, `64.03 MHz`); **Section 6.19** records the protected `main` baseline **U-PLSE v3.5 (`v3.5-t35-green`, Commit `5f22321`, Run `51819115355`, `60.85 MHz`)**; and **Section 6.21** records the **100% GREEN U-PLSE v3.6 milestone (`v3.6-t36b-green`, branch `s3/uplse-v36`, Silicon Commit `7ce2d3f`, Attempt #17 Run `52513514220`, `65.25 MHz` `nom_slow` / `+1.3422 ns` setup, `+0.2116 ns` `nom_fast` hold, `68.57%` `Metal3` `0/0/0` ovf, `93,578` GPL pins, `0` DRC/LVS/slew/cap/antenna/overlap, `0.508 mV` IR drop, `precheck` PASS, `49/49` `gl_test` PASS — all pre-silicon metrics simulated, nominal-RC; see [`docs/MILESTONE_V36_GREEN.md`](MILESTONE_V36_GREEN.md))**.
 
 ---
 
@@ -385,5 +385,144 @@ Before starting `T3.4b–T3.4d` (`pe_trace`, `pe_assert`, `pe_prng`), we ran `gd
   | **PDN / Worst-Case IR Drop (`PSM-0040`)** | **ALL connected** / **`1.28 mV`** (`VPWR`), **`0.529 mV`** (`VGND`) |
   | **GRT Congestion / Final Routed Wirelength** | **`0/0/0` ovf** (`M2 58.47%`, `M3 71.17%`, `M4 11.91%`, `3,067,783 µm` GRT) / **`2,438,200 µm`** final |
   | **Stdcells / Utilization** | **`35,902`** stdcells (`60.03%` total / `50.16%` stdcell util) |
+
+### 6.20 Phase 1B v3.6 GDS Attempts #1–#5 Forensics (`s3/uplse-v36`, `GRT-0116` Cliff — Gate 2 Pause)
+
+All pre-silicon metrics below are **simulated** (LibreLane / OpenROAD `ihp-sg13cmos5l`, Floorplan S2-wide, `11.0 ns` PnR clock, `16.667 ns` / `60.0 MHz` sign-off SDC). All 5 Phase 1B `gds.yaml` attempts fast-failed at `41-openroad-globalrouting` (`GRT-0116`):
+
+| Metric (Simulated) | `v3.5-t35-green` (`51819115355`, `5f22321`) | Att #1 (`51994007885`, `bb97684`) | Att #2 (`51998730422`, `7fc4ea3`) | Att #3 (`52005465272`, `d7af508`) | Att #4 (`52057083432`, `be27795`) | **Att #5 (`52060911303`, `7a08410`)** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`GRT_ADJUSTMENT`** | `0.16` | `0.16` | `0.15` | `0.16` | `0.16` | `0.16` |
+| **Yosys Cells / FFs / Area** | `26,543` / `2,962` / `372.8k µm²` | `27,324` / `3,076` / `383.1k µm²` | `27,114` / — / — | `27,287` / `3,054` / `382.1k µm²` | `26,847` / `3,003` / `375.6k µm²` | **`26,582` / `2,975` / `373.4k µm²`** |
+| **GPL Pins / `InitPlace` HPWL** | `98,672` / `752.1k µm` | `101,156` / `750.3k µm` | `100,675` / — | `101,202` / — | `99,521` / `775.5k µm` | **`98,779` / `745.3k µm`** |
+| **GPL `Iter-1` Ovf / Iters / Infl / HPWL** | `64.82` / `10` / `+8.81%` / `1,517k` | `46.12` / `11` / `+8.08%` / `1,511k` | — / `25` / — / — | `72.11` / `13` / `+13.07%` / `1,575k` | `92.97` / `16` / `+20.96%` / `1,613k` | **`83.63` / `13` / `+14.65%` / `1,565k`** |
+| **Post-CTS Resizer `WNS0 -> WNSf` / `sbuf` / `rsz`** | `-5.275 -> -0.747` / `201` / `626` | `-6.309 -> -1.011` / `373` / `877` | `-5.867 -> ?` / `309` / `764` | `-5.101 -> ?` / `345` / `784` | `-7.184 -> ?` / `485` / `1,177` | **`-6.521 -> -1.856` / `299` / `822`** |
+| **Pre-GRT `dpl_WL` / `STAMidPNR-2` `WS` (`r2r`)** | `2,095k` / `+2.720` (`+3.867`) | `2,101k` / `+2.701` (`+3.475`) | — | `~2,175k` / — | `2,222k` / `+2.74` (—) | **`2,175k` / `+2.636` (`+2.742`)** |
+| **GRT `Metal3` % / Total Ovf / WL** | **`72.39%` (`71.17%` post) / `0` / `3,131k`** | `73.31%` / `26` (`H=1`) / `3,290k` | `77.68%` / `1,419` / — | `76.38%` / `708` (`H=2`) / — | `77.56%` / `254` (`H=2`) / `3,731k` | **`75.67%` / `110` (`M2:10, M3:100, H=2`) / `3,445k`** |
+
+- **Key Diagnostic Finding:** `7a08410` (`BUG-42` `v3.6-ultra-lean`) matched `v3.5`'s exact footprint (`+39` cells, `+107` pins, `-120` high-fanout pins `fo>=15`, `-6.8k µm` shorter `InitialPlace`). Thus the bottleneck is **not** raw cell count, but the **`72.39%` `Metal3` (`86.2%` raw track) cliff** under `GRT_ADJUSTMENT: 0.16` combined with Nesterov global-placement inflation sensitivity and the remaining `v3.6` cross-module star wiring (`c0/c1_eff_reg_oe[7:0]` 16 wires + 4 `pe_assert` reflex hooks).
+- **Attempt #5 `STAMidPNR-2` (`nom_typ`) Worst Paths:** `(* keep *)`-only STA Fix #1 kept `word_buf` out of the Top-15; worst path was `ena -> u_host_spi.cs_n_sync_raw_q[1] -> sw_rst (_05430_, 110 pins) -> u_core -> uio_out[7]` (`+2.636 ns` MET), and worst reg-to-reg path was `c0_plse_bit_clks[3] -> u_core0.prefetch_pc_unused[6]` (`+2.742 ns`, `-1.124 ns` vs `v3.5`'s `+3.867 ns`).
+- **Status (Superseded by §6.21):** After pausing at Gate 2, Claude Opus Thinking authorized **Option 2 (`v3.6-min`, `BUG-43`)**. See **§6.21** for Attempts `#6–#17` and the **100% GREEN U-PLSE v3.6 Sign-Off** (`7ce2d3f`, Run `52513514220`, [`docs/gate_packets/gate_2.md`](gate_packets/gate_2.md)).
+
+### 6.21 Phase 1B `v3.6-min` GDS Closure (Attempts `#6–#17`, `BUG-43..BUG-54`) & **100% GREEN Sign-Off** (`7ce2d3f`, Run `52513514220`)
+
+All pre-silicon synthesis, placement, routing, STA, IR-drop, DRC/LVS, and simulation numbers below are **simulated** (LibreLane 3.1 / OpenROAD `ihp-sg13cmos5l`, Floorplan S2-wide, `11.0 ns` P&R clock, `16.667 ns` / `60.0 MHz` sign-off SDC). **RC Corner Note:** LibreLane 3.1 `ihp-sg13cmos5l` OpenRCX sign-off produces **nominal-RC** corners only (`nom_slow_1p08V_125C`, `nom_typ_1p20V_25C`, `nom_fast_1p32V_m40C`); separate `min`/`max` RC corners are not produced by this PDK flow.
+
+**Closure Progression Summary (`BUG-43..BUG-54`):**
+1. **`BUG-43` (`7e93398`, Att #6 `52118616214`) & `BUG-44` (`ece646a`, Att #7 `52139453358`):** Stripped 27 cross-module reflex/overlap star wires (`v3.6-min`) dropping strictly below `v3.5` (`110 -> 3` GRT ovf), then applied 6 bit-exact RTL compactions (`pe_fifo`, `pe_core`, `pe_plse`, `pe_trace`, `pe_assert`, `pe_host_spi`), cracking `Metal3` (`70.19%`, `0/0/0` GRT ovf, `0` DRC/LVS/Antenna/Overlap/Hold/Slew/Cap).
+2. **`BUG-45..BUG-49` (Att `#8–#12`):** Eliminated `will_consume_stream` false timing arc (`pe_trace`), redundant `ena &&` gates (`pe_host_spi`, `pe_core`), `read_reg_mux` comparators (`pe_host_spi`), and OpenROAD `BufferMove`'s 325 pathological `rebuffer` daisy-chains via **`"PL_RESIZER_SETUP_BUFFERING": false`** & **`"GRT_RESIZER_SETUP_BUFFERING": false`** in `src/config.json`, plus split `pe_shifter` RX→TX arc (`osr_comp_shr` / `isr_comp_shl`).
+3. **`BUG-50` (`fa28c62`, Att #13) & `BUG-51` (`8c18a1c`, Att #14 `52397272370`):** Extracted lean write-enable, `ena`-free `module pe_core_exec` (`"SYNTH_KEEP_HIERARCHY_MODULES": ["pe_core_exec"]`) preventing Yosys/ABC `AREA 2` from folding `ena` into `comb_execute` while shrinking synthesis to `25,080` cells / `92,909` pins (`0/0/0` GRT ovf in `12 s`, `Metal3 = 69.10%`, `0` DRC/LVS/Hold/`ena` viols).
+4. **`BUG-52` (`c1e7746`, Att #15 `52420905516`):** Severed `core_add_sub` from `comb_pin_apply`/`branch_target`/`plse_set_bypass_val` (`fast_pin_data[14:0]`), replaced serial `eff_in_c`/`comp_c` in `pe_core.sv` & `pe_shifter.sv`, Shannon-factored late `marker_any` out of `pe_trace.sv`, and restored `11.0 ns` in `src/constraint_pnr.sdc` — jumping `nom_slow` setup to `+1.2837 ns` (`65.00 MHz`, `0` viols) and leaving only `1` post-DRT antenna net (`c1_stalled` / `hold8360/A`, `Metal2 = 231.74 > 200.00`).
+5. **`BUG-53` (`1e39164`, Att #16 `52479186374`) → `BUG-54` (`7ce2d3f`, Att #17 `52513514220`):** `.def` forensics proved post-DRT `Metal3`-bridged diodes (`Via2 -> Metal3 -> Via2`) could not discharge `hold8360/A`'s `125.16 µm` continuous `Metal2` trunk during `Metal2` etching. Adding **`"+OpenROAD.ResizerTimingPostGRT": "OpenROAD.RepairAntennasPostGRT"`** (and restoring `DRT_ANTENNA_REPAIR_ITERS: 3`, `DRT_ANTENNA_REPAIR_MARGIN: 15`) ran `47-openroad-repairantennaspostgrt-1` **after** `ResizerTimingPostGRT`, clearing `80 -> 0` antenna violations (`33` `GRT-0302` jumpers on `30` nets + `65` diodes + `1` final jumper) **before** `DetailedRouting`.
+
+**Verified Head-to-Head Sign-Off Table (`v3.5-t35-green` vs. `v3.6-min` Attempt #17, Simulated):**
+
+| Metric / Sign-Off Gate | `AGENTS.md` Target | `v3.5-t35-green` (`51819115355`, `5f22321`) | **v3.6-min Att #17 (`52513514220`, `7ce2d3f`)** | Delta vs. `v3.5` |
+| :--- | :---: | :---: | :---: | :---: |
+| **`docs.yaml` / `test.yaml` Workflows** | PASS | PASS (`51819115408` / `51819115444`) | **PASS (`52512646158` / `52512646167`)** | Clean |
+| **`gds.yaml` → `Build GDS` + `check_gds_signoff.py`** | PASS (`0` errors) | PASS (`3h02m`) | **PASS (`2h38m10s`, `flow__errors__count = 0`)** | `-24m` |
+| **`gds.yaml` → Tiny Tapeout `precheck`** | PASS | PASS (`9m03s`) | **PASS (`8m47s`, artifact `18153506661`)** | `-16s` |
+| **`gds.yaml` → Gate-Level Sim (`gl_test`)** | 100% PASS | `45/45` PASS (`25m33s`) | **`49/49` PASS (`20m27s`, `38.71 ms`, art `18154163209`)** | `+4` v3.6 tests |
+| **`nom_slow_1p08V_125C` Setup WS (`F_max`)** | `>= +0.5 ns` (`+0.8–1.2` tgt) | `+0.232 ns` (`60.85 MHz`) | **`+1.3422 ns` (`65.25 MHz` core r2r Fmax, `0` viols)** | **`+1.110 ns` (`+4.40 MHz`)** |
+| **`nom_slow_1p08V_125C` Hold WS** | `>= 0` (`0` viols) | `+0.469 ns` | **`+0.5397 ns` (`+0.6268 ns` r2r, `0` viols)** | `+0.071 ns` |
+| **`nom_typ_1p20V_25C` Setup WS (`F_max`)** | `>= 0` | `+5.515 ns` (`97.63 MHz`) | **`+6.9099 ns` (`103.25 MHz` r2r, `0` viols)** | **`+1.395 ns`** |
+| **`nom_typ_1p20V_25C` Hold WS** | `>= 0` | `+0.302 ns` | **`+0.3620 ns` (`0` viols)** | `+0.060 ns` |
+| **`nom_fast_1p32V_m40C` Setup WS (`F_max`)** | `>= 0` | `+8.135 ns` (`147.89 MHz`) | **`+9.2095 ns` (`154.85 MHz` r2r, `0` viols)** | **`+1.075 ns`** |
+| **`nom_fast_1p32V_m40C` Hold WS** | `>= +0.15 ns` | `+0.158 ns` | **`+0.2116 ns` (`0` viols)** | **`+0.054 ns`** |
+| **Yosys Cells / FFs / Area** | — | `26,543` / `2,962` / `372.8k µm²` | **`25,174` / `2,964` / `363,588 µm²`** | **`-1,369` cells (`-9.2k µm²`)** |
+| **GPL Pins / Final HPWL** | `<= 98,000` pins | `98,672` / `1,517k µm` | **`93,578` / `1,394,005 µm`** | **`-5,094` pins (`-123k µm`)** |
+| **GRT `Metal3` % / Overflow** | `<= 72%`, `0` ovf | `71.17%` post (`72.39%` init) / `0` | **`68.57%` (`0/0/0` ovf in `13 s`)** | **`-2.60%` (`-3.82%` init)** |
+| **GRT `Metal2` / `Metal4` / Total %** | — | `58.47%` / `11.91%` / `49.73%` | **`55.05%` / `10.16%` / `47.13%`** | Cleaner on all layers |
+| **Final Stdcells / Util (Total / Stdcell)** | — | `35,902` (`60.03%` / `50.16%`) | **`34,569` (`59.81%` / `49.89%`)** | **`-1,333` stdcells** |
+| **Final DRT Wirelength / Vias** | — | `2,438,200 µm` / — | **`2,275,981 µm` / `273,389` vias** | **`-162,219 µm`** |
+| **Antenna Diodes / `GRT-0302` Jumpers** | `0` viols | `0` viols | **`238` `antennanp` / `59` jumpers (`0` viols)** | Clean |
+| **DRT DRC / KLayout DRC / LVS / Ant / Overlap** | `0` all | `0 / 0 / 0 / 0 / 0` | **`0 / 0 / 0 / 0 / 0`** | Clean |
+| **Max Slew / Max Cap / Disconn / Flow Err** | `0` all | `0 / 0 / 0 / 0` | **`0 / 0 / 0 / 0`** | Clean |
+| **Soft Fanout (`antennanp` Liberty load)** | `<= 15` | `2` | **`2` (`<= 15`)** | Unchanged |
+| **PDN (`PSM-0040`) `VPWR` / `VGND` IR Drop** | `100%` connected | `1.28 mV` / `0.529 mV` | **`0.508 mV` (`0.04%`) / `0.399 mV` (`0.03%`)** | **`-60%` VPWR drop** |
+
+- **Top `nom_slow` Setup Paths (`61-openroad-stapostpnr/nom_slow_1p08V_125C/max.rpt`, Simulated):**
+  - Path `#1`: `u_core1.exec_pending -> _42209_` (**`+1.3422 ns` MET**, `16.1187 ns` arrival vs `17.4610 ns` required).
+  - Path `#2`: `_42180_ -> _41347_` (`+1.6234 ns`); Paths `#3..#10`: `+1.6393..+1.7677 ns`.
+  - First `ena` path: Rank **`#294`** (`ena -> _43077_`, **`+3.0329 ns` MET**). Zero Host SPI `word_buf` or `u_sram_*` paths near critical.
+  - Worst `nom_fast` hold path: `u_core0.u_fetch.skid0_q[21] -> _43039_` (**`+0.2116 ns` MET**).
+- **Status:** Tagged **`v3.6-freeze-candidate`** (silicon `7ce2d3f`) & **`v3.6-t36b-green`** ([`docs/MILESTONE_V36_GREEN.md`](MILESTONE_V36_GREEN.md)); Gate 2 audit packet archived at [`docs/gate_packets/gate_2.md`](gate_packets/gate_2.md). `main` (`a595388`) and `v3.5-t35-green` (`9a85fe5` / `b025bc6`) remain untouched; `v3.6-silicon-freeze` will not be tagged until Jan 10, 2027 after Phase 3.
+- **Per-Step Antenna Diode & Jumper Reconciliation (`F-08`, Attempt #17 `52513514220`):**
+  | Flow Step | Margin | Pre-Repair Viols | `GRT-0302` Jumpers | `sg13cmos5l_antennanp` Diodes | Post-Repair Viols |
+  | :--- | :---: | :---: | :---: | :---: | :---: |
+  | `45-openroad-repairantennaspostgrt` | `-ratio_margin 35` | `97` | `25` (`24` nets) | **`86`** | `0` |
+  | `47-openroad-repairantennaspostgrt-1` (`BUG-54`, post-`ResizerTimingPostGRT`) | `-ratio_margin 35` | `80` | `33` (`30` nets) + `1` final = `34` | **`65`** | `0` |
+  | `50-openroad-repairantennaspostdrt` (Iter 0) | `-ratio_margin 15` | `83` | `0` | **`86`** | `1` (`0` DRT DRC) |
+  | `50-openroad-repairantennaspostdrt` (Iter 1) | `-ratio_margin 15` | `1` | `0` | **`1`** | `0` (`0` DRT DRC) |
+  | `50-openroad-repairantennaspostdrt` (Iter 2) | `-ratio_margin 15` | `0` | `0` | **`0`** | `0` |
+  | **Exact Total (`design__instance__count__class:antenna_cell`)** | — | — | **`59` jumpers** | **`86 + 65 + 86 + 1 = 238` diodes** | **`0` final viols** |
+- **Authoritative DRC Gate Rationale (`F-09`, `RUN_MAGIC_DRC: false`):** `src/config.json` sets `RUN_MAGIC_DRC: false` solely because Magic emits known false positives inside the foundry `RM_IHPSG13_1P_512x32_c2_bm_bist` hard SRAM macros. **KLayout IHP DRC (`0` errors) and Tiny Tapeout `precheck` (`PASS`) are the authoritative DRC sign-off gates**, while `ERROR_ON_ILLEGAL_OVERLAPS: true` remains fatal (`magic__illegal_overlap__count = 0`).
+- **Clock & External I/O Note (`F-06`):** `65.25 MHz` (`+1.3422 ns` `nom_slow` setup) is **core r2r Fmax** (post-RCX nominal-RC). External reactive turnaround is governed by Tiny Tapeout mux/pad delay + 2-FF sync + registered crossbar (`~93.3 ns`, `~5.6` cycles @ `60 MHz`); the RP2350 carrier can also clock the die at `48 MHz` (USB FS `4` clk/bit) or `49.152 MHz` (`S/PDIF`/`I2S`) with zero silicon change.
+
+### 6.22 Gate 2 Read-Only PD Sign-Off Proof (Attempt #17 Final ODB/SPEF, `52513514220`)
+
+1. **Complete 318 Pre-Stripe `Checker.PowerGridViolations` Categorization (`21-openroad-generatepdn/{VPWR,VGND}-grid-errors.rpt`):**
+   LibreLane's built-in `Checker.PowerGridViolations` executes **before** `22-project-extendpowerstripes`. Categorizing every single entry confirms **`318 / 318` (`100.0%`) fall strictly inside the 3 `RM_IHPSG13_1P_512x32_c2_bm_bist` macro footprints** and **`0 / 318` (`0.0%`) lie in standard-cell core logic**:
+
+   | Net | Macro / Region | Macro Footprint `(x0..x1, y0..y1) µm` | Violation Type | Layer | Count | Reported Span `(x0..x1, y0..y1) µm` | Covered by `ExtendPowerStripes` |
+   | :--- | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
+   | `VPWR` | `u_sram_imem0` | `(228.16..644.80, 3.78..195.12)` | `Unconnected shape` | `Metal4` | `68` | `(232.42..640.54, 3.78..195.12)` | Yes (`11` stripes) |
+   | `VPWR` | `u_sram_imem0` | `(228.16..644.80, 3.78..195.12)` | `Unconnected instance` | `-` | `1` | `(228.16..644.80, 3.78..195.12)` | Yes (`11` stripes) |
+   | `VPWR` | `u_sram_imem1` | `(1262.24..1678.88, 3.78..195.12)` | `Unconnected shape` | `Metal4` | `68` | `(1266.50..1674.62, 3.78..195.12)` | Yes (`11` stripes) |
+   | `VPWR` | `u_sram_imem1` | `(1262.24..1678.88, 3.78..195.12)` | `Unconnected instance` | `-` | `1` | `(1262.24..1678.88, 3.78..195.12)` | Yes (`11` stripes) |
+   | `VPWR` | `u_sram_trace` | `(1262.24..1678.88, 514.08..705.42)` | `Unconnected shape` | `Metal4` | `68` | `(1266.50..1674.62, 514.08..705.42)` | Yes (`11` stripes) |
+   | `VPWR` | `u_sram_trace` | `(1262.24..1678.88, 514.08..705.42)` | `Unconnected instance` | `-` | `1` | `(1262.24..1678.88, 514.08..705.42)` | Yes (`11` stripes) |
+   | `VGND` | `u_sram_imem0` | `(228.16..644.80, 3.78..195.12)` | `Unconnected shape` | `Metal4` | `36` | `(238.04..634.92, 3.78..195.12)` | Yes (`11` stripes) |
+   | `VGND` | `u_sram_imem0` | `(228.16..644.80, 3.78..195.12)` | `Unconnected instance` | `-` | `1` | `(228.16..644.80, 3.78..195.12)` | Yes (`11` stripes) |
+   | `VGND` | `u_sram_imem1` | `(1262.24..1678.88, 3.78..195.12)` | `Unconnected shape` | `Metal4` | `36` | `(1272.12..1669.00, 3.78..195.12)` | Yes (`11` stripes) |
+   | `VGND` | `u_sram_imem1` | `(1262.24..1678.88, 3.78..195.12)` | `Unconnected instance` | `-` | `1` | `(1262.24..1678.88, 3.78..195.12)` | Yes (`11` stripes) |
+   | `VGND` | `u_sram_trace` | `(1262.24..1678.88, 514.08..705.42)` | `Unconnected shape` | `Metal4` | `36` | `(1272.12..1669.00, 514.08..705.42)` | Yes (`11` stripes) |
+   | `VGND` | `u_sram_trace` | `(1262.24..1678.88, 514.08..705.42)` | `Unconnected instance` | `-` | `1` | `(1262.24..1678.88, 514.08..705.42)` | Yes (`11` stripes) |
+   | **Both** | **Non-SRAM stdcell core** | All other core coordinates | — | — | **`0`** | — | N/A (`0.0%`) |
+   | **Total** | — | — | **`207` `VPWR` + `111` `VGND`** | — | **`318`** | **100.0% inside 3 SRAM macros** | **All 33+33 columns replaced** |
+
+   - Step `22-project-extendpowerstripes` places `11` `VPWR` + `11` `VGND` full-height `Metal4` stripes across each SRAM footprint (`41` `VPWR` + `41` `VGND` final full-height stripes; `1` partial-height `VGND` stripe at `x=1704.96 µm` extended full-height with `+38` rail via stacks).
+
+2. **Vectorless IR-Drop Assumptions (`62-openroad-irdropreport` & `61-openroad-stapostpnr/*/power.rpt`):**
+   - `62-openroad-irdropreport` evaluated **`nom_typ_1p20V_25C`** (`1.20 V` `VPWR`, `0.00 V` `VGND`) against **`src/constraint_pnr.sdc` (`11.0 ns` = `90.9 MHz`, 1.51× conservative vs `60.0 MHz`)** using OpenSTA **default vectorless switching activity** (no VCD/SAIF): total power **`33.0 mW`** (`3.30e-02 W`) → `VPWR` worst drop **`0.508 mV` (`0.04%`, avg `0.108 mV`)**, `VGND` worst drop **`0.399 mV` (`0.03%`, avg `0.106 mV`)**.
+   - At sign-off **`60.0 MHz`** (`src/constraint.sdc`, `61-openroad-stapostpnr/*/power.rpt`), vectorless total power is: `nom_typ` = **`21.83 mW`** (`15.02 mW` internal `68.8%` / `6.77 mW` switching `31.0%` / `0.033 mW` leakage `0.1%`), `nom_slow` = **`17.37 mW`**, `nom_fast` = **`27.23 mW`**.
+
+3. **Final-ODB Post-Stripe `check_power_grid` Verification (`tools/check_gds_signoff.py --require-odb-pg`, CI `52599717582`, Job `162762153807`):**
+   - Executed read-only in `ghcr.io/librelane/librelane:3.1.0` directly on Attempt #17's final post-stripe database (`runs/wokwi/final/odb/tt_um_sandeep271958_uplse.odb`):
+     - `[INFO PSM-0040] All shapes on net VPWR are connected.`
+     - `[INFO PSM-0040] All shapes on net VGND are connected.`
+     - **`0` unconnected shapes, `0` `PSM-*` errors (`SIGNOFF GATE PASSED`)** — independently confirming the post-stripe `OpenROAD.IRDropReport` result.
+
+4. **Read-Only OpenSTA 3.1.0 Timing Derate Sensitivity (`tools/sta_derate_audit.py`, CI `52599717582`, Job `162762153807`, `src/constraint.sdc` `16.667 ns` / `60.0 MHz`, Attempt #17 Post-RCX SPEF/Netlist, Simulated, Nominal-RC):**
+   - Executed read-only on `runs/wokwi/final/nl/tt_um_sandeep271958_uplse.nl.v` + `runs/wokwi/final/spef/nom/tt_um_sandeep271958_uplse.nom.spef` using exact Attempt #17 PDK Liberty corners (`e73adb4045731ddec21634146d536380057f6a26`):
+
+   | Corner | Early / Late Derate | Full Setup WNS (`Fmax`) | Setup TNS | Full Hold WNS | Hold TNS |
+   | :--- | :---: | :---: | :---: | :---: | :---: |
+   | `nom_slow_1p08V_125C` | `1.00/1.00` | **`+1.3422 ns`** (`65.25 MHz`) | `+0.0000 ns` | **`+0.5397 ns`** | `+0.0000 ns` |
+   | `nom_slow_1p08V_125C` | `0.95/1.05` | **`+0.5080 ns`** (`61.89 MHz`) | `+0.0000 ns` | **`+0.4034 ns`** | `+0.0000 ns` |
+   | `nom_slow_1p08V_125C` | `0.90/1.10` | **`-0.3261 ns`** (`58.85 MHz`) | `-0.3517 ns` | **`+0.2657 ns`** | `+0.0000 ns` |
+   | `nom_typ_1p20V_25C` | `1.00/1.00` | **`+6.9099 ns`** (`102.49 MHz`) | `+0.0000 ns` | **`+0.3620 ns`** | `+0.0000 ns` |
+   | `nom_typ_1p20V_25C` | `0.95/1.05` | **`+6.4519 ns`** (`97.89 MHz`) | `+0.0000 ns` | **`+0.2812 ns`** | `+0.0000 ns` |
+   | `nom_typ_1p20V_25C` | `0.90/1.10` | **`+5.9224 ns`** (`93.07 MHz`) | `+0.0000 ns` | **`+0.1693 ns`** | `+0.0000 ns` |
+   | `nom_fast_1p32V_m40C` | `1.00/1.00` | **`+9.2095 ns`** (`134.09 MHz`) | `+0.0000 ns` | **`+0.2116 ns`** | `+0.0000 ns` |
+   | `nom_fast_1p32V_m40C` | `0.95/1.05` | **`+8.9492 ns`** (`129.57 MHz`) | `+0.0000 ns` | **`+0.1559 ns`** | `+0.0000 ns` |
+   | `nom_fast_1p32V_m40C` | `0.90/1.10` | **`+8.6888 ns`** (`125.34 MHz`) | `+0.0000 ns` | **`+0.0931 ns`** | `+0.0000 ns` |
+
+   - **Baseline Cross-Check:** `1.00/1.00` matches official `STAPostPNR` (`60-summary.rpt`) with **`delta = +0.0000 ns`** on both `nom_slow` setup (`+1.3422 ns`, worst path is core r2r `_42704_ -> _42209_`) and `nom_fast` hold (`+0.2116 ns`). *(Note: `sta_derate_audit.py`'s secondary `report_checks -from [all_registers]` regex column is omitted above; `Full Setup WNS` / `Full Hold WNS` from `report_worst_slack` are authoritative.)*
+   - **OCV Assessment:** Under **±5% OCV (`0.95/1.05`)**, all 3 nominal-RC corners remain strictly positive (`+0.5080 ns` worst setup, `+0.1559 ns` worst hold, `0.0000 ns` TNS). Under aggressive **±10% OCV (`0.90/1.10`)**, hold remains positive everywhere (`+0.0931 ns` `nom_fast`) while `nom_slow` setup reaches `58.85 MHz` (`-0.3261 ns` WNS, `-0.3517 ns` TNS; easily absorbed by `48`/`49.152 MHz` clock-as-parameter if needed).
+
+### 6.23 Step 1 — `T5.3` Random-Init 4-State GLS & Post-Route SDF Timing Box (`test.yaml` Run `53162479764`, Job `164625995945`)
+
+Executed on frozen Attempt #17 flattened post-PnR netlist `de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d` (`7ce2d3f`, artifact `t53-gl-randinit-sdf-report` ID `18410908304`) under Tiny Tapeout Icarus Verilog v13.0 (**simulated**, 4-state, exact Attempt #17 PDK `e73adb4045731ddec21634146d536380057f6a26`):
+
+1. **Random-Init / All-0 / All-1 4-State Sweep (`test/test_random_init_gl.py`, `7 / 7 PASS`):**
+   - All `2,964` sequential instances (`2,938 × sg13cmos5l_dfrbpq_1` + `26 × sg13cmos5l_dfrbpq_2`) force-initialized, released, and verified via `.Q` readback (`2,964/2,964` match across `all0`, `all1`, `seed1..5`, ones counts `0`, `2964`, `1470`, `1485`, `1507`, `1468`, `1463`) before `rst_n = 0`.
+   - Over `20,822` active cycles (`xscrub` + `hw_clear_go` + `UART` `1 Mbps` + `SPI Mode 0` + `firmware_reflex_gl`): **`0` pad X/Z**, **`0` `xscrub` `uio_oe!=0`**, **`0` golden mismatches**, **`2/3` reflex cycles** across all 7 modes (`17.39–17.85s` each).
+
+2. **Post-Route SDF Preflight & `-gspecify -ginterconnect` Run (`test/test_sdf_gls.py`, `SDF_BLOCKED_BY_ICARUS_VPI`):**
+   - `sg13cmos5l_stdcell.v`: `grep -c specify == 84`, `ifndef FUNCTIONAL == 0`, `$setuphold == 55`, `delayed_port_refs == 254`; `dlygate4sd3_1`, `dfrbpq_1`, and `buf_4` all have `specify` blocks.
+   - `nom_slow_1p08V_125C` SDF: `77,690` `INTERCONNECT`, `117,080` `IOPATH`, `44,338` `COND`, `6,370` `neg_setuphold` lines; **`50 / 50`** unique SDF `(IOPATH ...)` `CELLTYPE`s (including `RM_IHPSG13_1P_512x32_c2_bm_bist`) verified with `specify=True`.
+   - Under `iverilog -gspecify -ginterconnect` (unmodified SRAM compiled without `-DFUNCTIONAL`), `0` SDF errors and `0` annotation warnings were emitted, then `vvp` aborted (`rc=-6`, `15.98s`) with `ERROR: NULL handle passed to vpi_scan. vvp: vpi_iter.cc:71: __vpiHandle* vpi_scan(vpiHandle): Assertion '0' failed.`
+   - **Coverage Boundary:** Tiny Tapeout Icarus Verilog v13.0 does not evaluate `$setuphold`/`$recrem`/`$width` timing checks (delayed signals behave as copies). Post-route stdcell + interconnect + SRAM timing closure rests on **OpenSTA 3.1.0** (`+1.3422 ns` `nom_slow` setup / `+0.2116 ns` `nom_fast` hold + ±5%/±10% OCV derates in §6.22), while `T5.2` LEC (`55/55` `eqy` + `3,124/3,124` Yosys comb + `11/11` Hop B modules) proves post-PnR logical equivalence and `T5.3` Random-Init confirms 4-state reset recovery.
 
 > **Local Status Note:** LibreLane / OpenROAD / Magic / KLayout / SymbiYosys PDK tools are not installed in the local macOS development environment; all synthesis, P&R, multi-corner STA, formal proofs (`sby`), and SDF/functional GLS targets run in CI (`gds.yaml` and `test.yaml`).
