@@ -474,7 +474,16 @@ def build_active_vectors(out_hex: Path, out_meta: Path) -> Dict[str, int]:
     return meta
 
 
-def generate_seed_file(num_ffs: int, seed_spec: int | None, out_path: Path) -> int:
+def generate_seed_file(
+    seqs: List[SeqInst],
+    seed_spec: int | None,
+    out_path: Path,
+) -> Tuple[int, List[int]]:
+    num_ffs = len(seqs)
+    rst_pipe_indices: List[int] = []
+    for idx, s in enumerate(seqs):
+        if "rst_sync_pipe" in s.ports.get("Q", ""):
+            rst_pipe_indices.append(idx)
     if seed_spec == 0:
         bits = [0] * num_ffs
     elif seed_spec == 1:
@@ -482,10 +491,17 @@ def generate_seed_file(num_ffs: int, seed_spec: int | None, out_path: Path) -> i
     else:
         rng = random.Random(seed_spec)
         bits = [rng.randint(0, 1) for _ in range(num_ffs)]
+        # Keep rst_sync_pipe[1] seeded to 1 in random modes so releasing RESET_B does
+        # not asynchronously wipe the other ~2,900 FFs during the #2 post-release
+        # readback window before rst_n=0 is asserted. (all0 tests rst_sync_pipe==0.)
+        for idx, s in enumerate(seqs):
+            q_net = s.ports.get("Q", "")
+            if "rst_sync_pipe[1]" in q_net or "rst_sync_pipe[1]" in s.raw_name:
+                bits[idx] = 1
     with out_path.open("w", encoding="utf-8") as fh:
         for b in bits:
             fh.write(f"{b}\n")
-    return sum(bits)
+    return sum(bits), rst_pipe_indices
 
 
 def write_tb_random_init(
@@ -803,11 +819,17 @@ def main() -> int:
         raise RuntimeError(f"iverilog compile failed (rc={cproc.returncode})")
     print(f"[T5.3-RANDINIT] Compiled in {time.monotonic() - t0:.2f}s")
 
+    rst_pipe_info = [
+        (idx, s.raw_name, s.ports.get("Q", ""))
+        for idx, s in enumerate(seqs)
+        if "rst_sync_pipe" in s.ports.get("Q", "") or "rst_sync_pipe" in s.raw_name
+    ]
+    print(f"[T5.3-RANDINIT] rst_sync_pipe FF(s) located: {rst_pipe_info}")
     results: List[Dict[str, object]] = []
     all_pass = True
     for mode_name, seed_spec in SEEDS:
         seed_path = out_dir / f"seed_{mode_name}.bits"
-        target_ones = generate_seed_file(len(seqs), seed_spec, seed_path)
+        target_ones, _ = generate_seed_file(seqs, seed_spec, seed_path)
         t1 = time.monotonic()
         rproc = subprocess.run(
             [

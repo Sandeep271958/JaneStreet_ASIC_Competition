@@ -414,6 +414,7 @@ def yosys_flatten_netlist(
     input_files: List[Path],
     liberty_path: Path | None,
     phys_stubs: Path | None,
+    stub_names: List[str] | None,
     sram_bb: Path,
     out_raw_v: Path,
     out_promoted_v: Path,
@@ -427,6 +428,10 @@ def yosys_flatten_netlist(
             f"read_liberty -ignore_miss_func -ignore_miss_dir -ignore_miss_data_latch {liberty_path}"
         )
     if phys_stubs is not None:
+        if stub_names:
+            # Remove any zero-output physical-only Liberty defs before reading empty stubs
+            for sn in stub_names:
+                cmds.append(f"delete {sn}")
         cmds.append(f"read_verilog -sv {phys_stubs}")
     cmds.append(f"read_verilog -sv {sram_bb}")
     if is_rtl:
@@ -800,6 +805,7 @@ def main() -> int:
         "hops": {},
     }
 
+    stub_lib_overlap = [s for s in stubbed if s in lib_cells]
     # Prepare boundary-promoted flattened Verilog for all needed sides
     print("[prep] Flattening & promoting 3x SRAM boundaries for post-synth netlist...")
     synth_info = yosys_flatten_netlist(
@@ -807,6 +813,7 @@ def main() -> int:
         input_files=[args.synth_nl],
         liberty_path=std_lib,
         phys_stubs=phys_stubs,
+        stub_names=stub_lib_overlap,
         sram_bb=sram_bb,
         out_raw_v=out_dir / "synth_flat_raw.v",
         out_promoted_v=out_dir / "synth_flat_prom.v",
@@ -822,6 +829,7 @@ def main() -> int:
             input_files=[args.pnr_nl],
             liberty_path=std_lib,
             phys_stubs=phys_stubs,
+            stub_names=stub_lib_overlap,
             sram_bb=sram_bb,
             out_raw_v=out_dir / "pnr_flat_raw.v",
             out_promoted_v=out_dir / "pnr_flat_prom.v",
@@ -874,6 +882,7 @@ def main() -> int:
             input_files=[ROOT / p for p in RTL_SOURCES],
             liberty_path=None,
             phys_stubs=None,
+            stub_names=None,
             sram_bb=sram_bb,
             out_raw_v=out_dir / "rtl_flat_raw.v",
             out_promoted_v=out_dir / "rtl_flat_prom.v",
