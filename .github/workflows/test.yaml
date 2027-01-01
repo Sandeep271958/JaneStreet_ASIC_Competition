@@ -145,6 +145,84 @@ jobs:
           name: cocotb-rtl-results
           path: test/results.xml
 
+  external-oracles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Verilator, sigrok-cli, scapy, Cocotb & TT Icarus Verilog v13.0
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y verilator clang g++ libatomic1 make wget sigrok-cli
+          wget -q https://github.com/TinyTapeout/iverilog/releases/download/v13.0/iverilog_13.0-1_amd64.deb
+          sudo apt-get install -y ./iverilog_13.0-1_amd64.deb
+          rm -f iverilog_13.0-1_amd64.deb
+          python3 -m pip install --no-cache-dir -r test/requirements.txt scapy
+          sigrok-cli --version
+          python3 -c "import scapy, zlib; print('scapy:', scapy.__version__)"
+          iverilog -V | head -n 2
+
+      - name: Run T4.3 Unmodified sigrok-cli VCD Oracle (RTL — 6 protocols)
+        run: |
+          export PYTHONUNBUFFERED=1
+          python3 test/test_sigrok.py
+
+      - name: Run T4.3 Real-Hardware sigrok-dumps RX Replay (SPI Flash, I2C RTC, UART CDR)
+        run: |
+          export PYTHONUNBUFFERED=1
+          python3 test/test_sigrok_dumps.py
+
+      - name: Run T4.3 Unmodified scapy + zlib.crc32 10BASE-T Ethernet Oracle (72 B + 1,526 B MTU)
+        run: |
+          export PYTHONUNBUFFERED=1
+          python3 test/test_scapy_eth.py
+
+      - name: Setup IHP sg13cmos5l PDK (exact Attempt #17 version)
+        uses: TinyTapeout/ciel-action@v1
+        with:
+          pdk_name: ihp-sg13cmos5l
+          pdk_version: e73adb4045731ddec21634146d536380057f6a26
+          pdk_root: /home/runner/pdk
+
+      - name: Download & verify frozen Attempt #17 flattened GL netlist (7ce2d3f, Run 52513514220)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXPECTED_GL_SHA256="de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d"
+          if [ -n "${GL_NETLIST:-}" ] && [ -f "${GL_NETLIST}" ]; then
+            echo "Using GL_NETLIST override: ${GL_NETLIST}"
+            cp "${GL_NETLIST}" test/gate_level_netlist.v
+          else
+            mkdir -p audit_gds
+            gh run download 52513514220 -R Sandeep271958/JaneStreet_ASIC_Competition -n GDS_logs -D audit_gds
+            NL_FILE=$(find audit_gds -path '*/final/nl/tt_um_sandeep271958_uplse.nl.v' | head -n 1)
+            test -n "$NL_FILE"
+            echo "Using frozen flattened GL netlist: $NL_FILE"
+            cp "$NL_FILE" test/gate_level_netlist.v
+          fi
+          grep -q "sg13cmos5l_" test/gate_level_netlist.v
+          echo "${EXPECTED_GL_SHA256}  test/gate_level_netlist.v" | sha256sum -c -
+
+      - name: Run Frozen Post-PnR GL sigrok-cli VCD Oracle (UART + SPI Mode 0)
+        run: |
+          PDK_DIR=$(find /home/runner/pdk -maxdepth 5 -type d -name ihp-sg13cmos5l | head -n 1)
+          test -n "$PDK_DIR"
+          RESOLVED_PDK_ROOT=$(dirname "$PDK_DIR")
+          export PYTHONUNBUFFERED=1
+          cd test
+          PDK_ROOT="$RESOLVED_PDK_ROOT" PDK=ihp-sg13cmos5l make GATES=yes SIM=icarus MODULE=test_sigrok
+          python3 -m cocotb_tools.check_results results.xml
+
   gate2-pd-audit:
     if: contains(github.event.head_commit.message, '[run-gate2-audit]') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
