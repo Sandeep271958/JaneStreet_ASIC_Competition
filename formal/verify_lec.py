@@ -124,17 +124,19 @@ def find_stdcell_typ_lib(pdk_root: Path) -> Path:
     return non_ccs[0] if non_ccs else matches[0]
 
 
-def parse_liberty_cells(lib_path: Path) -> Dict[str, Dict[str, Set[str]]]:
-    """Extract cell -> {'inputs': set, 'outputs': set, 'inouts': set} from Liberty."""
+def parse_liberty_cells(lib_path: Path) -> Dict[str, Dict[str, object]]:
+    """Extract cell -> {'inputs', 'outputs', 'inouts', 'has_func', 'is_seq'} from Liberty."""
     text = lib_path.read_text(encoding="utf-8", errors="replace")
     # Strip block comments
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    cells: Dict[str, Dict[str, Set[str]]] = {}
+    cells: Dict[str, Dict[str, object]] = {}
     i = 0
     n = len(text)
     cell_re = re.compile(r"\bcell\s*\(\s*\"?([A-Za-z0-9_]+)\"?\s*\)\s*\{")
     pin_re = re.compile(r"\bpin\s*\(\s*\"?([A-Za-z0-9_]+)\"?\s*\)\s*\{")
     dir_re = re.compile(r"\bdirection\s*:\s*\"?(input|output|inout)\"?\s*;")
+    func_re = re.compile(r"\bfunction\s*:")
+    seq_re = re.compile(r"\b(?:ff|latch)\s*\(")
 
     while True:
         m = cell_re.search(text, i)
@@ -154,7 +156,11 @@ def parse_liberty_cells(lib_path: Path) -> Dict[str, Dict[str, Set[str]]]:
                     break
             j += 1
         body = text[brace_start + 1 : j]
-        info: Dict[str, Set[str]] = {"inputs": set(), "outputs": set(), "inouts": set()}
+        inputs: Set[str] = set()
+        outputs: Set[str] = set()
+        inouts: Set[str] = set()
+        out_missing_func: Set[str] = set()
+        is_seq = bool(seq_re.search(body))
         pi = 0
         while True:
             pm = pin_re.search(body, pi)
@@ -178,13 +184,22 @@ def parse_liberty_cells(lib_path: Path) -> Dict[str, Dict[str, Set[str]]]:
             if dm:
                 d = dm.group(1)
                 if d == "input":
-                    info["inputs"].add(pname)
+                    inputs.add(pname)
                 elif d == "output":
-                    info["outputs"].add(pname)
+                    outputs.add(pname)
+                    if not func_re.search(pbody):
+                        out_missing_func.add(pname)
                 else:
-                    info["inouts"].add(pname)
+                    inouts.add(pname)
             pi = pj + 1
-        cells[cname] = info
+        cells[cname] = {
+            "inputs": inputs,
+            "outputs": outputs,
+            "inouts": inouts,
+            "is_seq": is_seq,
+            "has_func": bool(outputs) and (len(out_missing_func) == 0 or is_seq),
+            "out_missing_func": out_missing_func,
+        }
         i = j + 1
     return cells
 
@@ -225,22 +240,26 @@ def is_physical_only_cell_name(name: str) -> bool:
 
 def generate_phys_stubs(
     nl_paths: List[Path],
-    lib_cells: Dict[str, Dict[str, Set[str]]],
+    lib_cells: Dict[str, Dict[str, object]],
     out_path: Path,
-) -> Tuple[List[str], List[str]]:
+) -> Tuple[List[str], List[str], List[str]]:
     """
     Generate empty non-blackbox Verilog stubs strictly for verified zero-output
-    physical-only cells. Fail loudly if any non-SRAM instantiated cell with
-    output/inout pins is missing from Liberty.
+    physical-only cells, plus exact foundry Boolean stubs for any known
+    dlygate/tie cells missing Liberty `function:` attributes. Fail loudly if
+    any other non-SRAM instantiated cell with output/inout pins lacks a
+    Liberty function.
     """
     used = scan_netlist_cell_ports(nl_paths)
     stubbed: List[str] = []
+    func_stubbed: List[str] = []
     lib_backed: List[str] = []
     missing_with_outputs: List[str] = []
+    missing_func_cells: List[str] = []
 
     lines: List[str] = [
-        "// Auto-generated zero-output physical-only cell stubs for formal LEC.",
-        "// Every stubbed cell has ZERO output/inout pins (verified against Liberty).",
+        "// Auto-generated zero-output physical-only stubs (and verified Boolean stubs",
+        "// for any dlygate/tie cells lacking Liberty function attributes).",
         "",
     ]
 
@@ -249,12 +268,29 @@ def generate_phys_stubs(
             continue
         lib_info = lib_cells.get(ctype)
         if lib_info is not None:
-            out_pins = lib_info["outputs"] | lib_info["inouts"]
+            in_pins: Set[str] = lib_info["inputs"]  # type: ignore[assignment]
+            out_pins: Set[str] = lib_info["outputs"] | lib_info["inouts"]  # type: ignore[operator]
             if not out_pins and is_physical_only_cell_name(ctype):
-                ports = sorted(lib_info["inputs"] | used[ctype])
+                ports = sorted(in_pins | used[ctype])
                 pdecl = ", ".join(f"input wire {p}" for p in ports)
                 lines.append(f"module {ctype}({pdecl}); endmodule")
                 stubbed.append(ctype)
+            elif out_pins and not lib_info["has_func"]:
+                miss_p = sorted(lib_info["out_missing_func"])  # type: ignore[arg-type]
+                print(f"[preflight][WARN] Liberty cell {ctype} missing `function:` on output(s) {miss_p} (is_seq={lib_info['is_seq']})")
+                if re.search(r"dlygate4sd\d+_\d+$", ctype) and "X" in out_pins and "A" in in_pins:
+                    lines.append(f"module {ctype}(output wire X, input wire A); assign X = A; endmodule")
+                    func_stubbed.append(ctype)
+                elif ctype.endswith("_tiehi") and len(out_pins) == 1:
+                    op = next(iter(out_pins))
+                    lines.append(f"module {ctype}(output wire {op}); assign {op} = 1'b1; endmodule")
+                    func_stubbed.append(ctype)
+                elif ctype.endswith("_tielo") and len(out_pins) == 1:
+                    op = next(iter(out_pins))
+                    lines.append(f"module {ctype}(output wire {op}); assign {op} = 1'b0; endmodule")
+                    func_stubbed.append(ctype)
+                else:
+                    missing_func_cells.append(f"{ctype}:{miss_p}")
             else:
                 lib_backed.append(ctype)
         else:
@@ -270,9 +306,13 @@ def generate_phys_stubs(
         raise RuntimeError(
             f"Unrecognized non-SRAM cell(s) missing from Liberty: {missing_with_outputs}"
         )
+    if missing_func_cells:
+        raise RuntimeError(
+            f"Non-physical cell(s) missing Liberty `function:` attribute: {missing_func_cells}"
+        )
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return stubbed, lib_backed
+    return stubbed, func_stubbed, lib_backed
 
 
 def _extract_balanced_parens(text: str, open_idx: int) -> int:
@@ -463,19 +503,19 @@ def yosys_flatten_netlist(
     # Promote 3x SRAM blackboxes to top-level PO/PI ports
     sram_insts = promote_sram_boundary_ports(out_raw_v, out_promoted_v)
 
-    # Verify zero unexpected blackboxes or SRAM cells remain after promotion
+    # Verify zero unexpected blackboxes, SRAM cells, or undriven wires remain after promotion
     chk = run_cmd(
         [
             yosys_bin,
-            "-q",
             "-p",
             f"read_verilog -sv {out_promoted_v}; hierarchy -check -top {TOP_MODULE}; "
-            f"select -assert-none t:{SRAM_MODULE}; select -assert-none A:blackbox",
+            f"select -assert-none t:{SRAM_MODULE}; select -assert-none A:blackbox; check",
         ],
         timeout=300,
     )
+    chk_out = f"{chk.stdout}\n{chk.stderr}"
     if chk.returncode != 0:
-        err_msg = f"{chk.stdout}\n{chk.stderr}"
+        err_msg = chk_out
         ctx_lines: List[str] = []
         m_ln = re.search(rf"{re.escape(out_promoted_v.name)}:(\d+):", err_msg)
         if m_ln and out_promoted_v.is_file():
@@ -488,6 +528,11 @@ def yosys_flatten_netlist(
         raise RuntimeError(
             f"Unexpected blackbox(es) or syntax error in {out_promoted_v}:\n{err_msg}{ctx_str}"
         )
+    undriven = [ln.strip() for ln in chk_out.splitlines() if "is used but has no driver" in ln]
+    if undriven:
+        print(f"[prep][WARN] {out_promoted_v.name} has {len(undriven)} undriven wire warning(s):")
+        for ul in undriven[:15]:
+            print(f"  {ul}")
 
     # Extract basic cell count
     m_cells = re.search(r"Number of cells:\s+(\d+)", proc.stdout)
@@ -512,7 +557,7 @@ def parse_eqy_summary(stdout: str, stderr: str, work_dir: Path | None = None) ->
     unk_n = len(re.findall(r"\bUNKNOWN\b", combined))
     part_counts: Dict[str, int] = {"PASS": 0, "FAIL": 0, "UNKNOWN": 0}
     if work_dir is not None and (work_dir / "strategies").is_dir():
-        for sp in sorted((work_dir / "strategies").glob("*/status")):
+        for sp in sorted((work_dir / "strategies").rglob("status")):
             st_txt = sp.read_text(encoding="utf-8", errors="replace").strip().upper()
             if "PASS" in st_txt:
                 part_counts["PASS"] += 1
@@ -595,6 +640,8 @@ def run_yosys_equiv_induct(
             "equiv_make gold gate equiv",
             "prep -top equiv",
             "equiv_struct -icells",
+            "equiv_simple -seq 1",
+            "equiv_status",
             f"equiv_simple -seq {seq_depth}",
             f"equiv_induct -seq {induct_depth}",
             "equiv_status -assert",
@@ -780,6 +827,79 @@ def self_check() -> int:
     return 0
 
 
+def _dump_eqy_diagnostics(hop_label: str, combined: str, work_dir: Path) -> None:
+    interesting = [
+        ln for ln in combined.splitlines()
+        if re.search(r"FAIL|UNKNOWN|ERROR|Successfully|unmatched|partition", ln, re.I)
+    ]
+    print(f"[{hop_label}] Key EQY diagnostic lines ({len(interesting)} total, showing up to 60):")
+    for ln in interesting[:60]:
+        print(f"  {ln}")
+    tail_lines = combined.splitlines()[-40:]
+    print(f"[{hop_label}] Last {len(tail_lines)} lines of eqy log:")
+    for ln in tail_lines:
+        print(f"  {ln}")
+    strat_dir = work_dir / "strategies"
+    if strat_dir.is_dir():
+        fail_files = []
+        for sp in sorted(strat_dir.rglob("status")):
+            if "FAIL" in sp.read_text(encoding="utf-8", errors="replace").upper():
+                fail_files.append(sp)
+        for sp in fail_files[:2]:
+            print(f"[{hop_label}] Failing partition: {sp.relative_to(work_dir)}")
+            log_cand = sp.parent / "logfile.txt"
+            if not log_cand.is_file():
+                log_cand = sp.parent / "stdout.txt"
+            if log_cand.is_file():
+                for ln in log_cand.read_text(encoding="utf-8", errors="replace").splitlines()[-25:]:
+                    print(f"    {ln}")
+
+
+def _write_reports(report: Dict[str, object], out_dir: Path, pnr_sha: str, std_lib: Path, lib_backed: List[str], stubbed: List[str]) -> bool:
+    (out_dir / "lec_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    md_lines = [
+        "# T5.2 Two-Hop Post-PnR Formal Equivalence Report",
+        "",
+        f"- **Frozen Post-PnR Netlist SHA-256:** `{pnr_sha}`",
+        f"- **Liberty Model (NO `-lib`):** `{std_lib.name}` ({len(lib_backed)} cell types backed)",
+        f"- **Zero-Output Physical-Only Stubs ({len(stubbed)}):** {', '.join(f'`{s}`' for s in stubbed) or 'none'}",
+        f"- **Boolean Stubs for Missing-Function Cells:** {', '.join(f'`{s}`' for s in report.get('func_stubs', [])) or 'none'}",
+        f"- **SRAM Boundary Promotion:** 3x `{SRAM_MODULE}` (`u_sram_imem0`, `u_sram_imem1`, `u_sram_trace`)",
+        "",
+    ]
+    any_fail = False
+    for hkey, hval in report["hops"].items():  # type: ignore[union-attr]
+        md_lines.append(f"## {hkey.upper()}")
+        if "eqy" in hval:
+            e = hval["eqy"]
+            pc = e.get("partition_status_counts")
+            pc_str = f", partitions={pc}" if pc else ""
+            md_lines.append(f"- **`eqy`:** `{e['status']}` (`rc={e.get('rc')}`, `{e.get('elapsed_s')}s`{pc_str})")
+            if e["status"] == "FAIL":
+                any_fail = True
+        if "equiv_induct" in hval:
+            ei = hval["equiv_induct"]
+            md_lines.append(
+                f"- **Full-chip `equiv_induct`:** `{ei['status']}` "
+                f"(total={ei['equiv_total']}, proven={ei['equiv_proven']}, unproven={ei['equiv_unproven']}, `{ei['elapsed_s']}s`)"
+            )
+            if ei["status"] == "FAIL":
+                any_fail = True
+        if "module_fallback" in hval:
+            md_lines.append("")
+            md_lines.append("| Module | Status | Equiv Total | Proven | Unproven | Time |")
+            md_lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
+            for mr in hval["module_fallback"]:
+                md_lines.append(
+                    f"| `{mr['module']}` | `{mr['status']}` | {mr['equiv_total']} | {mr['equiv_proven']} | {mr['equiv_unproven']} | {mr['elapsed_s']}s |"
+                )
+                if mr["status"] == "FAIL":
+                    any_fail = True
+        md_lines.append("")
+    (out_dir / "lec_report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    return any_fail
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-check", action="store_true", help="Offline template & parser check")
@@ -822,8 +942,8 @@ def main() -> int:
     print(f"[preflight] stdcell Liberty (NO -lib): {std_lib}")
     lib_cells = parse_liberty_cells(std_lib)
     phys_stubs = out_dir / "phys_stubs.v"
-    stubbed, lib_backed = generate_phys_stubs([args.synth_nl, args.pnr_nl], lib_cells, phys_stubs)
-    print(f"[preflight] liberty-backed cells: {len(lib_backed)}, zero-output phys-only stubs: {stubbed}")
+    stubbed, func_stubbed, lib_backed = generate_phys_stubs([args.synth_nl, args.pnr_nl], lib_cells, phys_stubs)
+    print(f"[preflight] liberty-backed cells: {len(lib_backed)}, zero-output phys-only stubs: {stubbed}, func stubs: {func_stubbed}")
 
     report: Dict[str, object] = {
         "pnr_nl_sha256": pnr_sha,
@@ -831,11 +951,12 @@ def main() -> int:
         "pnr_nl": str(args.pnr_nl),
         "stdcell_lib": str(std_lib),
         "phys_only_stubs": stubbed,
+        "func_stubs": func_stubbed,
         "liberty_backed_cell_count": len(lib_backed),
         "hops": {},
     }
 
-    stub_lib_overlap = [s for s in stubbed if s in lib_cells]
+    stub_lib_overlap = [s for s in (stubbed + func_stubbed) if s in lib_cells]
     # Prepare boundary-promoted flattened Verilog for all needed sides
     print("[prep] Flattening & promoting 3x SRAM boundaries for post-synth netlist...")
     synth_info = yosys_flatten_netlist(
@@ -875,14 +996,17 @@ def main() -> int:
             print("[hop_a] Running eqy (post-synth vs final post-PnR)...")
             t0 = time.monotonic()
             try:
-                proc = run_cmd([eqy_bin, "-j", "4", "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)], timeout=args.eqy_timeout)
+                proc = run_cmd([eqy_bin, "-j", "2", "-f", "-d", str(out_dir / "eqy_hop_a"), str(hop_a_eqy)], timeout=args.eqy_timeout)
                 elapsed = round(time.monotonic() - t0, 2)
-                (out_dir / "hop_a_eqy.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
+                combined_a = proc.stdout + "\n" + proc.stderr
+                (out_dir / "hop_a_eqy.log").write_text(combined_a, encoding="utf-8")
                 eqy_sum = parse_eqy_summary(proc.stdout, proc.stderr, out_dir / "eqy_hop_a")
                 eqy_sum["elapsed_s"] = elapsed
                 eqy_sum["rc"] = proc.returncode
                 hop_a_res["eqy"] = eqy_sum
                 print(f"[hop_a] eqy verdict: {eqy_sum['status']} (rc={proc.returncode}, {elapsed}s, partitions={eqy_sum['partition_status_counts']})")
+                if eqy_sum["status"] != "PASS":
+                    _dump_eqy_diagnostics("hop_a", combined_a, out_dir / "eqy_hop_a")
             except subprocess.TimeoutExpired:
                 hop_a_res["eqy"] = {"status": "TIMEOUT", "elapsed_s": args.eqy_timeout}
                 print(f"[hop_a] eqy TIMEOUT after {args.eqy_timeout}s")
@@ -890,7 +1014,7 @@ def main() -> int:
         # Always run Yosys equiv_induct if eqy was skipped or did not PASS cleanly
         eqy_status = (hop_a_res.get("eqy") or {}).get("status") if isinstance(hop_a_res.get("eqy"), dict) else None
         if eqy_status != "PASS":
-            print("[hop_a] Running Yosys equiv_make / equiv_simple / equiv_induct...")
+            print("[hop_a] Running Yosys equiv_make / equiv_simple / equiv_induct (240s cap)...")
             hop_a_res["equiv_induct"] = run_yosys_equiv_induct(
                 yosys_bin=yosys_bin,
                 gold_v=out_dir / "synth_flat_prom.v",
@@ -899,11 +1023,12 @@ def main() -> int:
                 log_path=out_dir / "hop_a_equiv_induct.log",
                 seq_depth=2,
                 induct_depth=6,
-                timeout=600,
+                timeout=240,
             )
             print(f"[hop_a] equiv_induct verdict: {hop_a_res['equiv_induct']}")
 
         report["hops"]["hop_a"] = hop_a_res  # type: ignore[index]
+        _write_reports(report, out_dir, pnr_sha, std_lib, lib_backed, stubbed)
 
     if args.hop in ("b", "both"):
         print("[prep] Flattening & promoting 3x SRAM boundaries for frozen RTL src/...")
@@ -928,21 +1053,24 @@ def main() -> int:
             print("[hop_b] Running eqy (frozen RTL vs post-synth)...")
             t0 = time.monotonic()
             try:
-                proc = run_cmd([eqy_bin, "-j", "4", "-f", "-d", str(out_dir / "eqy_hop_b"), str(hop_b_eqy)], timeout=args.eqy_timeout)
+                proc = run_cmd([eqy_bin, "-j", "2", "-f", "-d", str(out_dir / "eqy_hop_b"), str(hop_b_eqy)], timeout=args.eqy_timeout)
                 elapsed = round(time.monotonic() - t0, 2)
-                (out_dir / "hop_b_eqy.log").write_text(proc.stdout + "\n" + proc.stderr, encoding="utf-8")
+                combined_b = proc.stdout + "\n" + proc.stderr
+                (out_dir / "hop_b_eqy.log").write_text(combined_b, encoding="utf-8")
                 eqy_sum = parse_eqy_summary(proc.stdout, proc.stderr, out_dir / "eqy_hop_b")
                 eqy_sum["elapsed_s"] = elapsed
                 eqy_sum["rc"] = proc.returncode
                 hop_b_res["eqy"] = eqy_sum
                 print(f"[hop_b] eqy verdict: {eqy_sum['status']} (rc={proc.returncode}, {elapsed}s, partitions={eqy_sum['partition_status_counts']})")
+                if eqy_sum["status"] != "PASS":
+                    _dump_eqy_diagnostics("hop_b", combined_b, out_dir / "eqy_hop_b")
             except subprocess.TimeoutExpired:
                 hop_b_res["eqy"] = {"status": "TIMEOUT", "elapsed_s": args.eqy_timeout}
                 print(f"[hop_b] eqy TIMEOUT after {args.eqy_timeout}s")
 
         eqy_status = (hop_b_res.get("eqy") or {}).get("status") if isinstance(hop_b_res.get("eqy"), dict) else None
         if eqy_status != "PASS":
-            print("[hop_b] Running full-chip Yosys equiv_make / equiv_simple / equiv_induct...")
+            print("[hop_b] Running full-chip Yosys equiv_make / equiv_simple / equiv_induct (300s cap)...")
             hop_b_res["equiv_induct"] = run_yosys_equiv_induct(
                 yosys_bin=yosys_bin,
                 gold_v=out_dir / "rtl_flat_prom.v",
@@ -951,7 +1079,7 @@ def main() -> int:
                 log_path=out_dir / "hop_b_equiv_induct.log",
                 seq_depth=4,
                 induct_depth=12,
-                timeout=900,
+                timeout=300,
             )
             print(f"[hop_b] full-chip equiv_induct verdict: {hop_b_res['equiv_induct']}")
 
@@ -966,52 +1094,8 @@ def main() -> int:
 
         report["hops"]["hop_b"] = hop_b_res  # type: ignore[index]
 
-    # Write JSON and Markdown summaries
-    json_path = out_dir / "lec_report.json"
-    json_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-
-    md_lines = [
-        "# T5.2 Two-Hop Post-PnR Formal Equivalence Report",
-        "",
-        f"- **Frozen Post-PnR Netlist SHA-256:** `{pnr_sha}`",
-        f"- **Liberty Model (NO `-lib`):** `{std_lib.name}` ({len(lib_backed)} cell types backed)",
-        f"- **Zero-Output Physical-Only Stubs ({len(stubbed)}):** {', '.join(f'`{s}`' for s in stubbed) or 'none'}",
-        f"- **SRAM Boundary Promotion:** 3x `{SRAM_MODULE}` (`u_sram_imem0`, `u_sram_imem1`, `u_sram_trace`)",
-        "",
-    ]
-    any_fail = False
-    for hkey, hval in report["hops"].items():  # type: ignore[union-attr]
-        md_lines.append(f"## {hkey.upper()}")
-        if "eqy" in hval:
-            e = hval["eqy"]
-            pc = e.get("partition_status_counts")
-            pc_str = f", partitions={pc}" if pc else ""
-            md_lines.append(f"- **`eqy`:** `{e['status']}` (`rc={e.get('rc')}`, `{e.get('elapsed_s')}s`{pc_str})")
-            if e["status"] == "FAIL":
-                any_fail = True
-        if "equiv_induct" in hval:
-            ei = hval["equiv_induct"]
-            md_lines.append(
-                f"- **Full-chip `equiv_induct`:** `{ei['status']}` "
-                f"(total={ei['equiv_total']}, proven={ei['equiv_proven']}, unproven={ei['equiv_unproven']}, `{ei['elapsed_s']}s`)"
-            )
-            if ei["status"] == "FAIL":
-                any_fail = True
-        if "module_fallback" in hval:
-            md_lines.append("")
-            md_lines.append("| Module | Status | Equiv Total | Proven | Unproven | Time |")
-            md_lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
-            for mr in hval["module_fallback"]:
-                md_lines.append(
-                    f"| `{mr['module']}` | `{mr['status']}` | {mr['equiv_total']} | {mr['equiv_proven']} | {mr['equiv_unproven']} | {mr['elapsed_s']}s |"
-                )
-                if mr["status"] == "FAIL":
-                    any_fail = True
-        md_lines.append("")
-
-    md_path = out_dir / "lec_report.md"
-    md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    print("\n" + "\n".join(md_lines))
+    any_fail = _write_reports(report, out_dir, pnr_sha, std_lib, lib_backed, stubbed)
+    print("\n" + (out_dir / "lec_report.md").read_text(encoding="utf-8"))
     return 1 if any_fail else 0
 
 

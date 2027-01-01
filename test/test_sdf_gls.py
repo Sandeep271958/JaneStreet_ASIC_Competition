@@ -81,6 +81,36 @@ def preflight_inspect(std_v: Path, sdf_slow: Path, out_dir: Path) -> Dict[str, o
     cond_cnt = sum(1 for ln in sdf_lines if "(COND" in ln)
     neg_chk_cnt = sum(1 for ln in sdf_lines if ("HOLD" in ln or "SETUP" in ln) and "-" in ln)
 
+    # Cross-check every SDF CELLTYPE with (IOPATH ...) against stdcell & SRAM Verilog specify blocks
+    sram_v_txt = (ROOT / "test" / "sram_model" / "RM_IHPSG13_1P_512x32_c2_bm_bist.v").read_text(
+        encoding="utf-8", errors="replace"
+    )
+    iopath_celltypes = set()
+    cur_ct = None
+    for ln in sdf_lines:
+        mct = re.search(r'\(CELLTYPE\s+"([^"]+)"\)', ln)
+        if mct:
+            cur_ct = mct.group(1)
+        elif "IOPATH" in ln and cur_ct:
+            iopath_celltypes.add(cur_ct)
+    celltype_check: Dict[str, str] = {}
+    missing_specify_cts: List[str] = []
+    for ct in sorted(iopath_celltypes):
+        blk = extract_cell_block(std_txt, ct)
+        src_name = "stdcell"
+        if not blk:
+            blk = extract_cell_block(sram_v_txt, ct)
+            src_name = "sram"
+        if blk and "specify" in blk:
+            celltype_check[ct] = f"{src_name}:specify=True"
+        elif blk:
+            celltype_check[ct] = f"{src_name}:specify=False"
+            missing_specify_cts.append(ct)
+        else:
+            celltype_check[ct] = "NOT_FOUND"
+            missing_specify_cts.append(ct)
+    print(f"[T5.3-SDF] IOPATH CELLTYPE cross-check: {len(iopath_celltypes)} types, missing_specify={missing_specify_cts}")
+
     info: Dict[str, object] = {
         "stdcell_v": str(std_v),
         "grep_c_specify": specify_count,
@@ -97,6 +127,9 @@ def preflight_inspect(std_v: Path, sdf_slow: Path, out_dir: Path) -> Dict[str, o
         "sdf_iopath_lines": iopath_cnt,
         "sdf_cond_lines": cond_cnt,
         "sdf_neg_setuphold_lines": neg_chk_cnt,
+        "iopath_celltype_count": len(iopath_celltypes),
+        "iopath_missing_specify": missing_specify_cts,
+        "iopath_celltype_check": celltype_check,
     }
 
     report_txt = [
@@ -148,16 +181,9 @@ def run_corner_sdf(
     cdir.mkdir(parents=True, exist_ok=True)
     sdf_log = cdir / "sdf_annotate.log"
 
-    # Keep ONLY the SRAM behavioral model in untimed FUNCTIONAL mode; compile stdcells
-    # with FUNCTIONAL undefined so `specify` IOPATH / timing checks are active.
-    sram_wrap = cdir / "sram_functional_wrap.v"
-    sram_wrap.write_text(
-        "`define FUNCTIONAL 1\n"
-        f'`include "{ROOT / "test" / "sram_model" / "RM_IHPSG13_1P_512x32_c2_bm_bist.v"}"\n'
-        f'`include "{ROOT / "test" / "sram_model" / "RM_IHPSG13_1P_core_behavioral_bm_bist.v"}"\n'
-        "`undef FUNCTIONAL\n",
-        encoding="utf-8",
-    )
+    # Compile unmodified SRAM models WITHOUT -DFUNCTIONAL so SRAM specify blocks
+    # remain present for `$sdf_annotate` IOPATH annotation. (Icarus v13.0 passes
+    # $setuphold delayed signals through as copies and skips timing checks.)
 
     tb_v = cdir / "tb_sdf_gls.v"
     tb_v.write_text(
@@ -264,7 +290,8 @@ endmodule
         "-DGL_TEST",
         "-o",
         str(vvp_out),
-        str(sram_wrap),
+        str(ROOT / "test" / "sram_model" / "RM_IHPSG13_1P_512x32_c2_bm_bist.v"),
+        str(ROOT / "test" / "sram_model" / "RM_IHPSG13_1P_core_behavioral_bm_bist.v"),
         str(io_v),
     ]
     if udp_v is not None:
@@ -388,9 +415,11 @@ def main() -> int:
         "netlist_sha256": gl_sha,
         "preflight": preflight,
         "sram_note": (
-            "Foundry RM_IHPSG13_1P_512x32_c2_bm_bist behavioral model stays in untimed "
-            "FUNCTIONAL mode; OpenSTA (+1.3422 ns slow / +0.2116 ns fast + +/-5%/+/-10% "
-            "derates) covers SRAM setup/hold arcs."
+            "Unmodified RM_IHPSG13_1P_512x32_c2_bm_bist.v compiled WITHOUT -DFUNCTIONAL "
+            "so SRAM specify blocks remain present during $sdf_annotate. Icarus Verilog v13.0 "
+            "does not evaluate $setuphold/$recrem/$width timing checks (delayed signals become "
+            "copies); OpenSTA (+1.3422 ns slow / +0.2116 ns fast + +/-5%/+/-10% derates) covers "
+            "all setup/hold/recovery/removal checks."
         ),
         "corners": [],
     }
@@ -441,7 +470,10 @@ def main() -> int:
               f"warnings={cres.get('warnings')}")
         if cname == "nom_slow_1p08V_125C" and cres["status"] != "PASS":
             # Stop cleanly inside the 4-hr box and document candidly
-            report["verdict"] = f"SDF_BLOCKED_OR_FAIL_{cres['status']}"
+            if "vpi_iter.cc:71" in str(cres.get("run_tail", "")) or "NULL handle passed to vpi_scan" in str(cres.get("run_tail", "")):
+                report["verdict"] = "SDF_BLOCKED_BY_ICARUS_VPI"
+            else:
+                report["verdict"] = f"SDF_BLOCKED_OR_FAIL_{cres['status']}"
             break
     else:
         report["verdict"] = "PASS"
