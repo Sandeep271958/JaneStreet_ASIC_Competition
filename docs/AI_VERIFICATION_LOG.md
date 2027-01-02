@@ -368,3 +368,95 @@ All `2,964` sequential instances (`2,938 × sg13cmos5l_dfrbpq_1` + `26 × sg13cm
   vvp: vpi_iter.cc:71: __vpiHandle* vpi_scan(vpiHandle): Assertion `0' failed.
   ```
 - **Coverage Attribution:** Tiny Tapeout Icarus Verilog v13.0 also does not evaluate `$setuphold`/`$recrem`/`$width` timing checks (delayed signals act as copies). Post-route stdcell + interconnect + SRAM timing sign-off is therefore covered by **OpenSTA 3.1.0** on Attempt #17's post-RCX SPEF/netlist (`+1.3422 ns` `nom_slow` setup / `+0.2116 ns` `nom_fast` hold, plus ±5%/±10% OCV derates — see `docs/TIMING_CLOSURE.md` §6.22–§6.23), while `T5.2` proves post-PnR equivalence and `T5.3` Random-Init verifies 4-state reset recovery across all `2,964` flip-flops.
+
+---
+
+## 10. Post-Freeze Revised Step 2 Verification Ledger (`post-freeze/step2-core-and-compiler`)
+
+Executed on branch `post-freeze/step2-core-and-compiler` (branched from `post-freeze/repo-hygiene` commit `b0b3686`, anchored to frozen silicon tag `v3.6-silicon-freeze` commit `aebe218` / silicon `7ce2d3f`). All frozen silicon, constraint, PDN, metadata, blind-pool, and `gds.yaml` files remain strictly unmodified (`make check-freeze` == **`0` lines**). **All pre-silicon results below are simulated.**
+
+### 10.1 GitHub Actions CI Run & Job Matrix (Commit `161f6d0`)
+
+- **`test.yaml` Run:** [`53263247895`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53263247895) — **`success`**
+- **`docs.yaml` Run:** [`53263247885`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53263247885) (`docs` Job `164946836236`, `38s`) — **`success`**
+- **`gds.yaml` Runs on Branch:** **`0`** (zero unsolicited GDS triggers)
+- **Frozen Attempt #17 Flattened GL Netlist SHA-256 (verified in CI):** `de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d`
+
+| CI Job (`test.yaml` Run `53263247895`) | Job ID | Duration | Result | Key Verified Checks |
+| :--- | :---: | :---: | :---: | :--- |
+| **`golden-and-verilator`** | `164946836759` | `4m39s` | **`PASS`** | `make check-freeze` (`0` lines), `pasm.py --verify-timing` pass/exit-2 rejects, Verilator lint/diff (`49/49`), `T2.5` clean-room, `220/220` invented protocols (`Z3=unsat`), `test_dut_checker.py --no-sigrok` (`3/3`) |
+| **`cocotb-rtl`** | `164946836741` | `5m48s` | **`PASS`** | `T2.2b`/`T2.3` SRAM Verilator suites + full Cocotb RTL regression |
+| **`formal-symbiyosys`** | `164946836691` | `11m40s` | **`PASS`** | SymbiYosys proofs, covers, 9 planted-bug negative controls, `linecode_verify.py --z3` |
+| **`external-oracles`** | `164946836706` | `3m12s` | **`PASS`** | T4.3 `sigrok-cli` (`7/7`), `sigrok-dumps` (`3/3`), `scapy` Eth (`3/3`), Step 2 `18/18` protocol oracles, Dual-Core (`2/2`), OpenOCD `0.12.0` JTAG + SWD wire-protocol (`2/2`), `test_dut_checker.py` (`3/3`, `sigrok=ON`), **`make judge` (`90s`, budget `< 300s`)**, frozen GL `test_sigrok` (`2/2`) |
+| **`step2-frozen-gl`** | `164946836493` | `19m19s` | **`PASS`** | Frozen 4-state Icarus v13.0 (`check_xz=True`): `test_usb` (`1/1`), `test_dut_checker` (`3/3`), `test_eth_72b_scapy_gl` (`1/1`), `test_invented_protocols_gl` (`15/15`, `0` X/Z) |
+
+### 10.2 Curated Core Bidirectional Protocol Suite (`18` `.pasm` Files Total, `18 / 18 PASS`)
+
+Upgraded `usb_ls_rx.pasm` to real `pe_plse` RX (NRZI LUT + `N=6` destuffer + HW CRC-16 `0xB001` + `PAT_MATCH` SE0); added `can_rx_arb.pasm`, `eth_rx.pasm`, `i3c_sdr_ctrl.pasm`, `onewire_master.pasm`, `hdlc_tx_rx.pasm`, `jtag_host.pasm`; tightened `spi_slave.pasm` (`@timing role=sync_slave max_rate_hz=5600000`) and `i2c_target.pasm` (optional SMBus PEC CRC-8 + STOP guard). Zero toy protocols and zero overlap with the 20 sealed protocols in `docs/BLIND_TRIAL.md`.
+
+| Protocol Check (`test/test_protocol_suite_oracles.py`) | Oracle Attribution (Unmodified Upstream vs. Independent Python) | Status |
+| :--- | :--- | :---: |
+| UART `115200` TX | `sigrok-cli:uart` | **`PASS`** |
+| SPI Master Modes `0..3` | differential `RTL == Golden` | **`PASS`** |
+| SPI Master Mode `0` (`CPOL=0, CPHA=0`) | `sigrok-cli:spi` | **`PASS`** |
+| SPI Master Mode `1` (`CPOL=0, CPHA=1`) | `sigrok-cli:spi` | **`PASS`** |
+| SPI Master Mode `2` (`CPOL=1, CPHA=0`) | `sigrok-cli:spi` | **`PASS`** |
+| SPI Master Mode `3` (`CPOL=1, CPHA=1`) | `sigrok-cli:spi` | **`PASS`** |
+| SPI Slave ext-pad `2.5 / 5.0 MHz` (`<= 5.6 MHz` limit) | `sigrok-cli:spi` | **`PASS`** |
+| I2C `400 kHz` Ctrl | `sigrok-cli:i2c` | **`PASS`** |
+| I2C Target + SMBus PEC `CRC-8` | independent Python SMBus PEC `CRC-8` decoder | **`PASS`** |
+| Classical CAN 2.0B `1 Mbps` TX+RX+Arb (`CRC-15`) | `sigrok-cli:can` | **`PASS`** |
+| USB-LS TX + `usb_ls_rx` (NRZI / `N=6` / `0xB001` / SE0) | differential `RTL == Golden` | **`PASS`** |
+| USB-LS `1.5 Mbps` wire | `sigrok-cli:usb_signalling,usb_packet` | **`PASS`** |
+| 10BASE-T Ethernet `1,526 B` TX+RX (`72 B` frozen GL) | `scapy + zlib.crc32` | **`PASS`** |
+| MIPI I3C SDR Ctrl (`12.0 MHz` PP Wr / `4.615 MHz` asym-`tLOW` Rd) | independent Python MIPI I3C SDR decoder (not in upstream `sigrok-cli`) | **`PASS`** |
+| 1-Wire Master TX (`0xBE`) + RX + Maxim `CRC-8` | `sigrok-cli:onewire_link,onewire_network` + Maxim `CRC-8` | **`PASS`** |
+| HDLC TX+RX (`N=5` + `0xF0B8` `CRC-16`) | independent Python HDLC decoder (not in upstream `sigrok-cli`) | **`PASS`** |
+| JTAG Host `IDCODE 0x4BA00477` | `sigrok-cli:jtag` + Python `IDCODE` check | **`PASS`** |
+| SWD Host Turnaround `ACK=001` | differential `RTL == Golden` + independent Python | **`PASS`** |
+
+### 10.3 Concurrent Dual-Core & OpenOCD `remote_bitbang` Interop
+
+- **`test/test_concurrent_dual_core.py` (`2/2 PASS`):**
+  - Pair A: Classical CAN 2.0B (`1 Mbps`) + I2C (`400 kHz`) overlapping in one pass.
+  - Pair B: 10BASE-T `STREAM_TX` (`72 B`, `10 Mbps`) + UART (`115200`) in one pass.
+- **`test/test_openocd_interop.py` (`2/2 PASS`, Ubuntu 24.04 `Open On-Chip Debugger 0.12.0`):**
+  - **JTAG (unmodified stock `openocd`):** `IDCODE=0x4ba00477` (`verilator_cycles=939629`, `spi_xfers=3045`).
+  - **SWD (wire-protocol attribution):** Upstream OpenOCD `0.12.0` `remote_bitbang.c` declares `.transports = jtag_only`, so the harness probes transport support and executes the exact OpenOCD `remote_bitbang` SWD ASCII wire protocol (`O`/`I`/`c`/`d..g`) against the live Verilator U-PLSE bridge: `DPIDR=0x2BA01477` (`verilator_cycles=218152`, `spi_xfers=701`).
+
+### 10.4 Declarative Spec Compiler & `220` Invented-Protocol Z3 Flexibility Proof
+
+- **Verilator + Z3 (`golden-and-verilator`, `test/test_invented_protocols.py --count 220 --z3`):**
+  - Seed: `20270103` | Valid Passed: **`220 / 220`**
+  - States (`1/2/3/4`): `55 / 55 / 55 / 55`
+  - Half-Bit (`off/on`): `88 / 132` | Bit-Stuff (`off/on`): `94 / 126`
+  - CRC Check Modes: `hw_lut=83`, `rx_crc_inv=55`, `fw_4op=54`, `none=28`
+  - Z3 Status Breakdown: `{'unsat': 220}` (all 220 proved 0-lookahead invertible)
+  - Negative Controls Caught (1-bit flips): **`25 / 25`**
+  - Hardware-Boundary Rejects (explicitly characterized): `{'non_invertible_lut': 2, 'sync_slave_gt_5p6mhz': 1, 'i3c_read_gt_5p0mhz': 1, 'i3c_write_gt_12mhz': 1, 'half_bit_clks_lt_4': 1}` (total `6`)
+- **Static Physics Timing Gate (`assembler/pasm.py --verify-timing`):** `sync_slave 5.000 MHz` **PASS**; `sync_slave 6.000 MHz` **REJECT (exit 2)**; `i3c_read 6.000 MHz` **REJECT (exit 2)**.
+- **Note on Fast-Rate (`div_int < 3`) RX:** `tools/spec_compile.py` unrolls RX for `div_int < 3` (`bit_clks ∈ {6, 12}`) to avoid `pe_fetch` backward-branch refill stalls at `10 Mbps`; `div_int >= 3` uses looped `JMP Y--` RX with zero timing drift.
+
+### 10.5 DUT-Checker Flagship & Frozen 4-State GL Summary (`step2-frozen-gl`)
+
+`tools/trace_dump.py` exports `pe_trace` 2 KB RLE `CAPTURE` records directly to `.vcd` and PulseView `srzip` v2 `.sr` archives; `test/test_dut_checker.py` validates `i2c_deadline.sr` end-to-end with both `sigrok-cli -i i2c_deadline.sr --show` and `sigrok-cli -i i2c_deadline.sr -P i2c:scl=SCL:sda=SDA` (asserting `"Start"` and `"Address write: 50"`).
+
+| Frozen 4-State GL Module (`step2-frozen-gl` Job `164946836493`, `check_xz=True`) | Sim Time (ns) | Wall Time (s) | Result | Key Metrics (`0` X/Z) |
+| :--- | :---: | :---: | :---: | :--- |
+| `test_usb` (`usb_ls_rx.pasm`) | `701,113.62` | `37.22` | **`PASS`** | NRZI RX LUT, `N=6` destuffer, `0xB001`, SE0 `PAT_MATCH` |
+| `test_dut_checker` (`EQUIV_MITER`) | `358,843.98` | `22.5` | **`PASS`** | `freeze_la=16.67 ns` (1 cyc), Core 1 reflex `2 cyc` (`33.33 ns`), `10` RLE records |
+| `test_dut_checker` (`DEADLINE_REQ_ACK`) | `673,714.72` | `35.8` | **`PASS`** | `freeze_la=16.67 ns` (1 cyc), Core 1 reflex `2 cyc` (`33.33 ns`), `24` RLE records, `sigrok-cli -P i2c` `.sr` decode PASS |
+| `test_dut_checker` (`PHY_ERR_TRAP`) | `894,405.89` | `47.2` | **`PASS`** | `freeze_la=16.67 ns` (1 cyc), Core 1 reflex `2 cyc` (`33.33 ns`), `26` RLE records |
+| `test_protocol_suite_oracles` (`test_eth_72b_scapy_gl`) | `1,456,766.73` | `75.13` | **`PASS`** | `72 B` 10BASE-T TX+RX (`eth_rx.pasm`), `scapy+zlib.crc32` |
+| `test_invented_protocols` (`test_invented_protocols_gl`) | `18,187,697.46` | `880.11` | **`PASS`** | **`15 / 15 PASS`**, `crc_modes={'hw_lut': 7, 'fw_4op': 3, 'rx_crc_inv': 3, 'none': 2}` |
+
+- **`make judge` Wall Time (`external-oracles` Job `164946836706`):** **`90s`** (`< 300s` budget).
+
+### 10.6 Defects Caught by Real External Oracles & CI During Step 2 (Non-Frozen Firmware / Harness Only)
+
+1. **`onewire_master.pasm` missing `PULL BLOCK`:** Unmodified `sigrok-cli:onewire_link,onewire_network` caught `0x07` transmitted instead of `0xBE` because `MOV Y, OSR` left the bit-count word (`7`) in `OSR` before `tx_slot`. Fixed by inserting `PULL BLOCK` after `MOV Y, OSR`.
+2. **`eth_rx.pasm` & `test_dut_checker.py` (`DEADLINE_REQ_ACK`) phase sensitivity:** `1`-cycle `EXT_TRIG` pulse missed `tick_en` at `cph=8`, and pre-enabling `CORE0_TX_FIFO` before `SYS_CTRL=0x03` hid I2C `START` inside the SPI write tail on GL. Fixed by dropping the `eth_rx` beacon on wake and pushing `0xA000` after `SYS_CTRL=0x03` idle.
+3. **OpenOCD `0.12.0` `remote_bitbang` `jtag_only`:** Ubuntu 24.04 `openocd 0.12.0` declares `.transports = jtag_only` in `remote_bitbang.c`; added explicit transport probe and transparent SWD ASCII wire-protocol verification.
+4. **`Makefile` shell on Ubuntu `dash`:** Added `SHELL := /usr/bin/env bash` for `set -euo pipefail`.
+
+*Prior diagnostic Step 2 CI runs (all non-frozen fixes): `53259001671`/`53259001763`, `53260263670`/`53260263672`, `53261647221`/`53261647208`.*
