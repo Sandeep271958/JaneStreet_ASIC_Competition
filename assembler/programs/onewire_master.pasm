@@ -31,6 +31,7 @@
 start:
     PULL  BLOCK                 ; Word 0: tx_bit_count - 1
     MOV   Y, OSR
+    PULL  BLOCK                 ; Word 1: TX command/payload word (LSB-first)
     SET   PINS, 1       [9]     ; 20 us idle high before reset
 
     ; --- Reset Pulse (500 us LOW) ---

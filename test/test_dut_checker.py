@@ -206,8 +206,6 @@ async def run_deadline_i2c(
     )
     await _spi_write(dut, RegAddr.CORE0_WRAP_END, pack_wrap_end(i2c_prog.wrap_end), 2, clks_per_half=cph)
     await _spi_write(dut, RegAddr.XBAR_OD_MASK, 0x03, 1, clks_per_half=cph)
-    # Push address 0x50 write byte (0xA0 << 8)
-    await _spi_write(dut, RegAddr.CORE0_TX_FIFO, 0xA000, 2, clks_per_half=cph)
 
     # Enable circular CAPTURE trace LA (trig_mode=01, wrap_en=1, en=1, post_trig_cnt=0 -> immediate freeze!)
     await _spi_write(dut, RegAddr.TRACE_TRIG_MASK, 0x0000, 2, clks_per_half=cph, uio_in=0x03)
@@ -228,12 +226,12 @@ async def run_deadline_i2c(
     await _spi_write(dut, RegAddr.ASSERT_THRESH, thresh_lo, 4, clks_per_half=cph, uio_in=0x03)
     await _spi_write(dut, RegAddr.ASSERT_CTRL, 0x1111, 2, clks_per_half=cph, uio_in=0x03)  # en|freeze_la|irq|ext_trig
 
-    # Enable Core 0 + Core 1 together (idle pull-ups on SCL=1, SDA=1)
+    # Enable Core 0 + Core 1 FIRST with empty TX FIFO so Core 0 idles cleanly at SCL=1, SDA=1
+    # while Core 1 arms its supervisor pin, then push address 0x50 write byte (0xA0 << 8).
     await _spi_write(dut, RegAddr.SYS_CTRL, 0x03, 1, clks_per_half=cph, uio_in=0x03)
-
-    # Warm up until Core 1 drives uio_oe[6]=1 (armed supervisor)
     for _ in range(16):
         await dut.step(1, 1, 0x01, 0x03)
+    await _spi_write(dut, RegAddr.CORE0_TX_FIFO, 0xA000, 2, clks_per_half=cph, uio_in=0x03)
 
     # Simulate external open-drain pull-ups + faulty I2C target stretching SCL=0 on 9th clock (ACK)
     prev_scl = 1
