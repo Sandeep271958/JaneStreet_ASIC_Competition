@@ -1,6 +1,8 @@
 # Root Makefile — U-PLSE v3.6 Post-Freeze Verification & Judge Entrypoint
 # Zero silicon edits permitted; `check-freeze` enforces 0-line drift vs `v3.6-silicon-freeze`.
 
+SHELL := /usr/bin/env bash
+
 .PHONY: help check-freeze judge test-verilator
 
 FREEZE_TAG := v3.6-silicon-freeze
