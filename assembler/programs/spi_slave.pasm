@@ -1,6 +1,12 @@
 ; ==============================================================================
 ; SPI Mode 0 Slave (CPOL=0, CPHA=0) (spi_slave.pasm)
 ;
+; @timing role=sync_slave max_rate_hz=5600000
+;
+; External-pad reactive turnaround at 60.0 MHz is ~93.3 ns (~5.6 sys_clk cycles),
+; capping external synchronous SPI slave operation at <= 5.6 MHz (e.g., 5.0 MHz
+; = 12 sys_clks/bit -> 6 clks/half-bit).
+;
 ; Pin Config:
 ;   IN_BASE = 11 (PIN 0=MOSI[11], PIN 1=SCLK[12], PIN 2=CS_N[13])
 ;   OUT_BASE = 14 (AUX_OUT2=MISO), OUT_SHIFTDIR = 0 (MSB-first), IN_SHIFTDIR = 0

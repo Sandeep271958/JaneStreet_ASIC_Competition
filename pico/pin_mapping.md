@@ -44,7 +44,9 @@ The silicon harness pins are protocol-neutral (`EXT_TRIG_IN`, `PROTO_IN[3:0]`, `
 
 ---
 
-## 3. Zero-Wire Autonomous Silicon Bring-Up (`v3.1`)
+## 3. Zero-Wire Autonomous Silicon Bring-Up (`v3.6`)
+
+> **Demo Board `ttboard` SDK Note:** In MicroPython on the Tiny Tapeout Demo Board, `ProtocolEmulatorHost.from_ttboard()` configures `tt.clock_project_PWM(60_000_000)` and **software bit-bangs** Mode-0 SPI over `tt.ui_in[2:0]` / `tt.uo_out[0]` while exposing `tt.uio` — distinct from hardware `SPI0` at `4.0 MHz` default in standalone Pico 2 mode (`pico/pico_host.c` / `_MachineSpiTransport`).
 
 Upon receiving fabricated silicon on the Tiny Tapeout Demo Board:
 1. Open the Tiny Tapeout Commander WebSerial terminal (or flash [`pico_host.c`](pico_host.c)).
