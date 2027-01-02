@@ -177,6 +177,18 @@ class TestAssembler(unittest.TestCase):
         with self.assertRaises(pasm.AssemblyError):
             pasm.assemble("\n".join(["NOP"] * 513))  # >512 instructions
 
+    def test_verify_timing_physics_gates(self) -> None:
+        prog = pasm.assemble("NOP\n")
+        self.assertTrue(pasm.verify_timing(prog, role="sync_slave", target_rate_hz=5_000_000).ok)
+        self.assertFalse(pasm.verify_timing(prog, role="sync_slave", target_rate_hz=6_000_000).ok)
+        self.assertTrue(pasm.verify_timing(prog, role="i3c_read", target_rate_hz=4_615_000, tlow_ns=183.3).ok)
+        self.assertFalse(pasm.verify_timing(prog, role="i3c_read", target_rate_hz=6_000_000).ok)
+        self.assertFalse(pasm.verify_timing(prog, role="i3c_read", target_rate_hz=4_000_000, tlow_ns=50.0).ok)
+        self.assertTrue(pasm.verify_timing(prog, role="i3c_write", target_rate_hz=12_000_000, thigh_ns=33.33).ok)
+        self.assertFalse(pasm.verify_timing(prog, role="i3c_write", target_rate_hz=12_000_000, thigh_ns=55.0).ok)
+        self.assertFalse(pasm.verify_timing(prog, role="rx", half_bit_en=True, bit_clks=2).ok)
+        self.assertTrue(pasm.verify_timing(prog, role="rx", half_bit_en=True, bit_clks=6).ok)
+
 
 class TestGoldenCoreAndPlse(unittest.TestCase):
     """Verify fractional clock divider, U-PLSE modes, bit-stuffing, CRC, and Host SPI."""

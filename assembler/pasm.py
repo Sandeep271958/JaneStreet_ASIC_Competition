@@ -244,6 +244,162 @@ class BubbleWarning:
     message: str
 
 
+@dataclass(frozen=True)
+class TimingReport:
+    """Static frozen-silicon physics & turnaround timing gate report (`--verify-timing`)."""
+
+    ok: bool
+    role: Optional[str]
+    clk_mhz: float
+    target_rate_hz: Optional[float]
+    max_allowed_hz: Optional[float]
+    div_int: int
+    div_frac: int
+    bit_clks: Optional[int]
+    half_bit_en: bool
+    errors: Tuple[str, ...]
+    warnings: Tuple[str, ...]
+    bubble_count: int
+
+
+def parse_timing_annotations(source: str) -> Dict[str, str]:
+    """Extract optional `; @timing key=val ...` header metadata from .pasm comments."""
+    meta: Dict[str, str] = {}
+    for line in source.splitlines():
+        m = re.search(r"(?:;|//)\s*@timing\b(.*)$", line, re.IGNORECASE)
+        if not m:
+            continue
+        for tok in m.group(1).strip().split():
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                meta[k.strip().lower()] = v.strip()
+    return meta
+
+
+def verify_timing(
+    prog: "AssembledProgram",
+    *,
+    div_int: int = 1,
+    div_frac: int = 0,
+    clk_mhz: float = 60.0,
+    role: Optional[str] = None,
+    target_rate_hz: Optional[float] = None,
+    half_bit_en: bool = False,
+    bit_clks: Optional[int] = None,
+    tlow_ns: Optional[float] = None,
+    thigh_ns: Optional[float] = None,
+    source_meta: Optional[Dict[str, str]] = None,
+) -> TimingReport:
+    """
+    Validate a compiled program against frozen `v3.6-silicon-freeze` physical limits:
+      - `sync_slave`: <= 5.6 MHz * (clk_mhz / 60.0) (~93.3 ns pad-to-pad turnaround)
+      - `i3c_read`:   <= 5.0 MHz * (clk_mhz / 60.0) and tLOW >= 65.3 ns T-bit budget
+      - `i3c_write`:  <= 12.0 MHz * (clk_mhz / 60.0) and tHIGH < 50.0 ns spike-filter spec
+      - `half_bit_en`: BIT_CLKS >= 4 (RX) or >= 2 (TX); BIT_CLKS >= 1
+      - `TIME WAIT/ADD`: imm10 <= 1023 (wrap-safe << 32,767 clks)
+      - Taken-branch refill bubbles via `prog.analyze_bubbles(div_int)`
+    """
+    meta = source_meta or {}
+    eff_role = (role or meta.get("role") or "tx").lower()
+    if target_rate_hz is None:
+        raw_rate = meta.get("target_rate_hz") or meta.get("max_rate_hz")
+        if raw_rate is not None:
+            try:
+                target_rate_hz = float(raw_rate)
+            except ValueError:
+                target_rate_hz = None
+    if div_int == 1 and "div_int" in meta and meta["div_int"].isdigit():
+        div_int = max(1, int(meta["div_int"]))
+    if bit_clks is None and "bit_clks" in meta and meta["bit_clks"].isdigit():
+        bit_clks = int(meta["bit_clks"])
+    if not half_bit_en and meta.get("half_bit_en") in ("1", "true", "True"):
+        half_bit_en = True
+
+    scale = clk_mhz / 60.0
+    errors: List[str] = []
+    warnings: List[str] = []
+    max_allowed_hz: Optional[float] = None
+
+    if clk_mhz <= 0:
+        errors.append(f"clk_mhz must be positive (got {clk_mhz})")
+    if div_int < 1 or div_int > 65535:
+        errors.append(f"div_int={div_int} out of hardware range 1..65535")
+    if not (0 <= div_frac <= 255):
+        errors.append(f"div_frac={div_frac} out of hardware range 0..255")
+
+    if bit_clks is not None:
+        if bit_clks < 1 or bit_clks > 65535:
+            errors.append(f"bit_clks={bit_clks} out of hardware range 1..65535")
+        elif half_bit_en:
+            min_hb = 4 if eff_role in ("rx", "sync_slave", "i3c_read") else 2
+            if bit_clks < min_hb:
+                errors.append(
+                    f"half_bit_en=1 with role={eff_role} requires bit_clks >= {min_hb} (got {bit_clks})"
+                )
+
+    if eff_role == "sync_slave":
+        max_allowed_hz = 5_600_000.0 * scale
+        if target_rate_hz is not None and target_rate_hz > max_allowed_hz:
+            errors.append(
+                f"sync_slave rate {target_rate_hz/1e6:.3f} MHz exceeds ~93.3 ns turnaround ceiling "
+                f"{max_allowed_hz/1e6:.3f} MHz at {clk_mhz:.1f} MHz"
+            )
+    elif eff_role == "i3c_read":
+        max_allowed_hz = 5_000_000.0 * scale
+        if target_rate_hz is not None and target_rate_hz > max_allowed_hz:
+            errors.append(
+                f"i3c_read rate {target_rate_hz/1e6:.3f} MHz exceeds ~65.3 ns T-bit turnaround ceiling "
+                f"{max_allowed_hz/1e6:.3f} MHz at {clk_mhz:.1f} MHz"
+            )
+        if tlow_ns is not None and tlow_ns < 65.3:
+            errors.append(f"i3c_read tLOW={tlow_ns:.2f} ns < 65.3 ns T-bit turnaround budget")
+    elif eff_role == "i3c_write":
+        max_allowed_hz = 12_000_000.0 * scale
+        if target_rate_hz is not None and target_rate_hz > max_allowed_hz:
+            errors.append(
+                f"i3c_write rate {target_rate_hz/1e6:.3f} MHz exceeds controller ceiling "
+                f"{max_allowed_hz/1e6:.3f} MHz at {clk_mhz:.1f} MHz"
+            )
+        if thigh_ns is not None and thigh_ns >= 50.0:
+            errors.append(f"i3c_write tHIGH={thigh_ns:.2f} ns >= 50.0 ns I2C spike-filter limit")
+    elif eff_role in ("tx", "rx", "open_drain"):
+        max_allowed_hz = (clk_mhz * 1e6) / (4.0 if half_bit_en else 1.0)
+        if target_rate_hz is not None and target_rate_hz > max_allowed_hz:
+            errors.append(
+                f"{eff_role} rate {target_rate_hz/1e6:.3f} MHz exceeds clock ceiling "
+                f"{max_allowed_hz/1e6:.3f} MHz at {clk_mhz:.1f} MHz"
+            )
+
+    # Check TIME imm10 wrap-safety (10-bit imm << 32,767 half-period)
+    for addr, word in prog.addr_map.items():
+        if addr in prog.raw_word_addrs:
+            continue
+        if ((word >> 12) & 0xF) == OPCODES["TIME"]:
+            mode = (word >> 10) & 0x3
+            imm10 = word & 0x3FF
+            if mode in (0b10, 0b11) and imm10 > 1023:
+                errors.append(f"PC {addr}: TIME immediate {imm10} exceeds 10-bit limit")
+
+    bubbles = prog.analyze_bubbles(div_int=div_int)
+    for bw in bubbles:
+        warnings.append(bw.message)
+
+    return TimingReport(
+        ok=len(errors) == 0,
+        role=eff_role,
+        clk_mhz=clk_mhz,
+        target_rate_hz=target_rate_hz,
+        max_allowed_hz=max_allowed_hz,
+        div_int=div_int,
+        div_frac=div_frac,
+        bit_clks=bit_clks,
+        half_bit_en=half_bit_en,
+        errors=tuple(errors),
+        warnings=tuple(warnings),
+        bubble_count=len(bubbles),
+    )
+
+
 def compute_odd_parity(word31: int) -> int:
     """Return bit [31] such that the 32-bit word has odd parity over [31:0]."""
     w31 = word31 & 0x7FFF_FFFF
@@ -947,11 +1103,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--disasm", action="store_true", help="Print annotated disassembly")
     parser.add_argument("--check-bubbles", action="store_true", help="Run static SRAM taken-branch bubble analysis")
-    parser.add_argument("--div-int", type=int, default=1, help="Target DIV_INT for --check-bubbles (default: 1)")
+    parser.add_argument("--verify-timing", action="store_true", help="Enforce frozen silicon physics & turnaround limits")
+    parser.add_argument("--div-int", type=int, default=1, help="Target DIV_INT for --check-bubbles/--verify-timing (default: 1)")
+    parser.add_argument("--div-frac", type=int, default=0, help="Target DIV_FRAC (0..255) for --verify-timing")
+    parser.add_argument("--clk-mhz", type=float, default=60.0, help="System clock in MHz (default: 60.0)")
+    parser.add_argument(
+        "--role",
+        choices=("tx", "rx", "sync_slave", "i3c_write", "i3c_read", "open_drain"),
+        default=None,
+        help="Timing role for --verify-timing",
+    )
+    parser.add_argument("--target-rate-hz", type=float, default=None, help="Target wire bit rate in Hz for --verify-timing")
+    parser.add_argument("--bit-clks", type=int, default=None, help="C*_PLSE_BIT_CLKS value for --verify-timing")
+    parser.add_argument("--half-bit-en", action="store_true", help="Half-bit line code enabled for --verify-timing")
     args = parser.parse_args(argv)
 
     try:
-        prog = assemble_file(args.input)
+        src_text = args.input.read_text(encoding="utf-8")
+        prog = assemble(src_text, filename=str(args.input))
+        src_meta = parse_timing_annotations(src_text)
     except (OSError, AssemblyError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -971,6 +1141,30 @@ def main(argv: Optional[List[str]] = None) -> int:
             for w in warnings:
                 print(f"  WARN: {w.message}", file=sys.stderr)
 
+    if args.verify_timing:
+        trep = verify_timing(
+            prog,
+            div_int=args.div_int,
+            div_frac=args.div_frac,
+            clk_mhz=args.clk_mhz,
+            role=args.role,
+            target_rate_hz=args.target_rate_hz,
+            half_bit_en=args.half_bit_en,
+            bit_clks=args.bit_clks,
+            source_meta=src_meta,
+        )
+        if not trep.ok:
+            print(f"[timing-gate] REJECT {prog.name} (role={trep.role}):", file=sys.stderr)
+            for err in trep.errors:
+                print(f"  ERROR: {err}", file=sys.stderr)
+            return 2
+        rate_str = f"{trep.target_rate_hz/1e6:.3f} MHz" if trep.target_rate_hz is not None else "n/a"
+        cap_str = f"{trep.max_allowed_hz/1e6:.3f} MHz" if trep.max_allowed_hz is not None else "n/a"
+        print(
+            f"[timing-gate] PASS {prog.name} (role={trep.role}, rate={rate_str}, "
+            f"limit={cap_str}, bubbles={trep.bubble_count})"
+        )
+
     if args.format == "json":
         rendered = json.dumps(prog.to_dict(), indent=2) + "\n"
     elif args.format == "memh":
@@ -980,7 +1174,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.output is not None:
         args.output.write_text(rendered, encoding="utf-8")
-    elif not args.disasm and not args.check_bubbles:
+    elif not args.disasm and not args.check_bubbles and not args.verify_timing:
         sys.stdout.write(rendered)
 
     return 0

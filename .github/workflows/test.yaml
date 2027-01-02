@@ -16,17 +16,25 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install toolchain dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y verilator clang g++ libatomic1 python3
+          sudo apt-get install -y verilator clang g++ libatomic1 python3 z3 python3-yaml
+
+      - name: Enforce hard silicon freeze diff == 0 vs v3.6-silicon-freeze
+        run: make check-freeze
 
       - name: Run Golden Simulator & Assembler suite
         run: |
           python3 test/test_golden.py
           python3 tools/linecode_verify.py --check-all
           python3 test/test_linecode_verify.py
+          python3 assembler/pasm.py --verify-timing --role sync_slave --target-rate-hz 5000000 --div-int 1 assembler/programs/spi_slave.pasm
+          if python3 assembler/pasm.py --verify-timing --role sync_slave --target-rate-hz 6000000 --div-int 1 assembler/programs/spi_slave.pasm; then exit 1; else test $? -eq 2; fi
+          if python3 assembler/pasm.py --verify-timing --role i3c_read --target-rate-hz 6000000 --div-int 1 assembler/programs/i3c_sdr_ctrl.pasm; then exit 1; else test $? -eq 2; fi
           python3 formal/verify_lec.py --self-check
           python3 -m py_compile test/test_random_init_gl.py test/test_sdf_gls.py
 
@@ -72,6 +80,12 @@ jobs:
       - name: Run T2.5 clean-room differential & uninit SRAM reload suite
         run: |
           python3 test/test_t25_clean_room.py
+
+      - name: Run Step 2 invented-protocol Z3 proof (220 specs) & DUT-checker flagship (Verilator)
+        run: |
+          export PYTHONUNBUFFERED=1
+          python3 test/test_invented_protocols.py --count 220 --z3
+          python3 test/test_dut_checker.py --no-sigrok
 
   formal-symbiyosys:
     runs-on: ubuntu-24.04
@@ -156,21 +170,24 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install Verilator, sigrok-cli, scapy, Cocotb & TT Icarus Verilog v13.0
+      - name: Install Verilator, sigrok-cli, openocd, z3, scapy, Cocotb & TT Icarus Verilog v13.0
         run: |
           sudo apt-get update
-          sudo apt-get install -y verilator clang g++ libatomic1 make wget sigrok-cli
+          sudo apt-get install -y verilator clang g++ libatomic1 make wget sigrok-cli openocd z3 python3-yaml
           wget -q https://github.com/TinyTapeout/iverilog/releases/download/v13.0/iverilog_13.0-1_amd64.deb
           sudo apt-get install -y ./iverilog_13.0-1_amd64.deb
           rm -f iverilog_13.0-1_amd64.deb
           python3 -m pip install --no-cache-dir -r test/requirements.txt scapy
           sigrok-cli --version
+          openocd --version 2>&1 | head -n 1
           python3 -c "import scapy, zlib; print('scapy:', scapy.__version__)"
           iverilog -V | head -n 2
 
@@ -188,6 +205,15 @@ jobs:
         run: |
           export PYTHONUNBUFFERED=1
           python3 test/test_scapy_eth.py
+
+      - name: Run Step 2 Core Protocol Oracles, Dual-Core, Stock OpenOCD, DUT-Checker & make judge
+        run: |
+          export PYTHONUNBUFFERED=1
+          python3 test/test_protocol_suite_oracles.py
+          python3 test/test_concurrent_dual_core.py
+          python3 test/test_openocd_interop.py
+          python3 test/test_dut_checker.py
+          make judge
 
       - name: Setup IHP sg13cmos5l PDK (exact Attempt #17 version)
         uses: TinyTapeout/ciel-action@v1
@@ -224,6 +250,68 @@ jobs:
           cd test
           PDK_ROOT="$RESOLVED_PDK_ROOT" PDK=ihp-sg13cmos5l make GATES=yes SIM=icarus MODULE=test_sigrok
           python3 -m cocotb_tools.check_results results.xml
+
+  step2-frozen-gl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install make, wget, sigrok-cli, scapy, Cocotb & TT Icarus Verilog v13.0
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make wget sigrok-cli
+          wget -q https://github.com/TinyTapeout/iverilog/releases/download/v13.0/iverilog_13.0-1_amd64.deb
+          sudo apt-get install -y ./iverilog_13.0-1_amd64.deb
+          rm -f iverilog_13.0-1_amd64.deb
+          python3 -m pip install --no-cache-dir -r test/requirements.txt scapy
+          sigrok-cli --version
+          iverilog -V | head -n 2
+
+      - name: Setup IHP sg13cmos5l PDK (exact Attempt #17 version)
+        uses: TinyTapeout/ciel-action@v1
+        with:
+          pdk_name: ihp-sg13cmos5l
+          pdk_version: e73adb4045731ddec21634146d536380057f6a26
+          pdk_root: /home/runner/pdk
+
+      - name: Download & verify frozen Attempt #17 flattened GL netlist (7ce2d3f, Run 52513514220)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXPECTED_GL_SHA256="de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d"
+          mkdir -p audit_gds
+          gh run download 52513514220 -R Sandeep271958/JaneStreet_ASIC_Competition -n GDS_logs -D audit_gds
+          NL_FILE=$(find audit_gds -path '*/final/nl/tt_um_sandeep271958_uplse.nl.v' | head -n 1)
+          test -n "$NL_FILE"
+          echo "Using frozen flattened GL netlist: $NL_FILE"
+          cp "$NL_FILE" test/gate_level_netlist.v
+          grep -q "sg13cmos5l_" test/gate_level_netlist.v
+          echo "${EXPECTED_GL_SHA256}  test/gate_level_netlist.v" | sha256sum -c -
+
+      - name: Run Step 2 Frozen 4-State GL Suite (USB, DUT-Checker, Eth 72B, 15 Invented Protocols)
+        run: |
+          PDK_DIR=$(find /home/runner/pdk -maxdepth 5 -type d -name ihp-sg13cmos5l | head -n 1)
+          test -n "$PDK_DIR"
+          RESOLVED_PDK_ROOT=$(dirname "$PDK_DIR")
+          export PYTHONUNBUFFERED=1
+          cd test
+          for MOD in test_usb test_dut_checker test_protocol_suite_oracles test_invented_protocols; do
+            echo "=== [step2-frozen-gl] MODULE=$MOD ==="
+            PDK_ROOT="$RESOLVED_PDK_ROOT" PDK=ihp-sg13cmos5l make GATES=yes SIM=icarus MODULE="$MOD"
+            python3 -m cocotb_tools.check_results results.xml
+          done
 
   gate2-pd-audit:
     if: contains(github.event.head_commit.message, '[run-gate2-audit]') || github.event_name == 'workflow_dispatch'
