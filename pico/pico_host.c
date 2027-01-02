@@ -1,11 +1,18 @@
 /**
  * Tiny Tapeout Demo Board RP2350 C SDK Host Driver (`tt_um_sandeep271958_uplse`)
  *
- * Targets v3.1/v3.5 dual-core 60.0 MHz ASIC (3x RM_IHPSG13_1P_512x32 SRAM).
- * Unified 0x00..0x3F register map matching `src/pe_host_spi.sv`:
- *   - SPI Mode 0 (CPOL=0, CPHA=0), <= 5.0 MHz (f_clk / 12 @ 60 MHz)
+ * Targets U-PLSE v3.6 (`v3.6-silicon-freeze`, dual-core 60.0 MHz ASIC, 3x 512x32 IHP SRAM).
+ * Unified 0x00..0x3F register map (all 64 CSRs) matching `src/pe_host_spi.sv`:
+ *   - SPI Mode 0 (CPOL=0, CPHA=0), <= 4.0 MHz recommended (5.0 MHz max, f_clk / 12 @ 60 MHz)
  *   - >= 67 ns (4 sys_clk) CS_N setup guard across 2-FF CDC synchronizer
  *   - CMD 10 32-bit LE burst loader with [31] odd-parity bits into 512x32 SRAM
+ *
+ * Board Compatibility:
+ *   - Default pins below target a standalone Pico 2 (RP2350) wired to hardware SPI0.
+ *   - For the Tiny Tapeout Demo Board (`ttboard` MicroPython SDK, 60.0 MHz PWM clock
+ *     + `tt.ui_in`/`tt.uo_out`/`tt.uio`), use `ProtocolEmulatorHost.from_ttboard()` in
+ *     `pico/pico_harness.py`, or override `SPI_PORT`/`PIN_*`/`HOST_SPI_BAUD_HZ` via
+ *     compiler `-D` flags (define `TT_DEMOBOARD` to document a board-specific override).
  */
 
 #include <stdbool.h>
@@ -16,26 +23,57 @@
 #include "hardware/spi.h"
 #include "hardware/gpio.h"
 
-#define SPI_PORT    spi0
-#define PIN_MISO    16
-#define PIN_CS_N    17
-#define PIN_SCK     18
-#define PIN_MOSI    19
-#define PIN_RST_N   20
-#define PIN_IRQ     21
+#ifndef HOST_SPI_BAUD_HZ
+#define HOST_SPI_BAUD_HZ 4000000u /* <= 4.0 MHz recommended (5.0 MHz absolute max) */
+#endif
 
-/* Global, Crossbar, Trace & Debug (0x00..0x0F) */
+#if HOST_SPI_BAUD_HZ > 5000000u
+#error "Host SPI Mode 0 absolute max on 60 MHz silicon is 5.0 MHz (f_clk / 12)."
+#endif
+
+/* Standalone Pico 2 hardware SPI0 defaults (override via -D flags for other wiring). */
+#ifdef TT_DEMOBOARD
+/* Tiny Tapeout Demo Board note: pin routing varies by carrier PCB revision.
+ * Supply matching -DSPI_PORT/-DPIN_* overrides for C SDK builds, or use
+ * ProtocolEmulatorHost.from_ttboard() (tt.ui_in/uo_out/uio, 60 MHz PWM) in MicroPython. */
+#endif
+
+#ifndef SPI_PORT
+#define SPI_PORT    spi0
+#endif
+#ifndef PIN_MISO
+#define PIN_MISO    16
+#endif
+#ifndef PIN_CS_N
+#define PIN_CS_N    17
+#endif
+#ifndef PIN_SCK
+#define PIN_SCK     18
+#endif
+#ifndef PIN_MOSI
+#define PIN_MOSI    19
+#endif
+#ifndef PIN_RST_N
+#define PIN_RST_N   20
+#endif
+#ifndef PIN_IRQ
+#define PIN_IRQ     21
+#endif
+
+/* Global, Crossbar, Wire Memory, Trace & Debug (0x00..0x0F) */
 #define REG_SYS_CTRL        0x00u
 #define REG_SYS_STATUS      0x01u
 #define REG_IRQ_FLAGS       0x02u
 #define REG_XBAR_CTRL       0x03u
 #define REG_XBAR_OD_MASK    0x04u
+#define REG_WIRE_MEM_CFG    0x05u
 #define REG_TRACE_CTRL      0x06u
 #define REG_TRACE_STATUS    0x07u
 #define REG_TRACE_TRIG_MASK 0x08u
 #define REG_TRACE_TRIG_VAL  0x09u
 #define REG_TRACE_RD_ADDR   0x0Au
-#define REG_TRACE_RD_DATA   0x0Bu
+#define REG_TRACE_DATA      0x0Bu
+#define REG_TRACE_RD_DATA   REG_TRACE_DATA /* legacy alias */
 #define REG_C0_DBG_STATUS   0x0Cu
 #define REG_C1_DBG_STATUS   0x0Du
 #define REG_CORE0_MEM_ADDR  0x0Eu
@@ -83,11 +121,21 @@
 #define REG_C1_TX_FIFO      0x39u
 #define REG_C1_RX_FIFO      0x3Au
 
-/* Explicit Bit Period Counters (0x3E..0x3F) */
+/* v3.6 Wire Memory Burst, Temporal Assertion, PRNG & Bit Period (0x23..0x27, 0x3B..0x3F) */
+#define REG_STREAM_LEN       0x23u
+#define REG_ASSERT_CTRL      0x24u
+#define REG_ASSERT_STATUS    0x25u
+#define REG_ASSERT_SEL_CFG   0x26u
+#define REG_ASSERT_THRESH    0x27u
+#define REG_ASSERT_LOG       0x3Bu
+#define REG_ASSERT_IDX       0x3Cu
+#define REG_PRNG_SEED        0x3Du
 #define REG_C0_PLSE_BIT_CLKS 0x3Eu
 #define REG_C1_PLSE_BIT_CLKS 0x3Fu
 
+#define ASSERT_CTRL_MASK      0x3333u
 #define SYS_STATUS_C0_TX_FULL (1u << 5)
+#define SYS_STATUS_ANY_CORE_ERR (1u << 15)
 
 static inline void cs_select(void) {
     gpio_put(PIN_CS_N, 0);
@@ -256,8 +304,8 @@ bool asic_run_self_test(void) {
 int main(void) {
     stdio_init_all();
 
-    /* SPI Mode 0 at 5.0 MHz (f_clk / 12 @ 60.0 MHz) */
-    spi_init(SPI_PORT, 5000000);
+    /* SPI Mode 0 at 4.0 MHz recommended (5.0 MHz max = f_clk / 12 @ 60.0 MHz) */
+    spi_init(SPI_PORT, HOST_SPI_BAUD_HZ);
     spi_set_format(SPI_PORT, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
     gpio_set_function(PIN_MISO, GPIO_FUNC_SPI);
     gpio_set_function(PIN_SCK, GPIO_FUNC_SPI);

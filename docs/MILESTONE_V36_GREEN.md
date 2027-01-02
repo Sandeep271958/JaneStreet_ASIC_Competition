@@ -20,7 +20,7 @@
 | **`docs.yaml` Run** | [`52512646158`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/52512646158) — **PASS** |
 | **CI Artifacts (`52513514220`)** | `tt_submission` (`18151142003`), `GDS_logs` (`18151486398`), `gds_render` (`18151623183`), `precheck_reports` (`18153506661`), `gatelevel_test_results` (`18154163209`) |
 | **Gate Status** | **STOPPED at Gate 2** awaiting external Claude Opus Thinking audit ([`docs/gate_packets/gate_2.md`](gate_packets/gate_2.md)) |
-| **Upcoming Hard Silicon Freeze (`v3.6-silicon-freeze`)** | **January 10, 2027 (23:59 AoE)** *(not tagged yet)* |
+| **Upcoming Hard Silicon Freeze (`v3.6-silicon-freeze`)** | **LOCKED Jan 2, 2027** — promoted to `main` as `aebe218` (merge `ca2ad81`, `gds` [`53181206758`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53181206758), `test` [`53181206651`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53181206651), `docs` [`53181206720`](https://github.com/Sandeep271958/JaneStreet_ASIC_Competition/actions/runs/53181206720); `final/gds` SHA-256 `c120c1d16843d6b0afceabb9eb6cc72a1b50130dc67fe4b5d8bffc2b416ea164`, `final/nl` SHA-256 `de4668c89c014d935cd14a8aac63cf6a253d93e595dcf3a69339fd8ffbbf801d` — bit-identical to Attempt #17 `7ce2d3f`) |
 | **Competition Submission Deadline** | **January 18, 2027 (23:59 AoE)** |
 
 ---
@@ -62,7 +62,7 @@
 - **Honest `v3.6-min` Scope Statement (Per `BUG-43` / Prior Gate 2 Opus Audit):**
   - **Retained:** `(* keep *)` Host SPI sync isolation, `S1`/`(c')` universal host-aligned CRC + 3-bit residue preset LUT + `crc_xorout_inv` + `BUG-41`, `S2` SRAM parity fail-safe + `STATUS_IRQ`, `S3` unified `assert_bus = trace_bus`, `F4` runtime `WRAP_*` interlock, and bit-exact `BUG-44..52` RTL closures.
   - **Explicitly Dropped (`BUG-43`):** `(b)` `ASSERT_CTRL` closed-loop reflex hooks (`halt_cores_on_hit`, `arm_fault_on_hit`, `hiz_on_hit`, `chain_r0_to_r1` — `ASSERT_CTRL` mask remains `16'h3333`; `freeze_la`, `irq_on_hit`, `ext_trig` pulse remain intact) and `(d')` crossbar drive-fight/mask-overlap (`c0/c1_err_byte[7] = 1'b0`).
-  - **Protocol Scope Reminders:** MIPI I3C is scoped strictly to **Controller mode** (`12.0 MHz` PP Write / `6.0–7.5 MHz` asymmetric-`tLOW` Read); never claim upstream `sigrok-cli` decoded CAN-FD or MIPI I3C (use independent decoders for those; use `sigrok-cli` for CAN 2.0B and supported decoders).
+  - **Protocol Scope Reminders:** MIPI I3C is scoped strictly to **Controller mode** (`12.0 MHz` PP Write / `4.0–5.0 MHz` asymmetric-`tLOW` Read respecting `~65.3 ns` `T-bit` turnaround). Classical CAN 2.0B (`1 Mbps`, `CRC-15`) is hardware-native and decoded via unmodified `sigrok-cli -P can`; ISO CAN-FD is excluded (`src/pe_plse.sv:785,854` taps TX CRC pre-stuffing). Use independent clean-room Python decoders where upstream `sigrok-cli` lacks support (e.g., MIPI I3C, HDLC).
 
 ---
 
@@ -87,11 +87,10 @@
 
 ---
 
-## 6. Next Milestones (After Gate 2 Audit)
+## 6. Post-Freeze Status & Active Roadmap
 
-| Phase | Tasks | Target Dates | Core Deliverable |
+| Phase | Tasks | Status | Core Deliverable |
 | :--- | :---: | :---: | :--- |
-| **Phase 2** | `T4.1`–`T4.3` | Dec 31 – Jan 05 | Full-PHY `>= 1M`-cycle clean-room overhaul, unbounded `mode prove` + `>= 8` planted-bug negative controls, unmodified `sigrok-cli` / `sigrok-dumps` / OpenOCD / `scapy` CI oracles |
-| **Phase 3** | `T4.4`, `T5.1`, **FREEZE** | Jan 06 – Jan 10 | 12–14 oracle-verified protocols, Killer Demos 1–3, Spec-to-Silicon chain, PulseView `.sr` exporter, **`v3.6-silicon-freeze` (Jan 10, 23:59 AoE)** |
-| **Phase 4** | `T5.2`–`T5.5` | Jan 11 – Jan 15 | Post-PnR `eqy` LEC, 1-day `nom_slow` SDF GLS timebox, Yosys `mcy` mutation testing (`>= 90–95%`), post-freeze `drand` blind trial |
-| **Phase 5** | `T6.1`–`T6.3` | Jan 16 – Jan 18 | Turnkey RP2350 kit, judge-optimized `WRITEUP.md`, 90s 5-act video, public Apache-2.0 release + live `viewer`, final submission |
+| **Phase 2** | `T4.1`–`T4.3` | **DONE (Jan 1, 2027)** | `1,020,134`-cycle clean-room overhaul (`0` RTL bugs), `20/20` SymbiYosys formal + `9/9` negative controls + `9/9` Z3, `15/15` unmodified `sigrok-cli` / `sigrok-dumps` / `scapy`+`zlib.crc32` oracles |
+| **Freeze** | `T5.2`, `T5.3`, **`v3.6-silicon-freeze`** | **DONE (Jan 2, 2027)** | Two-Hop `eqy` LEC (`55/55` Hop A + `11/11` modules Hop B), `7/7` random-init 4-state GLS (`SDF_BLOCKED_BY_ICARUS_VPI` logged candidly), `main` promotion `ca2ad81` & tag `aebe218` |
+| **Tracks 1–5** | Post-Freeze Plan | **ACTIVE (Jan 2–17)** | See [`docs/IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md): bidirectional core TX+RX + stock OpenOCD, spec compiler + `200–500` invented-protocol Z3 proof + `5/5` `drand` blind trial + fresh-agent trial, adjudicator flagships + `make judge`, real hardware proof, and protected 3-day docs/video rewrite |

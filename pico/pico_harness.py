@@ -1,13 +1,20 @@
 """
 MicroPython Bring-Up & Interactive Test Harness for Tiny Tapeout Demo Board RP2350.
 
-Targets `tt_um_sandeep271958_uplse` (v3.1/v3.5, 60.0 MHz system clock, 3x 512x32 IHP SRAM).
-All Host SPI registers match `src/pe_host_spi.sv` (0x00..0x3F, Mode 0, <= 5.0 MHz).
+Targets `tt_um_sandeep271958_uplse` (U-PLSE v3.6, `v3.6-silicon-freeze`, 60.0 MHz system clock,
+3x 512x32 IHP SRAM). All 64 Host SPI CSRs match `src/pe_host_spi.sv` (0x00..0x3F, Mode 0,
+<= 4.0 MHz recommended / 5.0 MHz absolute max, f_clk / 12).
+
+Two transports are provided:
+  - `_MachineSpiTransport`: hardware `SPI0` at `4.0 MHz` default for standalone Pico 2 wiring.
+  - `_TTBoardSpiTransport`: **software bit-banged** Mode-0 SPI over `tt.ui_in` / `tt.uo_out`
+    for the Tiny Tapeout Demo Board `ttboard` SDK (`60.0 MHz` PWM clock + `tt.uio` exposed).
 
 Usage on Tiny Tapeout Commander WebSerial / RP2350 REPL:
   >>> import pico_harness as asic
-  >>> asic.run_self_test()
-  >>> asic.configure_uart_115200()
+  >>> host = asic.ProtocolEmulatorHost.from_ttboard()  # Demo Board ttboard SDK
+  >>> asic.run_self_test(host)
+  >>> asic.configure_uart_115200(host=host)
 """
 
 try:
@@ -19,10 +26,17 @@ except ImportError:  # CPython host testing with an injected SPI transport
     _HAS_MACHINE = False
 
 
-class _MachineSpiTransport:
-    """Default RP2350 MicroPython SPI Mode 0 transport with CS_N CDC setup guard."""
+def _sleep_us(us: int) -> None:
+    if hasattr(time, "sleep_us"):
+        time.sleep_us(us)
+    else:
+        time.sleep(us * 1e-6)
 
-    def __init__(self, spi_id=0, cs_pin=17, sck_pin=18, mosi_pin=19, miso_pin=16, rst_pin=20, baud=5_000_000):
+
+class _MachineSpiTransport:
+    """Default standalone Pico 2 hardware SPI0 Mode-0 transport (4.0 MHz default, CS_N CDC guard)."""
+
+    def __init__(self, spi_id=0, cs_pin=17, sck_pin=18, mosi_pin=19, miso_pin=16, rst_pin=20, baud=4_000_000):
         if not _HAS_MACHINE:
             raise RuntimeError("MicroPython 'machine' module unavailable; supply a custom transport for host tests.")
         if baud > 5_000_000:
@@ -43,39 +57,96 @@ class _MachineSpiTransport:
 
     def reset_asic(self):
         self.rst_n.value(0)
-        time.sleep_us(10)
+        _sleep_us(10)
         self.rst_n.value(1)
-        time.sleep_us(5)
+        _sleep_us(5)
 
     def xfer(self, tx_bytes: bytes) -> bytes:
         rx = bytearray(len(tx_bytes))
         self.cs.value(0)
         # >= 4 sys_clks (>= 67 ns @ 60 MHz) CS_N setup before first rising SCLK edge
-        time.sleep_us(1)
+        _sleep_us(1)
         self.spi.write_readinto(tx_bytes, rx)
-        time.sleep_us(1)
+        _sleep_us(1)
         self.cs.value(1)
         return bytes(rx)
 
     def sleep_us(self, us: int):
-        time.sleep_us(us)
+        _sleep_us(us)
+
+
+class _TTBoardSpiTransport:
+    """Tiny Tapeout Demo Board (`ttboard`) transport using software bit-banged Mode-0 SPI.
+
+    IMPORTANT: Unlike `_MachineSpiTransport` (hardware `SPI0` at `4.0 MHz` default in
+    standalone Pico 2 mode), this transport **software bit-bangs Mode-0 SPI** over
+    `tt.ui_in[2:0]` (`[0]=CS_N, [1]=SCLK, [2]=MOSI`, preserving `ui_in[7:3]`) and
+    `tt.uo_out[0]` (`MISO`), while keeping `tt.uio` accessible for protocol signals.
+    """
+
+    def __init__(self, tt=None, clock_hz: int = 60_000_000, enable_shuttle: bool = True,
+                 project_name: str = "tt_um_sandeep271958_uplse"):
+        if tt is None:
+            from ttboard.demoboard import DemoBoard
+            tt = DemoBoard.get()
+        self.tt = tt
+        self.clock_hz = clock_hz
+        if enable_shuttle and hasattr(tt, "shuttle"):
+            getattr(tt.shuttle, project_name).enable()
+        if hasattr(tt, "clock_project_PWM"):
+            tt.clock_project_PWM(clock_hz)
+        # Keep ui_in[7:3] untouched; drive CS_N=1, SCLK=0, MOSI=0 on ui_in[2:0]
+        cur = int(tt.ui_in.value) & 0xF8
+        tt.ui_in.value = cur | 0x01
+
+    def reset_asic(self):
+        if hasattr(self.tt, "reset_project"):
+            self.tt.reset_project(True)
+            _sleep_us(10)
+            self.tt.reset_project(False)
+            _sleep_us(5)
+        cur = int(self.tt.ui_in.value) & 0xF8
+        self.tt.ui_in.value = cur | 0x01
+
+    def xfer(self, tx_bytes: bytes) -> bytes:
+        base = int(self.tt.ui_in.value) & 0xF8
+        rx = bytearray(len(tx_bytes))
+        self.tt.ui_in.value = base  # CS_N=0, SCLK=0, MOSI=0
+        _sleep_us(1)
+        for i, b in enumerate(tx_bytes):
+            rb = 0
+            for bit in range(7, -1, -1):
+                mosi = ((b >> bit) & 1) << 2
+                self.tt.ui_in.value = base | mosi
+                rb = (rb << 1) | (int(self.tt.uo_out.value) & 1)
+                self.tt.ui_in.value = base | mosi | 0x02  # SCLK=1
+            rx[i] = rb
+        self.tt.ui_in.value = base  # SCLK=0, CS_N=0
+        _sleep_us(1)
+        self.tt.ui_in.value = base | 0x01  # CS_N=1
+        return bytes(rx)
+
+    def sleep_us(self, us: int):
+        _sleep_us(us)
 
 
 class ProtocolEmulatorHost:
     """RP2350 Host Controller for tt_um_sandeep271958_uplse (unified 0x00..0x3F CSR map)."""
 
-    # Global, Crossbar, Trace & Debug (0x00..0x0F)
+    # Global, Crossbar, Wire Memory, Trace & Debug (0x00..0x0F)
     REG_SYS_CTRL = 0x00
     REG_SYS_STATUS = 0x01
     REG_IRQ_FLAGS = 0x02
     REG_XBAR_CTRL = 0x03
     REG_XBAR_OD_MASK = 0x04
+    REG_WIRE_MEM_CFG = 0x05
     REG_TRACE_CTRL = 0x06
     REG_TRACE_STATUS = 0x07
     REG_TRACE_TRIG_MASK = 0x08
     REG_TRACE_TRIG_VAL = 0x09
     REG_TRACE_RD_ADDR = 0x0A
-    REG_TRACE_RD_DATA = 0x0B
+    REG_TRACE_DATA = 0x0B
+    REG_TRACE_RD_DATA = REG_TRACE_DATA  # legacy alias
     REG_C0_DBG_STATUS = 0x0C
     REG_C1_DBG_STATUS = 0x0D
     REG_CORE0_MEM_ADDR = 0x0E
@@ -123,11 +194,21 @@ class ProtocolEmulatorHost:
     REG_C1_TX_FIFO = 0x39
     REG_C1_RX_FIFO = 0x3A
 
-    # Explicit Bit Period Counters (0x3E..0x3F)
+    # v3.6 Wire Memory Burst, Temporal Assertion, PRNG & Bit Period (0x23..0x27, 0x3B..0x3F)
+    REG_STREAM_LEN = 0x23
+    REG_ASSERT_CTRL = 0x24
+    REG_ASSERT_STATUS = 0x25
+    REG_ASSERT_SEL_CFG = 0x26
+    REG_ASSERT_THRESH = 0x27
+    REG_ASSERT_LOG = 0x3B
+    REG_ASSERT_IDX = 0x3C
+    REG_PRNG_SEED = 0x3D
     REG_C0_PLSE_BIT_CLKS = 0x3E
     REG_C1_PLSE_BIT_CLKS = 0x3F
 
-    def __init__(self, spi_id=0, cs_pin=17, sck_pin=18, mosi_pin=19, miso_pin=16, rst_pin=20, baud=5_000_000, transport=None):
+    ASSERT_CTRL_MASK = 0x3333
+
+    def __init__(self, spi_id=0, cs_pin=17, sck_pin=18, mosi_pin=19, miso_pin=16, rst_pin=20, baud=4_000_000, transport=None):
         self.transport = transport if transport is not None else _MachineSpiTransport(
             spi_id=spi_id,
             cs_pin=cs_pin,
@@ -138,6 +219,24 @@ class ProtocolEmulatorHost:
             baud=baud,
         )
         self.reset_asic()
+
+    @classmethod
+    def from_ttboard(cls, tt=None, clock_hz: int = 60_000_000, enable_shuttle: bool = True,
+                     project_name: str = "tt_um_sandeep271958_uplse"):
+        """Construct a host targeting the Tiny Tapeout Demo Board `ttboard` SDK.
+
+        Note: `_TTBoardSpiTransport` **software bit-bangs Mode-0 SPI** over
+        `tt.ui_in[2:0]` (`CS_N`/`SCLK`/`MOSI`) and `tt.uo_out[0]` (`MISO`) while
+        setting `tt.clock_project_PWM(clock_hz)` and leaving `tt.uio` accessible —
+        distinct from hardware `SPI0` at `4.0 MHz` in standalone Pico 2 mode.
+        """
+        transport = _TTBoardSpiTransport(
+            tt=tt,
+            clock_hz=clock_hz,
+            enable_shuttle=enable_shuttle,
+            project_name=project_name,
+        )
+        return cls(transport=transport)
 
     def reset_asic(self):
         self.transport.reset_asic()
