@@ -704,9 +704,16 @@ async def run_eth_tx_rx_stream(
             seen_beacon = True
             break
     assert seen_beacon, f"[{label}] eth_rx phase beacon never rose"
-    await dut_rx.step(1, 1, 0x09, 0x00)
-    await dut_rx.step(1, 1, 0x01, 0x00)
-    await dut_rx.step(1, 1, 0x01, 0x00)
+    # Hold EXT_TRIG (ui_in=0x09) until beacon drops 1->0 at exact T_wake (div_cnt==0),
+    # then step 1 idle cycle so active_wire[0] lands on rx_wire_filt at exact T_wake+3
+    # (`SET PLSE, 0b01000` rx_phase_cnt==0) regardless of Host SPI cph.
+    woke = False
+    for _ in range(16):
+        uo, _, _ = await dut_rx.step(1, 1, 0x09, 0x00)
+        if ((uo >> 2) & 1) == 0:
+            woke = True
+            break
+    assert woke, f"[{label}] eth_rx beacon never dropped on EXT_TRIG"
     await dut_rx.step(1, 1, 0x01, 0x00)
     for p, _n in active_wire:
         await dut_rx.step(1, 1, 0x01, p)

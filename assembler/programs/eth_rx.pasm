@@ -27,6 +27,7 @@
     SET   X, 30                 ; Preamble bits 0..30 (31 bits, CRC OFF)
     SET   PINS, 1               ; Phase beacon uo_out[2]=1 at exact div_cnt==0
     WAIT  1 EXT_TRIG            ; Lock to captured bit 0
+    SET   PINS, 0               ; Drop beacon at exact T_wake (div_cnt==0)
     SET   PLSE, 0b01000         ; Reset RX FSM / rx_phase_cnt=0 / line_err=0
     NOP                         ; Let H1 (q1=1) and H2 (q3=4) capture bit 0
 
